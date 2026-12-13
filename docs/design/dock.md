@@ -540,9 +540,9 @@ while there is a secondary dock or a second monitor in the list); the list of do
   work area of that monitor is written down before the first change and put back on every way out, by the code that already did it for
   every monitor whose taskbar we hid (nothing new in the restore, and the guard process restores from the same state file). The dock's
   islands stand on the monitor's bottom edge inside the band (`monitors::placement_area` puts the band back into the area, from the
-  bands the host told lately, only while the hide is in force). Without the hide, the monitor's own taskbar (if it has one) reserves its
-  strip and the dock stands above it inside the work area; NO band is reserved and NO desktop toolbar is registered on a second monitor,
-  so a maximised window there runs under the dock. Not done either: the band in a session with no Explorer (`shell::live`'s own work-area
+  bands the host told lately, whether or not the hide is in force). Without the hide, the monitor's own taskbar (if it has one) reserves
+  its strip and the dock keeps a band of its own registered with Explorer on that monitor (issue 2191), so a maximised window there stops
+  above the dock as on the primary one. Not done either: the band in a session with no Explorer (`shell::live`'s own work-area
   keeper), and the glass-grown panels' field on a secondary monitor whose search is a button (the panel's field is laid out for the
   field's width).
 * ONE MONITOR OF ANOTHER SCALE: the app menu, the previews and the dock's own islands use that monitor's scale and size; the PANELS'
