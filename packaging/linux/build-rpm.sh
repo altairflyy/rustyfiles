@@ -26,9 +26,14 @@ install -m 644 crates/rf-app/assets/rustyfiles.svg "$TOP/SOURCES/rustyfiles.svg"
 install -m 644 packaging/linux/copyright "$TOP/SOURCES/copyright"
 cp packaging/linux/rustyfiles.spec "$TOP/SPECS/rustyfiles.spec"
 
+RPMBUILD_EXTRA=()
+if [ -n "${RPM_DIST:-}" ]; then
+  RPMBUILD_EXTRA=(--define "dist $RPM_DIST")
+fi
 rpmbuild -bb \
   --define "_topdir $TOP" \
   --define "rfver $RPMVER" \
+  "${RPMBUILD_EXTRA[@]}" \
   "$TOP/SPECS/rustyfiles.spec"
 
 find "$TOP/RPMS" -name '*.rpm' -print
