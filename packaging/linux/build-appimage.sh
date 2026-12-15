@@ -56,5 +56,7 @@ exec "$HERE/usr/bin/rustyfiles" "$@"
 EOF
 chmod 755 "$APPDIR/AppRun"
 
-ARCH=x86_64 "$TOOL" --no-appstream --runtime-file "$RUNTIME" "$APPDIR" "$OUT_DIR/rustyfiles-${VER}-x86_64.AppImage"
+# APPIMAGE_EXTRACT_AND_RUN lets appimagetool run without FUSE (default on: safe on CI runners).
+APPIMAGE_EXTRACT_AND_RUN="${APPIMAGE_EXTRACT_AND_RUN:-1}" ARCH=x86_64 "$TOOL" \
+  --no-appstream --runtime-file "$RUNTIME" "$APPDIR" "$OUT_DIR/rustyfiles-${VER}-x86_64.AppImage"
 echo "Built $OUT_DIR/rustyfiles-${VER}-x86_64.AppImage"
