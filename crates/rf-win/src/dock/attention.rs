@@ -52,6 +52,22 @@ pub fn wants(hwnd: isize) -> bool {
     WANTING.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.contains(&hwnd))
 }
 
+/// Does any still-live background window currently want attention?
+/// Prunes destroyed windows and the current foreground window so a missed shell-hook message
+/// cannot keep an auto-hidden dock pinned up.
+pub fn any_wanting() -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsWindow};
+    let mut guard = WANTING.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(set) = guard.as_mut() else { return false };
+    if set.is_empty() {
+        return false;
+    }
+    let front = unsafe { GetForegroundWindow() }.0 as isize;
+    set.retain(|&h| h != front && unsafe { IsWindow(Some(HWND(h as *mut _))) }.as_bool());
+    !set.is_empty()
+}
+
 /// While Explorer's taskbar is hidden: answer `HSHELL_GETMINRECT` with TRUE so that Windows drops the minimize flight
 /// instead of flying the window to a button nobody can see. False: Explorer's own answer is used again.
 pub fn suppress_min_rect(on: bool) {
