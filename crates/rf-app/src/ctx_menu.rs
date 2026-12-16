@@ -1392,16 +1392,25 @@ impl FolderView {
             BarMenu::View { dual, shelf } => {
                 let mut v = layout_items(&me, self.view_mode, self.grid_style, cx);
                 v.push(Item::Separator);
-                v.push(
-                    Item::action(t!("Gizli öğeleri göster"), icon(L::Eye), act(&me, |v, _, cx| v.toggle_hidden(cx)))
-                        .checked(self.filter.show_hidden)
-                        .hint(crate::keymap_editor::menu_keys("Ctrl+H", cx)),
-                );
-                v.push(
-                    Item::action(t!("Çift panel"), icon(L::Columns2), |w, cx| w.dispatch_action(Box::new(crate::actions::ToggleDualPane), cx))
-                        .checked(dual)
-                        .hint("Ctrl+Shift+D"),
-                );
+                // (an item pinned to the command bar is left out here, so it is not offered twice: discussion 2971)
+                let pinned = {
+                    let st = cx.global::<crate::settings::Settings>();
+                    |key: &str| crate::toolbar_layout::view_item_pinned(st.show_toolbar, &st.toolbar_extra, key)
+                };
+                if !pinned("hidden") {
+                    v.push(
+                        Item::action(t!("Gizli öğeleri göster"), icon(L::Eye), act(&me, |v, _, cx| v.toggle_hidden(cx)))
+                            .checked(self.filter.show_hidden)
+                            .hint(crate::keymap_editor::menu_keys("Ctrl+H", cx)),
+                    );
+                }
+                if !pinned("dual") {
+                    v.push(
+                        Item::action(t!("Çift panel"), icon(L::Columns2), |w, cx| w.dispatch_action(Box::new(crate::actions::ToggleDualPane), cx))
+                            .checked(dual)
+                            .hint("Ctrl+Shift+D"),
+                    );
+                }
                 if dual {
                     v.push(
                         Item::action(t!("Panelleri karşılaştır"), icon(L::GitCompareArrows), |w, cx| w.dispatch_action(Box::new(crate::actions::ComparePanes), cx))
@@ -1409,7 +1418,9 @@ impl FolderView {
                             .hint("Shift+F2"),
                     );
                 }
-                v.push(Item::action(t!("Raf"), icon(L::Inbox), |w, cx| w.dispatch_action(Box::new(crate::actions::ToggleShelf), cx)).checked(shelf));
+                if !pinned("shelf") {
+                    v.push(Item::action(t!("Raf"), icon(L::Inbox), |w, cx| w.dispatch_action(Box::new(crate::actions::ToggleShelf), cx)).checked(shelf));
+                }
                 v
             }
         };
