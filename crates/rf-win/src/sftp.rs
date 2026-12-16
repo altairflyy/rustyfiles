@@ -659,6 +659,8 @@ async fn fetch(sftp: &SftpSession, path: String, is_dir: bool, local: &Path, dep
     use tokio::io::AsyncReadExt;
     if !is_dir {
         let mut from = sftp.open(path.as_str()).await.map_err(|e| sftp_error("SFTP download", &path, e))?;
+        // (its time on the server, for the copy: a copy dated today read as a new file, and sorted by date it was not where it was)
+        let mtime = from.metadata().await.ok().and_then(|m| m.mtime);
         // (inside a folder `create_new`: nothing is written over, so two names Windows takes for one cannot meet in one file; the
         // item itself may replace its own earlier copy, as an opened file does)
         let mut to = if depth == 0 { std::fs::File::create(local)? } else { std::fs::File::create_new(local)? };
@@ -666,6 +668,11 @@ async fn fetch(sftp: &SftpSession, path: String, is_dir: bool, local: &Path, dep
         loop {
             let n = from.read(&mut buf).await.map_err(|e| sftp_error("SFTP download", &path, e))?;
             if n == 0 {
+                if let Some(t) = mtime
+                    && let Err(e) = to.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(u64::from(t)))
+                {
+                    log::debug!("sftp download {path}: its time not kept: {e}");
+                }
                 return Ok(());
             }
             std::io::Write::write_all(&mut to, &buf[..n])?;
@@ -722,6 +729,11 @@ pub fn upload_tree(local: &Path, dir_url: &str) -> std::io::Result<()> {
     on_server(dir_url, async |sftp, path| put_tree(sftp, local, join(&path, &name), 0).await)
 }
 
+/// A file's time as SFTP carries it, whole seconds since 1970 in 32 bits: none for a time before 1970 or past 2106.
+fn unix_secs(t: std::time::SystemTime) -> Option<u32> {
+    t.duration_since(std::time::UNIX_EPOCH).ok().and_then(|d| u32::try_from(d.as_secs()).ok())
+}
+
 fn local_name(local: &Path) -> std::io::Result<String> {
     local
         .file_name()
@@ -760,12 +772,28 @@ async fn put(sftp: &SftpSession, local: &Path, remote: String) -> std::io::Resul
         }
         to.write_all(&buf[..n]).await.map_err(|e| sftp_error("SFTP upload", &remote, e))?;
     }
+    // (the file's own time goes up with it, as the server's comes down: a server that refuses it keeps the upload, dated now)
+    if let Some(t) = from.metadata().and_then(|m| m.modified()).ok().and_then(unix_secs) {
+        let times = russh_sftp::protocol::FileAttributes { atime: Some(t), mtime: Some(t), ..Default::default() };
+        if let Err(e) = to.set_metadata(times).await {
+            log::debug!("sftp upload {remote}: its time not kept: {e}");
+        }
+    }
     to.shutdown().await.map_err(|e| sftp_error("SFTP upload", &remote, e))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_time_sftp_cannot_carry_is_not_sent() {
+        let at = |s: u64| std::time::UNIX_EPOCH + Duration::from_secs(s);
+        assert_eq!(unix_secs(at(1_600_000_000)), Some(1_600_000_000));
+        assert_eq!(unix_secs(at(u64::from(u32::MAX))), Some(u32::MAX));
+        assert_eq!(unix_secs(at(u64::from(u32::MAX) + 1)), None, "past 2106");
+        assert_eq!(unix_secs(std::time::UNIX_EPOCH - Duration::from_secs(1)), None, "before 1970");
+    }
 
     #[test]
     fn a_name_windows_would_read_otherwise_is_not_downloaded_as_it_is() {
@@ -967,6 +995,9 @@ mod tests {
         std::fs::create_dir_all(local.join("tree/inner")).unwrap();
         let body: Vec<u8> = (0..700_000u32).map(|i| (i * 7) as u8).collect();
         std::fs::write(local.join("big.bin"), &body).unwrap();
+        // (an old time, so a copy that took the time of its writing would show)
+        let then = std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        std::fs::File::options().write(true).open(local.join("big.bin")).unwrap().set_modified(then).unwrap();
         std::fs::write(local.join("tree/inner/x.txt"), b"x").unwrap();
         upload(&local.join("big.bin"), &rw).expect("upload");
         upload_tree(&local.join("tree"), &rw).expect("upload a folder");
@@ -974,6 +1005,9 @@ mod tests {
         let back = local.join("back.bin");
         download(&format!("{rw}/big.bin"), &back).expect("download");
         assert_eq!(std::fs::read(&back).unwrap(), body, "the file comes back as it went");
+        let there = list(&rw).unwrap().into_iter().find(|e| e.name.to_string() == "big.bin").unwrap().modified_ms;
+        assert_eq!(there, 1_600_000_000_000, "the upload keeps the file's time");
+        assert_eq!(std::fs::metadata(&back).unwrap().modified().unwrap(), then, "and the download keeps the server's");
         let got = download_into(&format!("{rw}/tree"), true, &local.join("got")).expect("download a folder");
         assert_eq!(std::fs::read(got.join("inner/x.txt")).unwrap(), b"x");
         // New > file: made only where the name is free, never over a file made since the listing (#1716)
