@@ -725,8 +725,15 @@ pub fn upload(local: &Path, dir_url: &str) -> std::io::Result<()> {
 /// Uploads the local file or folder `local` into the remote folder `dir_url` (a folder with all it holds; one that is already
 /// there is written into).
 pub fn upload_tree(local: &Path, dir_url: &str) -> std::io::Result<()> {
-    let name = local_name(local)?;
-    on_server(dir_url, async |sftp, path| put_tree(sftp, local, join(&path, &name), 0).await)
+    upload_tree_as(local, dir_url, &local_name(local)?)
+}
+
+/// [`upload_tree`] under the name `name` (a copy kept beside an item of the same name: "name (2).txt").
+pub fn upload_tree_as(local: &Path, dir_url: &str, name: &str) -> std::io::Result<()> {
+    if !safe_name(name) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("SFTP upload: {name}: not a name in one folder")));
+    }
+    on_server(dir_url, async |sftp, path| put_tree(sftp, local, join(&path, name), 0).await)
 }
 
 /// A file's time as SFTP carries it, whole seconds since 1970 in 32 bits: none for a time before 1970 or past 2106.
