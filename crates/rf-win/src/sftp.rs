@@ -615,12 +615,12 @@ pub fn new_file(dir_url: &str, name: &str) -> std::io::Result<()> {
 
 /// Downloads the file `url` to `dest`.
 pub fn download(url: &str, dest: &Path) -> std::io::Result<()> {
-    on_server(url, async |sftp, path| fetch(sftp, path, false, dest, 0, &mut Vec::new()).await)
+    on_server(url, async |sftp, path| fetch(sftp, path, false, dest, 0, &mut Vec::new(), &|| false).await)
 }
 
 /// Downloads `url` into the local folder `dest_dir` under its own name: a file, or a folder with all it holds. Returns what was made.
 pub fn download_into(url: &str, is_dir: bool, dest_dir: &Path) -> std::io::Result<PathBuf> {
-    download_checked(url, is_dir, dest_dir).map(|f| f.path)
+    download_checked(url, is_dir, dest_dir, &|| false).map(|f| f.path)
 }
 
 /// What [`download_checked`] made, and the server paths inside it that did not come down (#1716).
@@ -632,8 +632,9 @@ pub struct Fetched {
 /// [`download_into`], saying which items inside a folder were left out: a name Windows cannot use as it is, a second name that
 /// differs from one already written only in case (Windows takes them for one file, so the second would be written over the
 /// first), and a link to a folder. A cut deletes on the server only what came down whole. An item whose own name cannot be used,
-/// or that would land on an item already in `dest_dir`, is an error: it is not written under another name.
-pub fn download_checked(url: &str, is_dir: bool, dest_dir: &Path) -> std::io::Result<Fetched> {
+/// or that would land on an item already in `dest_dir`, is an error: it is not written under another name. Once `stop` says so the
+/// download ends with `Interrupted`, what came down so far left as it is.
+pub fn download_checked(url: &str, is_dir: bool, dest_dir: &Path, stop: &dyn Fn() -> bool) -> std::io::Result<Fetched> {
     let name = SftpUrl::parse(url).and_then(|u| u.path.rsplit('/').next().map(str::to_string)).unwrap_or_default();
     if !local_name_ok(&name) {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, crate::tr::tr("{name}: this name cannot be used on Windows").replace("{name}", &name)));
@@ -644,7 +645,7 @@ pub fn download_checked(url: &str, is_dir: bool, dest_dir: &Path) -> std::io::Re
     }
     let left_out = on_server(url, async |sftp, path| {
         let mut left_out = Vec::new();
-        fetch(sftp, path, is_dir, &local, 0, &mut left_out).await.map(|()| left_out)
+        fetch(sftp, path, is_dir, &local, 0, &mut left_out, stop).await.map(|()| left_out)
     })?;
     Ok(Fetched { path: local, left_out })
 }
@@ -655,8 +656,17 @@ fn comes_down(name: &str, taken: &mut std::collections::HashSet<String>) -> bool
     local_name_ok(name) && taken.insert(name.to_lowercase())
 }
 
-async fn fetch(sftp: &SftpSession, path: String, is_dir: bool, local: &Path, depth: u32, left_out: &mut Vec<String>) -> std::io::Result<()> {
+async fn fetch(
+    sftp: &SftpSession,
+    path: String,
+    is_dir: bool,
+    local: &Path,
+    depth: u32,
+    left_out: &mut Vec<String>,
+    stop: &dyn Fn() -> bool,
+) -> std::io::Result<()> {
     use tokio::io::AsyncReadExt;
+    let stopped = || std::io::Error::new(std::io::ErrorKind::Interrupted, "SFTP download stopped");
     if !is_dir {
         let mut from = sftp.open(path.as_str()).await.map_err(|e| sftp_error("SFTP download", &path, e))?;
         // (its time on the server, for the copy: a copy dated today read as a new file, and sorted by date it was not where it was)
@@ -666,6 +676,9 @@ async fn fetch(sftp: &SftpSession, path: String, is_dir: bool, local: &Path, dep
         let mut to = if depth == 0 { std::fs::File::create(local)? } else { std::fs::File::create_new(local)? };
         let mut buf = vec![0u8; 256 * 1024];
         loop {
+            if stop() {
+                return Err(stopped());
+            }
             let n = from.read(&mut buf).await.map_err(|e| sftp_error("SFTP download", &path, e))?;
             if n == 0 {
                 if let Some(t) = mtime
@@ -711,7 +724,10 @@ async fn fetch(sftp: &SftpSession, path: String, is_dir: bool, local: &Path, dep
         } else {
             e.file_type().is_dir()
         };
-        Box::pin(fetch(sftp, inner, dir, &local.join(&name), depth + 1, left_out)).await?;
+        if stop() {
+            return Err(stopped());
+        }
+        Box::pin(fetch(sftp, inner, dir, &local.join(&name), depth + 1, left_out, stop)).await?;
     }
     Ok(())
 }
@@ -912,11 +928,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dest);
         std::fs::create_dir_all(&dest).unwrap();
         for bad in ["CON", "aux.txt", "trailing."] {
-            let e = download_checked(&format!("sftp://u@127.0.0.1:9/d/{bad}"), false, &dest).err().expect(bad);
+            let e = download_checked(&format!("sftp://u@127.0.0.1:9/d/{bad}"), false, &dest, &|| false).err().expect(bad);
             assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{bad}: {e}");
         }
         std::fs::write(dest.join("File.txt"), b"UPPER").unwrap();
-        let e = download_checked("sftp://u@127.0.0.1:9/d/file.txt", false, &dest).err().expect("a name already there");
+        let e = download_checked("sftp://u@127.0.0.1:9/d/file.txt", false, &dest, &|| false).err().expect("a name already there");
         assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists, "{e}");
         assert_eq!(std::fs::read(dest.join("File.txt")).unwrap(), b"UPPER", "the copy already there is not written over");
         assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 1, "nothing is made under another name");
@@ -1015,6 +1031,10 @@ mod tests {
         let there = list(&rw).unwrap().into_iter().find(|e| e.name.to_string() == "big.bin").unwrap().modified_ms;
         assert_eq!(there, 1_600_000_000_000, "the upload keeps the file's time");
         assert_eq!(std::fs::metadata(&back).unwrap().modified().unwrap(), then, "and the download keeps the server's");
+        // a download told to stop (a cut moved on the server by a paste meanwhile) ends at once
+        std::fs::create_dir_all(local.join("stopped")).unwrap();
+        let e = download_checked(&format!("{rw}/big.bin"), false, &local.join("stopped"), &|| true).err().expect("stopped");
+        assert_eq!(e.kind(), std::io::ErrorKind::Interrupted);
         let got = download_into(&format!("{rw}/tree"), true, &local.join("got")).expect("download a folder");
         assert_eq!(std::fs::read(got.join("inner/x.txt")).unwrap(), b"x");
         // New > file: made only where the name is free, never over a file made since the listing (#1716)

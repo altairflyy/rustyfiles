@@ -53,10 +53,11 @@ pub fn download_into(url: &str, is_dir: bool, dest_dir: &Path) -> std::io::Resul
     if is_sftp(url) { sftp::download_into(url, is_dir, dest_dir) } else { ftp::download_into(url, is_dir, dest_dir) }
 }
 
-/// [`download_into`], saying which server paths inside the item did not come down. Only SFTP knows: on FTP the list is empty.
-pub fn download_checked(url: &str, is_dir: bool, dest_dir: &Path) -> std::io::Result<sftp::Fetched> {
+/// [`download_into`], saying which server paths inside the item did not come down. Only SFTP knows: on FTP the list is empty. Only
+/// SFTP stops when `stop` says so (`Interrupted`); an FTP download runs to its end.
+pub fn download_checked(url: &str, is_dir: bool, dest_dir: &Path, stop: &dyn Fn() -> bool) -> std::io::Result<sftp::Fetched> {
     if is_sftp(url) {
-        sftp::download_checked(url, is_dir, dest_dir)
+        sftp::download_checked(url, is_dir, dest_dir, stop)
     } else {
         ftp::download_into(url, is_dir, dest_dir).map(|path| sftp::Fetched { path, left_out: Vec::new() })
     }
