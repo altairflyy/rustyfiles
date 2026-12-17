@@ -614,10 +614,12 @@ impl SidebarTree {
     fn on_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
         let m = &ev.keystroke.modifiers;
         let key = ev.keystroke.key.as_str();
-        if m.control || m.alt || m.platform {
+        // As in the file list, Windows can deliver AltGr as Ctrl+Alt. Only its text belongs to this tree.
+        let altgr = m.control && m.alt;
+        if ((m.control || m.alt) && !altgr) || m.platform {
             return;
         }
-        if key == "menu" || (key == "f10" && m.shift) {
+        if !altgr && (key == "menu" || (key == "f10" && m.shift)) {
             if let Some(row) = self.model.cursor_row()
                 && let Some(path) = self.model.rows().get(row).and_then(|r| self.model.path_of(r.id)).map(Path::to_path_buf)
             {
@@ -628,7 +630,7 @@ impl SidebarTree {
         }
         // F2 renames the folder the keyboard is on, as in Explorer's tree (Discord, 2026-12-16: the tree had no rename on the keyboard;
         // the file list's F2 is bound to its own context, so it never reached a focused tree)
-        if key == "f2" && !m.shift {
+        if !altgr && key == "f2" && !m.shift {
             cx.stop_propagation();
             self.rename_cursor(cx);
             return;
@@ -644,6 +646,7 @@ impl SidebarTree {
         // shifted key on most layouts. (Tab and Escape hand the keyboard to the file list, below.)
         let typed = ev.keystroke.key_char.as_deref();
         let plus_minus = match (key, typed) {
+            _ if altgr => None,
             ("+", _) | ("add", _) | (_, Some("+")) => Some(TreeKey::Open),
             ("-", _) | ("subtract", _) | (_, Some("-")) => Some(TreeKey::Close),
             // (the star opens everything below, a few levels deep: `TreeKey::OpenAll`)
@@ -660,6 +663,7 @@ impl SidebarTree {
             && !ch.is_empty()
             && ch.chars().all(|c| !c.is_control() && !c.is_whitespace())
             && !matches!(key, "up" | "down" | "left" | "right" | "home" | "end" | "enter" | "escape" | "tab")
+            && !(altgr && matches!(key, "menu" | "f2" | "f10"))
         {
             cx.stop_propagation();
             let now = self.now();
@@ -680,7 +684,7 @@ impl SidebarTree {
             }
             return;
         }
-        if m.shift {
+        if m.shift || altgr {
             return;
         }
         let k = match key {
