@@ -629,9 +629,11 @@ const SEARCH_WAIT: Duration = Duration::from_secs(2);
 /// (issue 3245: `.find` took the first root that matched, and the drives come before the cloud folders in the list).
 fn most_specific_root<'a>(roots: impl Iterator<Item = &'a Path>, under: &Path) -> Option<usize> {
     let lower = under.to_string_lossy().to_lowercase();
+    let folded = Path::new(&lower);
     roots
         .enumerate()
-        .filter(|(_, root)| under.starts_with(root) || lower.starts_with(&root.to_string_lossy().to_lowercase()))
+        // Case folding must keep the path-component boundary: CloudBackup is a sibling of Cloud.
+        .filter(|(_, root)| under.starts_with(root) || folded.starts_with(Path::new(&root.to_string_lossy().to_lowercase())))
         .max_by_key(|(_, root)| root.as_os_str().len())
         .map(|(i, _)| i)
 }
@@ -843,6 +845,25 @@ mod tests {
         // the order of the list does not matter
         let reversed = [Path::new(r"D:\Dmitry Novikov"), Path::new(r"D:\")];
         assert_eq!(most_specific_root(reversed.iter().copied(), Path::new(r"D:\Dmitry Novikov\x")), Some(0));
+    }
+
+    #[test]
+    fn indexed_folder_does_not_capture_a_sibling_with_the_same_prefix() {
+        let roots = [Path::new(r"D:\"), Path::new(r"D:\Cloud")];
+        let pick = |under: &str| most_specific_root(roots.into_iter(), Path::new(under));
+        assert_eq!(pick(r"D:\CloudBackup\notes.txt"), Some(0));
+        assert_eq!(pick(r"d:/cloudbackup\notes.txt"), Some(0));
+        assert_eq!(pick(r"d:/cloud/notes.txt"), Some(1));
+        assert_eq!(pick(r"D:\Cloud\"), Some(1));
+    }
+
+    #[test]
+    fn case_folded_unc_root_ends_at_a_share_or_directory_boundary() {
+        let roots = [Path::new(r"\\Server\Share\"), Path::new(r"\\Server\Share\Cloud")];
+        let pick = |under: &str| most_specific_root(roots.into_iter(), Path::new(under));
+        assert_eq!(pick(r"\\SERVER\SHARE\cloud/notes.txt"), Some(1));
+        assert_eq!(pick(r"\\server\share\CloudBackup\notes.txt"), Some(0));
+        assert_eq!(pick(r"\\server\share-extra\Cloud\notes.txt"), None);
     }
 
     /// Issue 2839 truth table for a non-journaled root's walk quota: a walk that has run past
