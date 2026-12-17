@@ -25,23 +25,70 @@ struct Table {
     more: usize,
 }
 
-/// The separator that splits the first lines most consistently.
+/// The separator that splits the first records most consistently, ignoring quoted fields.
 pub(crate) fn detect(sample: &str) -> char {
-    let lines: Vec<&str> = sample.lines().take(20).filter(|l| !l.trim().is_empty()).collect();
+    const SEPARATORS: [char; 4] = ['\t', ';', ',', '|'];
+    let mut rows = Vec::with_capacity(20);
+    let mut remaining = 20usize;
+    let (mut row, mut totals) = ([0usize; 4], [0usize; 4]);
+    let (mut quoted, mut field_start, mut nonblank) = (false, true, false);
+    // Finish the last record if it has no newline. An open quote at the sample
+    // boundary may be a truncated record; don't use it in the consistency check.
+    let mut chars = sample.chars().chain(std::iter::once('\n')).peekable();
+    while let Some(c) = chars.next() {
+        if quoted {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                } else {
+                    quoted = false;
+                }
+            }
+            continue;
+        }
+        match c {
+            '"' if field_start => {
+                quoted = true;
+                field_start = false;
+                nonblank = true;
+            }
+            '\r' => {}
+            '\n' => {
+                if remaining > 0 && nonblank {
+                    rows.push(row);
+                }
+                remaining = remaining.saturating_sub(1);
+                row = [0; 4];
+                field_start = true;
+                nonblank = false;
+            }
+            c => {
+                // Until we choose a delimiter, any supported one can start the next field.
+                if let Some(i) = SEPARATORS.iter().position(|&sep| c == sep) {
+                    row[i] += 1;
+                    totals[i] += 1;
+                    field_start = true;
+                } else {
+                    field_start = false;
+                }
+                nonblank |= !c.is_whitespace();
+            }
+        }
+    }
+
     let mut best = (',', 0usize);
-    for sep in ['\t', ';', ',', '|'] {
-        let counts: Vec<usize> = lines.iter().map(|l| l.matches(sep).count()).collect();
-        let first = counts.first().copied().unwrap_or(0);
-        // the same count on every line scores; more columns wins ties
-        if first > 0 && counts.iter().all(|&c| c == first) && first > best.1 {
-            best = (sep, first);
+    if let Some(first) = rows.first() {
+        for (i, sep) in SEPARATORS.into_iter().enumerate() {
+            if first[i] > best.1 && rows.iter().all(|row| row[i] == first[i]) {
+                best = (sep, first[i]);
+            }
         }
     }
     if best.1 > 0 {
         return best.0;
     }
-    // ragged: the most frequent one
-    ['\t', ';', ','].into_iter().max_by_key(|s| sample.matches(*s).count()).unwrap_or(',')
+    // Ragged: keep the previous fallback ordering, but count only unquoted separators.
+    (0..3).max_by_key(|&i| totals[i]).map_or(',', |i| SEPARATORS[i])
 }
 
 /// RFC 4180-style parsing: quotes, doubled quotes, separators and line breaks inside quotes.
@@ -224,5 +271,42 @@ mod tests {
         assert_eq!(rows[2], vec!["x".to_string(), "y".to_string()]);
         let (rows, more) = parse("1\n2\n3\n4\n", ',', 2);
         assert_eq!((rows.len(), more), (2, 2));
+    }
+
+    #[test]
+    fn uses_unquoted_separator_in_export_with_commas_in_every_quoted_field() {
+        let csv = "\"Nome, cognome\";\"Note, priorità\";\"Importo, EUR\"\r\n\"Rossi, Mario\";\"A, B\";\"1.234,56\"\r\n\"Verdi, Anna\";\"C, D\";\"9,10\"\r\n";
+        let sep = detect(csv);
+        assert_eq!(sep, ';');
+        let (rows, extra) = parse(csv, sep, 2000);
+        assert_eq!(rows, vec![vec!["Nome, cognome", "Note, priorità", "Importo, EUR"], vec!["Rossi, Mario", "A, B", "1.234,56"], vec!["Verdi, Anna", "C, D", "9,10"]]);
+        assert_eq!(extra, 0);
+    }
+
+    #[test]
+    fn quoted_newlines_and_escaped_quotes_do_not_count_as_rows_or_separators() {
+        let csv = "\"Cognome; nome\"|\"Note; storico\"\n\"Verdi; Anna\"|\"Riga; prima\nRiga; dopo \"\"citazione; originale\"\"\"\nRossi|\"È ok; sì\"\n";
+        assert_eq!(detect(csv), '|');
+        let (rows, extra) = parse(csv, detect(csv), 2000);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1], vec!["Verdi; Anna", "Riga; prima\nRiga; dopo \"citazione; originale\""]);
+        assert_eq!(extra, 0);
+    }
+
+    #[test]
+    fn user_preview_defaults_and_simple_delimiters_stay_the_same() {
+        assert_eq!(detect("a,b,c\n1,2,3\n"), ',');
+        assert_eq!(detect("a;b;c\r\n1;2;3\r\n"), ';');
+        assert_eq!(detect("a\tb\n1\t2"), '\t');
+        assert_eq!(detect("a|b\n1|2"), '|');
+        assert_eq!(detect("Titolo unico\nUna parola\n"), ',');
+        assert_eq!(detect("a;b;c\n1;2\n3;4\n"), ';');
+    }
+
+    #[test]
+    fn detector_does_not_count_delimiters_inside_an_unfinished_sample_field() {
+        let quoted = "\"alpha, beta\";\"gamma, delta\"\n\"Riga, uno\";\"anteprima interrotta, , , , ";
+        assert_eq!(detect(quoted), ';');
+        assert_eq!(detect("\"nessun delimitatore osservabile;;;;"), ',');
     }
 }
