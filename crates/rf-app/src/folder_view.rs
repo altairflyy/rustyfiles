@@ -7802,9 +7802,14 @@ impl FolderView {
         if fresh {
             self.typeahead.0.clear();
         }
-        self.typeahead.0.push_str(&rf_core::entry::fold_case(ch));
+        // An accent can arrive in a later key event; fold the whole typed prefix, not each event.
+        self.typeahead.0.push_str(ch);
         self.typeahead.1 = now;
-        let needle = self.typeahead.0.clone();
+        let needle = rf_core::entry::fold_case(&self.typeahead.0);
+        if needle.is_empty() {
+            self.typeahead.0.clear();
+            return;
+        }
         // Repeating one letter cycles through matches; otherwise search from the cursor.
         let single_repeat = needle.chars().count() > 1 && needle.chars().all(|c| Some(c) == needle.chars().next());
         let needle = if single_repeat { needle.chars().next().unwrap().to_string() } else { needle };

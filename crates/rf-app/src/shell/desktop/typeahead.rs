@@ -27,12 +27,17 @@ impl TypeSelect {
         if fresh {
             self.text.clear();
         }
-        self.text.push_str(&fold_case(ch));
+        // Normalize after extending the raw prefix, so a mark can compose with an earlier key event.
+        self.text.push_str(ch);
         self.last_ms = Some(now_ms);
-        let first = self.text.chars().next()?;
+        let folded = fold_case(&self.text);
+        let Some(first) = folded.chars().next() else {
+            self.text.clear();
+            return None;
+        };
         // one letter typed again and again cycles
-        let single_repeat = self.text.chars().count() > 1 && self.text.chars().all(|c| c == first);
-        let needle = if single_repeat { first.to_string() } else { self.text.clone() };
+        let single_repeat = folded.chars().count() > 1 && folded.chars().all(|c| c == first);
+        let needle = if single_repeat { first.to_string() } else { folded };
         let at = cursor.and_then(|c| items.iter().position(|(id, _)| id == c));
         let n = items.len();
         let start = match at {
@@ -99,6 +104,32 @@ mod tests {
             seen.push(cur.clone().unwrap().as_str().to_string());
         }
         assert_eq!(seen, ["u:car", "u:cat", "u:cow", "u:car"]);
+    }
+
+    #[test]
+    fn a_combining_accent_in_a_later_event_matches_the_composed_name() {
+        let it = items(&["cafe-plain", "café-accent"]);
+        let plain = ItemId::user("cafe-plain");
+        let accented = ItemId::user("café-accent");
+        let mut t = TypeSelect::default();
+        assert_eq!(t.key("cafe", 0, &it, None), Some(plain.clone()));
+        assert_eq!(t.key("\u{0301}", 100, &it, Some(&plain)), Some(accented.clone()));
+        t.reset();
+        assert_eq!(t.key("café", 0, &it, None), Some(accented.clone()));
+        t.reset();
+        assert_eq!(t.key("cafe\u{0301}", 0, &it, None), Some(accented));
+    }
+
+    #[test]
+    fn a_later_arabic_hamza_composes_but_an_ignored_mark_does_not_start_typing() {
+        let it = items(&["تامين", "تأمين"]);
+        let plain = ItemId::user("تامين");
+        let accented = ItemId::user("تأمين");
+        let mut t = TypeSelect::default();
+        assert_eq!(t.key("\u{064e}", 0, &it, Some(&plain)), None);
+        assert!(!t.typing(1));
+        assert_eq!(t.key("تا", 10, &it, None), Some(plain.clone()));
+        assert_eq!(t.key("\u{0654}", 100, &it, Some(&plain)), Some(accented));
     }
 
     #[test]
