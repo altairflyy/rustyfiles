@@ -3482,5 +3482,7 @@ pub const EN: &[(&str, &str)] = &[
     // Restart and shut down without asking first (issue 3196)
     ("Yeniden başlat ve kapat sormadan çalışsın", "Restart and shut down without asking first"),
     ("Başlat panelinin ya da Dock menüsünün güç menüsünde Yeniden başlat ya da Kapat seçilince onay adımı atlanır", "Skip the confirmation step when choosing Restart or Shut down in the power menu of the Start panel or Dock menu"),
+    ("Bulut dosyası öznitelikleri", "Cloud file attributes"),
+    ("Windows dosya özniteliği: {state}. Klasör artık eşitlenmese de bu öznitelik kalabilir.", "Windows file attribute: {state}. It can remain even when the folder is no longer syncing."),
 ];
 

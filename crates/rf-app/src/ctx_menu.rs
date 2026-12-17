@@ -1120,7 +1120,7 @@ fn sort_items(me: &Me, sort: rf_core::SortSpec, offers: crate::folder_view::sort
         v.push(by(t!("Konum"), SortKey::Path));
     }
     if offers.sync {
-        v.push(by(t!("Eşitleme durumu"), SortKey::Sync));
+        v.push(by(t!("Bulut dosyası öznitelikleri"), SortKey::Sync));
     }
     // properties (Date taken, the folder's property columns): in every layout, not only from a Details column's header
     v.extend(prop_items);

@@ -4571,7 +4571,7 @@ fn layout(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 (t!("Boyut"), c.size, |s, v| s.columns.size = v),
                 (t!("Dosya etiketi"), c.tags, |s, v| s.columns.tags = v),
                 (t!("Git durumu"), c.git, |s, v| s.columns.git = v),
-                (t!("Eşitleme durumu"), c.sync, |s, v| s.columns.sync = v),
+                (t!("Bulut dosyası öznitelikleri"), c.sync, |s, v| s.columns.sync = v),
                 (t!("Son commit mesajı"), c.git_message, |s, v| s.columns.git_message = v),
                 (t!("Commit yazarı"), c.git_author, |s, v| s.columns.git_author = v),
                 (t!("Commit tarihi"), c.git_date, |s, v| s.columns.git_date = v),
