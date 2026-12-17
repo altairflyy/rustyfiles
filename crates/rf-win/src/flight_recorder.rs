@@ -1,6 +1,5 @@
-//! Opt-in, bounded diagnostic history. Producers never wait for the writer or perform disk I/O.
+//! Bounded, local diagnostic history. Producers never wait for the writer or perform disk I/O.
 //! The hook records only shortcut decisions, never arbitrary keys, text or window titles.
-use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -8,7 +7,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
+mod budget;
+mod coalesce;
+pub mod policy;
+use coalesce::FlushState;
+use policy::Decision;
+
 const CAPACITY: usize = 65_536;
+const SETTINGS_CAPACITY: usize = 4_096;
+const SETTINGS_COALESCE: Duration = Duration::from_secs(2);
+const SETTINGS_RETENTION_TICK: Duration = Duration::from_secs(3600);
 const LANES: usize = 4;
 const KINDS: usize = 44;
 const HISTORY_US: u64 = 120_000_000;
@@ -48,6 +56,7 @@ struct Slot {
     seq: AtomicU64,
     fields: [AtomicU64; 8],
 }
+const _: () = assert!(std::mem::size_of::<Slot>() * SETTINGS_CAPACITY <= 384 * 1024);
 impl Slot {
     fn new() -> Self {
         Self { busy: AtomicBool::new(false), seq: AtomicU64::new(0), fields: std::array::from_fn(|_| AtomicU64::new(0)) }
@@ -77,6 +86,9 @@ struct Recorder {
     epoch: Instant,
     unix_us: u64,
     commit: &'static str,
+    mode: Decision,
+    qa: bool,
+    flush: FlushState,
     next: AtomicU64,
     dropped: AtomicU64,
     overwritten: AtomicU64,
@@ -87,13 +99,16 @@ struct Recorder {
 impl Recorder {
     #[cfg(test)]
     fn new(capacity: usize) -> Self {
-        Self::with_commit(capacity, "unknown")
+        Self::with_mode(capacity, "unknown", Decision::Full, false)
     }
-    fn with_commit(capacity: usize, commit: &'static str) -> Self {
+    fn with_mode(capacity: usize, commit: &'static str, mode: Decision, qa: bool) -> Self {
         Self {
             epoch: Instant::now(),
             unix_us: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_micros() as u64,
             commit,
+            mode,
+            qa,
+            flush: FlushState::default(),
             next: AtomicU64::new(1),
             dropped: AtomicU64::new(0),
             overwritten: AtomicU64::new(0),
@@ -119,7 +134,7 @@ impl Recorder {
             Kind::Listing | Kind::Watch | Kind::Search | Kind::Drag => 2,
             _ => 3,
         };
-        let slot = if self.slots.len() < LANES * 16 {
+        let slot = if self.mode == Decision::Settings || self.slots.len() < LANES * 16 {
             &self.slots[(seq % self.slots.len() as u64) as usize]
         } else {
             let width = self.slots.len() / LANES;
@@ -175,17 +190,44 @@ impl Recorder {
 }
 
 static RECORDER: OnceLock<Recorder> = OnceLock::new();
-static ENABLED: AtomicBool = AtomicBool::new(false);
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+static FULL: AtomicBool = AtomicBool::new(false);
 
-pub fn enabled() -> bool { ENABLED.load(Ordering::Relaxed) }
+/// Whether expensive probes, span building or shell sampling are allowed.
+pub fn enabled() -> bool { FULL.load(Ordering::Relaxed) }
+
+pub fn settings_enabled() -> bool { ACTIVE.load(Ordering::Relaxed) }
+
+pub fn mode() -> Decision {
+    if !settings_enabled() { return Decision::Disabled; }
+    RECORDER.get().map_or(Decision::Disabled, |r| r.mode)
+}
+
+/// Suppresses producer and writer work in this process. Re-enabling is a next-start operation.
+pub fn stop_current() {
+    FULL.store(false, Ordering::Release);
+    ACTIVE.store(false, Ordering::Release);
+    if let Some(r) = RECORDER.get() {
+        r.flush.wake();
+    }
+}
+
+fn accepts(mode: Decision, kind: Kind) -> bool {
+    mode == Decision::Full || (mode == Decision::Settings && matches!(kind, Kind::Settings))
+}
 
 /// Fixed-size payload, no formatting, allocations, locks that wait, or disk access on the producer.
 #[inline]
 pub fn record(kind: Kind, a: u64, b: u64, c: u64, d: u64) {
-    if !enabled() { return; }
+    if !settings_enabled() { return; }
     if let Some(r) = RECORDER.get() {
+        if !accepts(r.mode,kind) { return; }
         let tid = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
-        r.push(kind, [a, b, c, d], u64::from(tid));
+        // Legacy full-mode event a=3 contains previous/next display-state bits.
+        // The default profile retains only the fact that Settings::update ran.
+        let data = if r.mode == Decision::Settings && a == 3 { [a, 0, 0, 0] } else { [a, b, c, d] };
+        r.push(kind, data, u64::from(tid));
+        if r.mode == Decision::Settings { r.flush.mark(); }
     }
 }
 
@@ -251,6 +293,7 @@ struct Snapshot<'a> {
     process_start_unix_us: u64,
     captured_elapsed_us: u64,
     phase: &'a str,
+    profile: &'a str,
     capacity: usize,
     dropped_total: u64,
     overwritten_total: u64,
@@ -265,27 +308,27 @@ struct Snapshot<'a> {
 
 fn save(r: &Recorder, path: &Path, phase: &str) -> std::io::Result<()> {
     let (events, busy_slots) = r.snapshot();
-    let findings = findings(&events);
+    let settings_only = r.mode == Decision::Settings;
+    let findings = if settings_only { Vec::new() } else { findings(&events) };
     let oldest_elapsed_us = events.iter().map(|e| e.elapsed_us).min();
     let now = r.elapsed();
-    let observed = (1..=KINDS).map(|i| (name(i as u64), r.seen[i - 1].load(Ordering::Relaxed))).collect();
+    let observed = (1..=KINDS).filter(|&i| !settings_only || i == Kind::Settings as usize)
+        .map(|i| (name(i as u64), r.seen[i - 1].load(Ordering::Relaxed))).collect();
     let snap = Snapshot {
         schema: 2, version: env!("CARGO_PKG_VERSION"), commit: r.commit, pid: std::process::id(),
-        coverage: &["keyboard_shortcut_decisions", "hook_watchdog", "queue", "switcher_selection", "activation", "foreground_sampling", "dock_winevents_when_running", "ui_stalls_when_watched", "status_center", "fastcopy_summary", "undo_requests", "memory_and_shell_sampling", "glass_engine_transitions", "glass_look", "glass_present_samples", "glass_checkpoint", "navigation_tabs_listing_watch_search", "drag_drop", "settings", "com_queue", "delete_recycle", "archive_conversion", "preview_thumbnail_media", "network_ftp_sftp_nearby", "dock_taskbar_start_desktop", "volume_enumeration", "directlook_ipc", "update_panic", "causal_spans"],
+        coverage: if settings_only { &["settings_numeric_events"] } else { &["keyboard_shortcut_decisions", "hook_watchdog", "queue", "switcher_selection", "activation", "foreground_sampling", "dock_winevents_when_running", "ui_stalls_when_watched", "status_center", "fastcopy_summary", "undo_requests", "memory_and_shell_sampling", "glass_engine_transitions", "glass_look", "glass_present_samples", "glass_checkpoint", "navigation_tabs_listing_watch_search", "drag_drop", "settings", "com_queue", "delete_recycle", "archive_conversion", "preview_thumbnail_media", "network_ftp_sftp_nearby", "dock_taskbar_start_desktop", "volume_enumeration", "directlook_ipc", "update_panic", "causal_spans"] },
         limitations: &["not_all_external_events_observable", "no_etw", "external_observer_optional", "no_document_contents_or_window_titles", "bounded_history", "observed_counts_are_not_provider_health", "no_pixel_capture", "no_complete_cross_process_causality", "no_native_crash_dump"],
         process_start_unix_us: r.unix_us, captured_elapsed_us: now,
-        phase, capacity: r.slots.len(), dropped_total: r.dropped.load(Ordering::Relaxed),
+        phase, profile: if settings_only {"settings"} else {"full"}, capacity: r.slots.len(), dropped_total: r.dropped.load(Ordering::Relaxed),
         overwritten_total: r.overwritten.load(Ordering::Relaxed), observed, oldest_elapsed_us,
         history_span_us: oldest_elapsed_us.map_or(0, |t| now.saturating_sub(t)),
         busy_slots, next_seq: r.next.load(Ordering::Relaxed), events, findings,
     };
-    let tmp = path.with_extension("tmp");
-    {
-        let mut w = BufWriter::new(std::fs::File::create(&tmp)?);
-        serde_json::to_writer(&mut w, &snap).map_err(std::io::Error::other)?;
-        w.flush()?;
-    }
-    std::fs::rename(tmp, path)
+    budget::write_snapshot(path, settings_only, |w| {
+        serde_json::to_writer(w, &snap).map_err(std::io::Error::other)?;
+        if r.qa && !write_allowed(r,path) { return Err(std::io::ErrorKind::Interrupted.into()); }
+        Ok(())
+    })
 }
 
 fn token(dir: &Path) -> Option<String> {
@@ -307,9 +350,22 @@ fn sample_foreground() -> (u64, u64, u64) {
     }
 }
 
+fn write_allowed(r: &Recorder, path: &Path) -> bool {
+    if !settings_enabled() { return false; }
+    if r.qa && path.parent().and_then(Path::parent).is_some_and(|p|
+        policy::from_config(p,true) == Decision::Disabled) {
+        stop_current();
+        return false;
+    }
+    true
+}
+
 fn save_report(r: &Recorder, path: &Path, phase: &str) {
+    if !write_allowed(r,path) { return; }
     if let Err(e) = save(r, path, phase) {
-        log::warn!("flight recorder: snapshot failed: {e}");
+        if !matches!(e.kind(),std::io::ErrorKind::WouldBlock|std::io::ErrorKind::Interrupted) {
+            log::warn!("flight recorder: snapshot skipped: {e}");
+        }
     }
 }
 
@@ -330,28 +386,12 @@ fn resources() {
         if system_ok { u64::from(system.dwMemoryLoad) } else { u64::MAX });
 }
 
-/// Best-effort retention; do not remove another live process's recent checkpoints.
-fn prune(dir: &Path) {
-    let now = SystemTime::now();
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut old = Vec::new();
-    for e in entries.flatten() {
-        let path = e.path();
-        let name = e.file_name();
-        let name = name.to_string_lossy();
-        if !(name.starts_with("rolling-") || name.starts_with("incident-")) || !name.ends_with(".json") { continue; }
-        let Ok(m) = e.metadata() else { continue };
-        if !m.is_file() { continue; }
-        let age = m.modified().ok().and_then(|t| now.duration_since(t).ok()).unwrap_or_default();
-        old.push((age, path));
-    }
-    old.sort_by(|a, b| b.0.cmp(&a.0));
-    let excess = old.len().saturating_sub(128);
-    for (i, (age, path)) in old.into_iter().enumerate() {
-        if age > Duration::from_secs(7 * 86400) || (i < excess && age > Duration::from_secs(600)) {
-            let _ = std::fs::remove_file(path);
-        }
-    }
+fn settings_worker(dir: PathBuf, r: &'static Recorder) {
+    let path = dir.join(format!("rolling-{}-{}.json", std::process::id(), r.unix_us));
+    r.flush.run(SETTINGS_COALESCE,SETTINGS_RETENTION_TICK,
+        ||write_allowed(r,&path),
+        ||{let _=budget::maintain(&dir);},
+        ||save_report(r,&path,"rolling"));
 }
 
 fn worker(dir: PathBuf, r: &'static Recorder) {
@@ -363,8 +403,7 @@ fn worker(dir: PathBuf, r: &'static Recorder) {
     let mut shell = None;
     let mut last_finding = 0;
     let mut auto_count = 0;
-    let mut last_prune = Instant::now() - Duration::from_secs(60);
-    loop {
+    while settings_enabled() {
         let foreground = sample_foreground();
         if previous != Some(foreground) {
             record(Kind::Foreground, foreground.0, foreground.1, foreground.2, 0);
@@ -392,10 +431,6 @@ fn worker(dir: PathBuf, r: &'static Recorder) {
             }
             checkpoint = Instant::now();
         }
-        if last_prune.elapsed() >= Duration::from_secs(60) {
-            prune(&dir);
-            last_prune = Instant::now();
-        }
         if let Some(request) = token(&dir) {
             if last_request.as_ref() != Some(&request) {
                 record(Kind::Incident, 0, 0, 0, 0);
@@ -413,24 +448,31 @@ fn worker(dir: PathBuf, r: &'static Recorder) {
     }
 }
 
-/// Off by default; the flag file works for a Dock started by the shell guard too.
-/// Call before starting the keyboard or window-system threads.
-pub fn start(config: &Path, commit: &'static str) {
-    if std::env::var_os("RUSTYFILES_FLIGHT_RECORDER").as_deref() != Some(std::ffi::OsStr::new("1"))
-        && !config.join("flight-recorder.enabled").is_file() { return; }
+/// QA defaults to lightweight settings; the legacy enable flag explicitly requests Full.
+pub fn start(config: &Path, commit: &'static str, qa: bool) {
+    let mode = policy::from_config(config,qa);
+    if mode == Decision::Disabled { return; }
     let dir = config.join("diagnostics");
     if let Err(e) = std::fs::create_dir_all(&dir) {
         log::warn!("flight recorder: cannot create output directory: {e}");
         return;
     }
-    if RECORDER.set(Recorder::with_commit(CAPACITY, commit)).is_err() { return; }
+    let size = if mode == Decision::Settings { SETTINGS_CAPACITY } else { CAPACITY };
+    if RECORDER.set(Recorder::with_mode(size,commit,mode,qa)).is_err() { return; }
     let Some(r) = RECORDER.get() else { return; };
-    ENABLED.store(true, Ordering::Release);
-    let _ = rf_diagnostics_core::set_sink(core_event);
-    crate::glass::set_diagnostic_sink(glass_event);
-    if let Err(e) = std::thread::Builder::new().name("rf-flight-recorder".into()).spawn(move || worker(dir, r)) {
-        ENABLED.store(false, Ordering::Release);
+    ACTIVE.store(true,Ordering::Release);
+    FULL.store(mode==Decision::Full,Ordering::Release);
+    let thread = std::thread::Builder::new().name("rf-flight-recorder".into()).spawn(move || {
+        if mode == Decision::Settings { settings_worker(dir,r); } else { worker(dir,r); }
+    });
+    if let Err(e) = thread {
+        stop_current();
         log::warn!("flight recorder: worker failed: {e}");
+        return;
+    }
+    if mode == Decision::Full {
+        let _ = rf_diagnostics_core::set_sink(core_event);
+        crate::glass::set_diagnostic_sink(glass_event);
     }
 }
 
@@ -445,6 +487,21 @@ mod routing_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn qa_settings_ring_and_wake_are_bounded_without_idle_flushes() {
+        let r = Recorder::with_mode(SETTINGS_CAPACITY,"test",Decision::Settings,true);
+        assert_eq!(r.slots.len(),4_096);
+        assert!(std::mem::size_of_val(&*r.slots)<=384*1024);
+        assert!(!r.flush.take());
+        assert!(accepts(r.mode,Kind::Settings));
+        assert!(!accepts(r.mode,Kind::Foreground));
+        assert!(!accepts(r.mode,Kind::Glass));
+        assert!(!accepts(r.mode,Kind::UiStall));
+        for _ in 0..10_000 { r.flush.mark(); }
+        assert!(r.flush.take());
+        assert!(!r.flush.take());
+    }
+
     #[test]
     fn ring_retains_latest_events_in_order() {
         let r = Recorder::new(4);

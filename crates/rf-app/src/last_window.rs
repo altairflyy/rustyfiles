@@ -43,8 +43,7 @@ pub(crate) fn settle(cx: &mut App, switcher_preview: bool) {
     match what {
         Next::StayInBackground => {
             crate::activate_main_services(cx);
-            let s = cx.global::<crate::settings::Settings>().clone();
-            std::thread::spawn(move || s.save());
+            cx.global::<crate::settings::Settings>().save_in_background();
             // The pages the last window's folder, pictures and image cache filled stay in the working set until Windows is short of
             // memory, so the tray process idled at that window's peak instead of the small figure it promises (the same cause as
             // DirectLook's issue 440). With no window opened again for a while they go back; the 20 s is DirectLook's.

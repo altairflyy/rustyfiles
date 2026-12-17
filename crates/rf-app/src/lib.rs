@@ -1117,7 +1117,7 @@ pub fn main() {
         .format_timestamp_millis()
         .init();
     start_mark("logging");
-    if let Some(dir) = settings::app_dir() { rf_win::flight_recorder::start(&dir, env!("RUSTYFILES_COMMIT")); }
+    if let Some(dir) = settings::app_dir() { rf_win::flight_recorder::start(&dir, env!("RUSTYFILES_COMMIT"), cfg!(feature = "qa-flight-recorder")); }
     // before any desktop of ours runs: Explorer's icons left hidden by a dock that was killed are shown again (issue 2782)
     shell::cover::recover_explorer_icons();
     // `rustyfiles --shell-restart [--log=<filter>|--log=off]`: the running shell host (or dock) ends and starts again, the guard does not

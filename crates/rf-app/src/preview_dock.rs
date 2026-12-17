@@ -222,8 +222,7 @@ impl Workspace {
         self.preview_dock.save = Some(cx.spawn(async move |_, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
             cx.update(|cx| {
-                let snapshot = cx.global::<crate::settings::Settings>().clone();
-                std::thread::spawn(move || snapshot.save());
+                cx.global::<crate::settings::Settings>().save_in_background();
             });
         }));
         cx.notify();

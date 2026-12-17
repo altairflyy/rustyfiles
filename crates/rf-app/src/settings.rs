@@ -1,7 +1,7 @@
 //! Persistent user settings (%APPDATA%\rustyfiles\settings.toml) as a GPUI global.
 
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use gpui_kit::*;
@@ -2954,11 +2954,13 @@ impl Settings {
     }
 
     fn load_followed_with(want_file: bool) -> Option<(Self, toml::Table)> {
-        let mut s = match Self::read_file(false) {
-            FileRead::Read(s) => *s,
-            FileRead::Missing => Settings::default(),
-            FileRead::Bad => return None,
+        let (s, read) = match Self::read_file(false) {
+            FileRead::Read(s) => (Some(*s), 1),
+            FileRead::Missing => (Some(Settings::default()), 2),
+            FileRead::Bad => (None, 3),
         };
+        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Settings, 4, read, u64::from(want_file), 0);
+        let mut s = s?;
         // (a caller that drops the table, `load_readonly`, does not pay for building it)
         let file = if want_file { toml::Table::try_from(&s).unwrap_or_default() } else { toml::Table::new() };
         s.migrate();
@@ -3246,30 +3248,83 @@ impl Settings {
         // the card's busy-then-CPU move of Auto is the window layer's policy, and it is off until asked; a chosen Gpu or Cpu is applied now
         // (the interface moves within half a second), an explicit RUSTYFILES_RENDERER wins (debugging)
         gpui_platform_windows::hybrid::set_auto_policy(true);
-        if std::env::var_os("RUSTYFILES_RENDERER").is_none() {
+        let renderer_override = std::env::var_os("RUSTYFILES_RENDERER").is_some();
+        if !renderer_override {
             gpui_platform_windows::hybrid::set_mode(renderer_mode(self.renderer, crate::background::DOCK_PROCESS.load(Ordering::Relaxed)));
         }
+        // Local side-effect requests returned. This is not a Windows/Dock acknowledgement.
+        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Settings, 5, u64::from(renderer_override), 0, 0);
     }
 
     /// Writes the settings file: only what THIS process changed since it read the file, on top of what the file holds now (a change
     /// another writer made meanwhile survives, a key this build does not know survives, a process that changed nothing writes nothing).
     /// The rule and its tests are in `settings_merge.rs`.
     pub fn save(&self) {
-        // One writer at a time inside this process (saves come from several threads); other processes are kept apart by the file lock.
-        static LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
-        let _one = LOCK.lock();
-        let Some(p) = path() else { return };
+        let _ = persist_settings(next_save_serial(), Arc::new(self.clone()));
+    }
+
+    pub(crate) fn save_in_background(&self) {
+        self.clone().enqueue_save(next_save_serial(), ReloadTargets::default());
+    }
+
+    fn enqueue_save(self, serial: u64, reload: ReloadTargets) {
+        let job = WriteRequest { serial, snapshot: Arc::new(self), reload };
+        let start = SETTINGS_SAVE_QUEUE.lock().submit(job);
+        if start {
+            std::thread::spawn(drain_settings_saves);
+        }
+    }
+
+    fn write_snapshot(&self) -> bool {
+        let Some(p) = path() else { return false };
         let mine = match toml::Table::try_from(self) {
             Ok(t) => t,
             Err(e) => {
                 log::warn!("settings save: {e}");
-                return;
+                return false;
             }
         };
         // (the baseline moves to what we hold once the save went through or needed no write; a save that did not happen keeps it, so the
         // next one carries the same changes again)
         let result = crate::settings_merge::save_tracked(&BASELINE, &p, mine, || toml::Table::try_from(Settings::default()).unwrap_or_default());
         rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Settings, 2, result as u64, 0, 0);
+        use crate::settings_merge::Saved;
+        matches!(result, Saved::Wrote | Saved::ReplacedBroken | Saved::Nothing)
+    }
+}
+
+#[path = "settings_save_queue.rs"]
+mod save_queue;
+use save_queue::{ReloadTargets, SaveQueue, WriteOrder, WriteRequest};
+
+static SETTINGS_SAVE_QUEUE: parking_lot::Mutex<SaveQueue<Settings>> = parking_lot::Mutex::new(SaveQueue::new());
+static SETTINGS_SAVE_ORDER: parking_lot::Mutex<WriteOrder<Settings>> = parking_lot::Mutex::new(WriteOrder::new());
+
+fn next_save_serial() -> u64 {
+    static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    SERIAL.fetch_add(1, Ordering::Relaxed)
+}
+
+fn persist_settings(serial: u64, settings: Arc<Settings>) -> Option<Arc<Settings>> {
+    // Serializes this process's snapshot writes; other processes still use the existing file lock and merge rule.
+    SETTINGS_SAVE_ORDER.lock().save(serial, settings, Settings::write_snapshot)
+}
+
+fn drain_settings_saves() {
+    loop {
+        let job = SETTINGS_SAVE_QUEUE.lock().take();
+        let Some(job) = job else { return };
+        let Some(saved) = persist_settings(job.serial, job.snapshot) else {
+            SETTINGS_SAVE_QUEUE.lock().retry_reload(job.reload);
+            continue;
+        };
+        // Both readers may consult the file. Do not notify on a failed write; a succeeding background save can notify them.
+        if job.reload.directlook {
+            crate::look::ipc::send(crate::look::ipc::Msg::Reload, false);
+        }
+        if job.reload.dock {
+            crate::dock::control::sync_process(&saved);
+        }
     }
 }
 
@@ -3367,6 +3422,7 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     let explorer_theme_before = old.windows_file_explorer_theme;
     cx.update_global::<Settings, _>(|s, _| f(s));
     let s = cx.global::<Settings>().clone();
+    let save_serial = next_save_serial();
     rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Settings, 3,
         u64::from(s.show_hidden) | (u64::from(s.preview_open) << 1) | (u64::from(s.sidebar_open) << 2),
         u64::from(old.show_hidden) | (u64::from(old.preview_open) << 1) | (u64::from(old.sidebar_open) << 2), 0);
@@ -3385,15 +3441,7 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     apply_component_theme(cx);
     let icon_pack_changed = s.icon_theme != old.icon_theme || s.icon_theme_pack != old.icon_theme_pack;
     let theme_changed = s.theme != old.theme;
-    std::thread::spawn(move || {
-        s.save();
-        // after the save, or DirectLook reads the old value (two tray icons once background mode was turned on)
-        if directlook_reload {
-            crate::look::ipc::send(crate::look::ipc::Msg::Reload, false);
-        }
-        // after the save: the dock process reads the file when it is told to reload
-        crate::dock::control::sync_process(&s);
-    });
+    s.enqueue_save(save_serial, ReloadTargets { directlook: directlook_reload, dock: true });
     // (Ferry follows its settings: started, stopped, started anew, or shown to others differently)
     crate::ferry::apply(cx);
     if icon_pack_changed || theme_changed {
@@ -3428,12 +3476,8 @@ pub fn update_live(cx: &mut App, f: impl FnOnce(&mut Settings)) {
         // a later step has its own timer: only the last one writes
         if SERIAL.load(Ordering::Relaxed) == mine {
             cx.update(|cx| {
-                let snapshot = cx.global::<Settings>().clone();
-                std::thread::spawn(move || {
-                    snapshot.save();
-                    // the running dock takes the look from the file: tell it, or it hears of a slider only at its next look at the file
-                    crate::dock::control::sync_process(&snapshot);
-                });
+                // the running dock takes the look from the file: tell it after the save
+                cx.global::<Settings>().clone().enqueue_save(next_save_serial(), ReloadTargets { directlook: false, dock: true });
             });
         }
     })

@@ -1,5 +1,6 @@
 //! Synthetic input only. These tests do not start a worker or install any hooks.
 use super::*;
+use std::io::Write;
 
 fn last(events: &[Event]) -> Option<u64> {
     findings(events).last().map(|f| f.last_seq)
@@ -93,7 +94,7 @@ fn benchmark_routing_scan() {
 
     let dir = std::env::temp_dir().join(format!("rf-scan-{}-{}", std::process::id(), r.unix_us));
     std::fs::create_dir(&dir).unwrap();
-    let path = dir.join("synthetic.json");
+    let path = dir.join(format!("rolling-{}-{}.json",std::process::id(),r.unix_us));
     let run = |targeted: bool| {
         let start = Instant::now();
         save(&r, &path, "rolling").unwrap();
@@ -128,8 +129,7 @@ fn benchmark_routing_scan() {
         ratios.push(new.0 * 10_000 / old.0.max(1));
         wins += usize::from(new.0 < old.0);
     }
-    std::fs::remove_file(path).unwrap();
-    std::fs::remove_dir(dir).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
     println!("events={CAPACITY}, warmup=4, pairs=24 AB/BA; Q1/median/Q3 in us");
     println!(
         "save + scan: full={:?}, routing={:?}",

@@ -8,6 +8,7 @@ param(
     [string]$Token,
     [ValidateRange(0,86400)][int]$DurationSeconds = 0,
     [ValidateRange(250,5000)][int]$IntervalMs = 1000,
+    [switch]$Qa,
     [switch]$IncludeRolling,
     [switch]$IncludeObserver,
     [switch]$IncludeEventLog,
@@ -21,10 +22,17 @@ $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath($ConfigDir)
 $diag = Join-Path $root 'diagnostics'
 $flag = Join-Path $root 'flight-recorder.enabled'
+$disabledFlag = Join-Path $root 'flight-recorder.disabled'
 $request = Join-Path $diag 'capture.request'
 
 function Initialize-Directory {
     [void][IO.Directory]::CreateDirectory($diag)
+}
+function New-FlagIfMissing([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        $handle = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+        $handle.Dispose()
+    }
 }
 function Assert-Token([string]$Value) {
     # Match exactly what the ASCII request and recorder accept, without case folding or a trailing newline.
@@ -64,15 +72,40 @@ function Get-SampleProcess($Process) {
 
 switch ($Mode) {
     Enable {
-        Initialize-Directory
-        [IO.File]::WriteAllText($flag, '')
-        Write-Output "Enabled for the next start of the instrumented build: $root"
+        if ($Qa) {
+            if (Test-Path -LiteralPath $disabledFlag -PathType Leaf) { Remove-Item -LiteralPath $disabledFlag }
+            if ($env:RUSTYFILES_FLIGHT_RECORDER -ceq '0') {
+                Write-Output 'The QA opt-out file was cleared, but RUSTYFILES_FLIGHT_RECORDER=0 still keeps recording off.'
+            } elseif ($env:RUSTYFILES_FLIGHT_RECORDER -ceq '1' -or (Test-Path -LiteralPath $flag -PathType Leaf)) {
+                Write-Output 'The QA opt-out file is clear. Extended recording is requested for the next start.'
+            } else {
+                Write-Output 'The QA opt-out file is clear. Local settings recording will start on the next launch of the QA build.'
+            }
+        } else {
+            Initialize-Directory
+            New-FlagIfMissing $flag
+            if (Test-Path -LiteralPath $disabledFlag -PathType Leaf) {
+                Write-Output 'Legacy opt-in file created; the QA opt-out file was NOT changed and wins on QA builds. Use Enable -Qa for QA.'
+            } else {
+                Write-Output 'Legacy opt-in requested for the next start. On QA builds RUSTYFILES_FLIGHT_RECORDER=0 still wins.'
+            }
+        }
     }
     Disable {
-        if (Test-Path -LiteralPath $flag) { Remove-Item -LiteralPath $flag }
-        Write-Output 'Disabled on the next restart (unless the environment variable enables it). Existing reports are untouched.'
+        if ($Qa) {
+            [void][IO.Directory]::CreateDirectory($root)
+            New-FlagIfMissing $disabledFlag
+            Write-Output 'QA opt-out set (takes precedence over the legacy flag and environment =1). Restart the app, Dock, and DirectLook if running. Existing reports are untouched.'
+        } else {
+            if (Test-Path -LiteralPath $flag -PathType Leaf) { Remove-Item -LiteralPath $flag }
+            Write-Output 'Legacy opt-in removed. This does NOT disable QA defaults or environment =1. For a QA build use Disable -Qa or the About page.'
+        }
     }
     Mark {
+        if ($Qa -and ((Test-Path -LiteralPath $disabledFlag -PathType Leaf) -or $env:RUSTYFILES_FLIGHT_RECORDER -ceq '0' -or
+            ($env:RUSTYFILES_FLIGHT_RECORDER -cne '1' -and -not (Test-Path -LiteralPath $flag -PathType Leaf)))) {
+            throw 'Manual markers need an active extended recorder. QA Settings mode uses rolling snapshots, not incident markers.'
+        }
         Initialize-Directory
         if (-not $Token) { $Token = [Guid]::NewGuid().ToString('N') }
         Assert-Token $Token

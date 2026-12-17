@@ -242,6 +242,47 @@ pub fn file_changed(before: Option<SystemTime>, now: Option<SystemTime>) -> bool
     before != now
 }
 
+const SETTINGS_WATCH_EVERY: Duration = Duration::from_secs(5);
+const SETTINGS_RETRY_MAX: Duration = Duration::from_secs(60);
+
+/// A file stamp only becomes current after applying the settings it supplied.
+/// A temporary read denial need not change the stamp when it clears.
+struct SettingsReload {
+    applied: Option<SystemTime>,
+    retry: Option<SettingsRetry>,
+}
+
+struct SettingsRetry {
+    stamp: Option<SystemTime>,
+    after: Instant,
+    delay: Duration,
+}
+
+impl SettingsReload {
+    fn new(applied: Option<SystemTime>) -> Self {
+        Self { applied, retry: None }
+    }
+
+    fn should_read(&self, stamp: Option<SystemTime>, now: Instant) -> bool {
+        match &self.retry {
+            Some(retry) => file_changed(retry.stamp, stamp) || now >= retry.after,
+            None => file_changed(self.applied, stamp),
+        }
+    }
+
+    fn failed(&mut self, stamp: Option<SystemTime>, now: Instant) {
+        let delay = self.retry.as_ref()
+            .filter(|retry| retry.stamp == stamp)
+            .map_or(SETTINGS_WATCH_EVERY, |retry| (retry.delay * 2).min(SETTINGS_RETRY_MAX));
+        self.retry = Some(SettingsRetry { stamp, after: now + delay, delay });
+    }
+
+    fn applied(&mut self, stamp: Option<SystemTime>) {
+        self.applied = stamp;
+        self.retry = None;
+    }
+}
+
 struct Placed {
     kind: Kind,
     handle: AnyWindowHandle,
@@ -394,7 +435,7 @@ pub struct Host {
     /// The width of the clock block (dock units): the secondary right islands are made of it and the bell.
     clock_width: f32,
     prefs: Prefs,
-    settings_stamp: Option<SystemTime>,
+    settings_reload: SettingsReload,
     /// The Dock's switch (`dock_enabled`) as this host last read it: a host that has seen it on stops when it reads it off
     /// ([`switch_stops`]).
     switch_on: bool,
@@ -2435,8 +2476,8 @@ pub fn switch_stops(was_on: bool, now_on: bool) -> bool {
     was_on && !now_on
 }
 
-/// What a reload read: `None` is a file that could not be read or understood right now - the dock keeps what it has and looks again
-/// when the file changes next.
+/// What a reload read: `None` keeps the last settings and retries through the existing watchdog.
+/// Another file stamp is tried without waiting for the retry deadline.
 fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut App) {
     let fresh = fresh.map(|mut s| {
         super::parts::hold_on_as_shell(&mut s);
@@ -2444,7 +2485,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     });
     let Some(fresh) = fresh else {
         if let Some(host) = host_mut(cx) {
-            host.settings_stamp = stamp;
+            host.settings_reload.failed(stamp, Instant::now());
         }
         return;
     };
@@ -2501,7 +2542,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     // (the previews' size is read when one opens)
     rf_win::dock::preview::set_size(cx.global::<Settings>().dock_preview_size.max(1) as f32 / 100.0);
     let Some(host) = host_mut(cx) else { return };
-    host.settings_stamp = stamp;
+    host.settings_reload.applied(stamp);
     let ch = changes(&host.prefs, &new);
     let popup_changed = host.prefs.popup_no_glass != new.popup_no_glass;
     // (no island watches the app's theme: the dock is drawn again when it follows the theme or just stopped)
@@ -2903,7 +2944,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         active: MonId::HOME,
         clock_width: plan::clock_width(&lines),
         prefs: prefs.clone(),
-        settings_stamp: file_stamp(),
+        settings_reload: SettingsReload::new(file_stamp()),
         switch_on: cx.try_global::<Settings>().is_some_and(|s| s.dock_enabled),
         started: Instant::now(),
         live: SizeLive::new(prefs.size.permille()),
@@ -3104,13 +3145,13 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
     })
     .detach();
 
-    // the settings file, for edits made by hand or by a rustyfiles that could not reach us
+    // edits made by hand or by a rustyfiles that could not reach us, and retries of a failed read
     cx.spawn(async move |cx| {
         loop {
-            cx.background_executor().timer(Duration::from_secs(5)).await;
+            cx.background_executor().timer(SETTINGS_WATCH_EVERY).await;
             let alive = cx.update(|cx| {
                 let Some(host) = cx.try_global::<Host>() else { return false };
-                if file_changed(host.settings_stamp, file_stamp()) {
+                if host.settings_reload.should_read(file_stamp(), Instant::now()) {
                     reload(cx);
                 }
                 true
@@ -3134,7 +3175,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Changes, Geo, Kind, MonId, Prefs, Settings, changes, file_changed, lowered, lowered_rect, panel_is_hit, region_differs, side_drop, slide_enters_other, slide_offset, slide_progress, slide_time_at, switch_stops};
+    use super::{Changes, Geo, Kind, MonId, Prefs, Settings, SettingsReload, changes, file_changed, lowered, lowered_rect, panel_is_hit, region_differs, side_drop, slide_enters_other, slide_offset, slide_progress, slide_time_at, switch_stops};
     use super::DockEdge;
 
     /// A dock hides for a full-screen program, except in the moment after it was brought up over one for the Start panel.
@@ -3153,7 +3194,7 @@ mod tests {
     use rf_win::dock::hit::{self, Part};
     use rf_win::dock::layout::{self, Rect, Widths};
     use rf_win::dock::panel::{self as panel_geo, Side};
-    use std::time::{Duration, UNIX_EPOCH};
+    use std::time::{Duration, Instant, UNIX_EPOCH};
 
 
     #[test]
@@ -3509,6 +3550,39 @@ mod tests {
         assert!(file_changed(None, Some(t)), "the file appeared");
         assert!(file_changed(Some(t), None), "the file went");
         assert!(!file_changed(None, None));
+    }
+
+    #[test]
+    fn denied_settings_read_is_retried_without_another_write() {
+        let stamp = Some(UNIX_EPOCH + Duration::from_secs(11));
+        let now = Instant::now();
+        let mut reload = SettingsReload::new(Some(UNIX_EPOCH));
+        assert!(reload.should_read(stamp, now));
+        reload.failed(stamp, now);
+        assert!(!reload.should_read(stamp, now + Duration::from_secs(4)));
+        assert!(reload.should_read(stamp, now + Duration::from_secs(5)));
+        reload.applied(stamp);
+        assert!(!reload.should_read(stamp, now + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn repeated_settings_failures_back_off_but_new_writes_are_read_at_once() {
+        let stamp = Some(UNIX_EPOCH + Duration::from_secs(11));
+        let now = Instant::now();
+        let mut reload = SettingsReload::new(None);
+        let mut reads = vec![];
+        for i in (0..=200).step_by(5) {
+            let when = now + Duration::from_secs(i);
+            if reload.should_read(stamp, when) {
+                reads.push(i);
+                reload.failed(stamp, when);
+            }
+        }
+        assert_eq!(reads, [0, 5, 15, 35, 75, 135, 195]);
+        let next = stamp.map(|t| t + Duration::from_secs(1));
+        assert!(reload.should_read(next, now + Duration::from_secs(200)));
+        reload.applied(next);
+        assert!(!reload.should_read(next, now + Duration::from_secs(205)));
     }
 
     /// The layout of a monitor of `monitor` px whose work area ends `taskbar` px above its bottom, as the host works it out.

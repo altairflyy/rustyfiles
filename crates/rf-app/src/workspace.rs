@@ -5444,8 +5444,7 @@ impl Workspace {
         self._width_save = Some(cx.spawn(async move |_, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
             let _ = cx.update(|cx| {
-                let snapshot = cx.global::<crate::settings::Settings>().clone();
-                std::thread::spawn(move || snapshot.save());
+                cx.global::<crate::settings::Settings>().save_in_background();
             });
         }));
         cx.notify();
@@ -5500,8 +5499,7 @@ impl Workspace {
         self._width_save = Some(cx.spawn(async move |_, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
             let _ = cx.update(|cx| {
-                let snapshot = cx.global::<crate::settings::Settings>().clone();
-                std::thread::spawn(move || snapshot.save());
+                cx.global::<crate::settings::Settings>().save_in_background();
             });
         }));
         cx.notify();
@@ -10637,8 +10635,7 @@ impl Render for Workspace {
                     s.session_tab_marks = marks;
                     s.session_active = active;
                 });
-                let snapshot = cx.global::<crate::settings::Settings>().clone();
-                std::thread::spawn(move || snapshot.save());
+                cx.global::<crate::settings::Settings>().save_in_background();
             });
         }
         let tab_state = self.tabs[self.active].clone();
