@@ -183,10 +183,11 @@ fn is_site_root(p: &Path) -> bool {
 }
 
 /// For exactly `\\server\share` (optionally with a trailing separator) returns `\\server`.
+/// The extended UNC spelling of the same share has the same server parent.
 /// WSL (`\\wsl$`, `\\wsl.localhost`) has no share list: going up from a distro goes Home.
 fn unc_share_root(p: &Path) -> Option<PathBuf> {
     let s = p.to_str()?.trim_end_matches('\\');
-    let rest = s.strip_prefix(r"\\")?;
+    let rest = s.strip_prefix(r"\\?\UNC\").or_else(|| s.strip_prefix(r"\\"))?;
     if rest.starts_with(['?', '.']) {
         return None;
     }
@@ -458,6 +459,25 @@ mod tests {
         assert_eq!(up(r"\\nas\share\"), Some(Location::Path(PathBuf::from(r"\\nas"))));
         assert_eq!(up(r"\\nas\share\dir"), Some(Location::Path(PathBuf::from(r"\\nas\share\"))));
         assert_eq!(up(r"C:\x"), Some(Location::Path(PathBuf::from(r"C:\"))));
+    }
+
+
+    #[test]
+    fn going_up_from_a_verbatim_unc_share_goes_to_its_server() {
+        let share = r"\\NAS-LAB\Archivio condiviso Ü";
+        let extended = r"\\?\UNC\NAS-LAB\Archivio condiviso Ü";
+        let server = Some(Location::Path(PathBuf::from(r"\\NAS-LAB")));
+        for path in [share.to_string(), extended.to_string(), format!("{extended}\\")] {
+            assert_eq!(Location::Path(path.as_str().into()).cleaned().parent(), server, "{path}");
+        }
+        // A subfolder still belongs to the share; a drive or device prefix is no network server.
+        assert_eq!(unc_share_root(Path::new(r"\\?\UNC\NAS-LAB\Archivio condiviso Ü\Materiale")), None);
+        assert_eq!(unc_share_root(Path::new(r"\\?\C:\Documenti")), None);
+        assert_eq!(unc_share_root(Path::new(r"\\.\device\Folder")), None);
+        // WSL hosts don't list shares.
+        for path in [r"\\?\UNC\WSL.LOCALHOST\Ubuntu", r"\\?\UNC\wsl$\Ubuntu"] {
+            assert_eq!(Location::Path(path.into()).parent(), Some(Location::Home));
+        }
     }
 
     #[test]
