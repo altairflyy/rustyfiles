@@ -37,7 +37,8 @@ Version: ${DEBVER}
 Architecture: amd64
 Maintainer: Moses Olabhele Esangbedo <mesangbedo@gmail.com>
 Installed-Size: ${SIZE}
-Depends: libc6, libgcc-s1, libxcb1, libxau6, libxdmcp6, libxcb-xkb1, libxkbcommon0, libxkbcommon-x11-0, libbsd0, libmd0
+Depends: libc6, libgcc-s1, libxcb1, libxau6, libxdmcp6, libxcb-xkb1, libxkbcommon0, libxkbcommon-x11-0, libbsd0, libmd0, libvulkan1, mesa-vulkan-drivers | vulkan-icd, libwayland-client0, libwayland-egl1, libegl1, fontconfig, fonts-dejavu-core | fonts-noto-core | fonts-liberation2 | fonts-liberation
+Recommends: libglib2.0-bin, xdg-utils, gvfs-backends
 Section: utils
 Priority: optional
 Homepage: https://github.com/gelenmedya/rustyfiles
