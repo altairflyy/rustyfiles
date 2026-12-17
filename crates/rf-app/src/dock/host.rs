@@ -26,7 +26,7 @@
 //! shows or hides a window is made from a foreground-executor task, which runs from the message loop with nothing borrowed (this is
 //! also how GPUI's own `Window::resize` does it).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -378,6 +378,8 @@ struct Dock {
     /// its area (the band) every time.
     monitor: MonitorInfo,
     placed: Vec<Placed>,
+    /// Last requested glass plain state, tracked before the message-loop job runs.
+    plain: Rc<Cell<bool>>,
     left: Option<Entity<LeftIsland>>,
     /// The middle island, told when the dock's size changes (its icons are asked for again at the new size).
     middle: Option<Entity<MiddleIsland>>,
@@ -1738,6 +1740,7 @@ fn open_dock(d: &monitors::Display, cx: &mut App) {
         name: Some(d.name.clone()),
         monitor: d.info,
         placed: Vec::new(),
+        plain: Rc::new(Cell::new(super::look::plain())),
         left: None,
         middle: None,
         right: None,
@@ -2287,45 +2290,50 @@ fn wake_glass_poll(cx: &mut App) {
     .detach();
 }
 
-/// The "solid background" switch changed (issue 113): every island's glass goes away or comes back, and the islands paint again.
-/// The glass changes first and the windows are asked to paint after it, so `frame_palette` never paints the stale opposite state
-/// (PR 1423); both from a task of the message loop, as every glass call here is made (see the module docs: letting go of the glass
-/// engine and attaching it again restyle the window, and inside an update of the app GPUI could not take the messages that brings).
-fn apply_opaque(cx: &mut App) {
-    let Some(on) = cx.try_global::<Host>().map(|h| h.prefs.effective_plain()) else { return };
-    set_plain(cx, on);
-}
-
-/// The islands go plain (no glass) while the bar's "hide when maximized" switch is on and a window is maximized: opaque, like the
-/// taskbar in TranslucentTB's normal mode, and glass again in the background. Called whenever that state may have changed.
+/// Solid background is a global preference, but a maximized window only changes the glass on its own monitor.
+/// Apply outside the App borrow: releasing HyperGlass restyles windows and can dispatch messages.
 pub(super) fn sync_plain(cx: &mut App) {
-    let Some((opaque, hide, zoomed)) = cx.try_global::<Host>().map(|h| {
-        (h.prefs.effective_plain(), h.prefs.hide_maximized, h.docks.iter().any(|d| super::thin::is_zoomed_on(d.id, cx)))
-    }) else {
-        return;
-    };
-    let on = opaque || (hide && zoomed);
-    if super::look::plain() == on {
+    let Some(host) = cx.try_global::<Host>() else { return };
+    let opaque = host.prefs.effective_plain();
+    let hide = host.prefs.hide_maximized && host.prefs.maximized_backdrop.is_on();
+    if super::look::plain() != opaque {
+        super::look::set_plain(opaque);
+    }
+    let changes: Vec<_> = host.docks.iter().filter_map(|d| {
+        let plain = opaque || (hide && super::thin::is_zoomed_on(d.id, cx));
+        if d.plain.replace(plain) == plain {
+            return None;
+        }
+        let glasses: Vec<_> = d.placed.iter().map(|p| p.glass.clone()).collect();
+        Some((Rc::downgrade(&d.plain), plain, glasses))
+    }).collect();
+    if changes.is_empty() {
         return;
     }
-    set_plain(cx, on);
-}
-
-/// Turns every island's glass off (plain) or back on; the windows paint again afterwards.
-fn set_plain(cx: &mut App, on: bool) {
-    let Some(host) = cx.try_global::<Host>() else { return };
-    super::look::set_plain(on);
-    let glasses: Vec<Rc<RefCell<IslandGlass>>> = host.docks.iter().flat_map(|d| d.placed.iter().map(|p| p.glass.clone())).collect();
     cx.spawn(async move |cx| {
-        for g in glasses {
-            g.borrow_mut().set_plain(on);
-        }
-        let _ = cx.update(|cx| {
-            crate::shell::cover::refresh_dock_windows(cx);
-            if !on {
-                wake_glass_poll(cx);
+        let mut repaint = false;
+        let mut wake = false;
+        for (requested, plain, glasses) in changes {
+            // A newer refresh can have reversed this request, or the monitor can have gone away.
+            for glass in glasses {
+                if requested.upgrade().is_none_or(|current| current.get() != plain) {
+                    break;
+                }
+                if glass.borrow().plain() != plain {
+                    glass.borrow_mut().set_plain(plain);
+                    repaint = true;
+                    wake |= !plain;
+                }
             }
-        });
+        }
+        if repaint {
+            let _ = cx.update(|cx| {
+                crate::shell::cover::refresh_dock_windows(cx);
+                if wake {
+                    wake_glass_poll(cx);
+                }
+            });
+        }
     })
     .detach();
 }
@@ -2575,7 +2583,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
         sync_autohide(cx);
     }
     if ch.opaque {
-        apply_opaque(cx);
+        sync_plain(cx);
     }
     if ch.magnify {
         // The middle and left islands draw the new strength at once. Without this the last magnified frame stays on show while the
@@ -2896,6 +2904,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
         name: None,
         monitor,
         placed: Vec::new(),
+        plain: Rc::new(Cell::new(super::look::plain())),
         left: None,
         middle: None,
         right: None,

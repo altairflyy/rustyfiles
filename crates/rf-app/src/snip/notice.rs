@@ -221,7 +221,7 @@ impl NoticeView {
 
 impl Render for NoticeView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = Look::of(Palette { mix: if self.dark { 0.0 } else { 1.0 } });
+        let look = Look::of(Palette::of(self.dark));
         let fill = glass_watch::dock_panel_fill(self.dark, self.popup.as_ref().is_none_or(|g| g.fallback()));
         let (hover, pressed) = (look.pal.hover_fill().hsla(), look.pal.pressed_fill().hsla());
         let headline = plan::headline(&self.outcome);

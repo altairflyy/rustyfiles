@@ -234,7 +234,7 @@ impl IslandGlass {
     /// The colours the island paints with at `now_ms`: the system's while the glass is not running, otherwise those that suit what
     /// is behind it, eased from one look to the other.
     pub fn palette(&self, now_ms: u64) -> Palette {
-        Palette { mix: self.tone.mix(now_ms) }
+        Palette { mix: self.tone.mix(now_ms), plain: self.plain }
     }
 
     /// The tone the island is going to (or is at): true is the dark glass with light text. A panel that opens above the island takes
