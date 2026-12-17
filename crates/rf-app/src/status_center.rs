@@ -121,6 +121,16 @@ impl OpState {
         self.phase == OpPhase::Running && self.cancel.load(Ordering::Relaxed)
     }
 
+    fn active_progress_label(&self, percent: Option<u32>) -> Option<&'static str> {
+        if self.cancellation_pending() {
+            Some(crate::i18n::tx("İptal ediliyor…", "Cancellation in progress…"))
+        } else if self.phase == OpPhase::Running && !self.paused.load(Ordering::Relaxed) && !self.asking.load(Ordering::Relaxed) && percent == Some(100) {
+            Some(crate::i18n::tx("Sonlandırılıyor…", "Finalizing…"))
+        } else {
+            None
+        }
+    }
+
     fn secs(&self) -> f64 {
         self.started.elapsed().as_secs_f64()
     }
@@ -182,7 +192,13 @@ fn fraction_of(done: u32, total: u32, (bytes_done, bytes_total): (u64, u64)) -> 
 }
 
 fn glance_of(ops: &[OpState]) -> Glance {
-    let running = ops.iter().rev().find(|o| o.phase == OpPhase::Running).map(|o| (o.title.clone(), percent_of(o.done, o.total, o.bytes.get())));
+    let running = ops.iter().rev().find(|o| o.phase == OpPhase::Running).map(|o| {
+        let percent = percent_of(o.done, o.total, o.bytes.get());
+        match o.active_progress_label(percent) {
+            Some(label) => (format!("{} · {label}", o.title), None),
+            None => (o.title.clone(), percent.filter(|&p| p < 100)),
+        }
+    });
     let failed = ops.iter().rev().find_map(|o| match &o.phase {
         OpPhase::Failed(why) => Some((o.id, why.clone())),
         _ => None,
@@ -511,6 +527,10 @@ pub(crate) struct OpView {
     pub phase: OpPhase,
     /// `None` while the total is unknown.
     pub frac: Option<f32>,
+    /// Exact integer percent, below 100 until the worker reports its outcome.
+    pub percent: Option<u32>,
+    /// State that supersedes an ordinary numeric label while still running.
+    pub progress_label: Option<&'static str>,
     /// Bytes done and in all, when the engine counts them.
     pub bytes: Option<(u64, u64)>,
     pub pace: Pace,
@@ -532,6 +552,7 @@ impl OpState {
         let running = self.phase == OpPhase::Running;
         let paused = running && self.paused.load(Ordering::Relaxed);
         let b = self.bytes.get();
+        let percent = percent_of(self.done, self.total, b);
         let outcome = match &self.phase {
             OpPhase::Running => None,
             OpPhase::Done => Some(Outcome::Done),
@@ -551,6 +572,8 @@ impl OpState {
             current: self.current.clone(),
             phase: self.phase.clone(),
             frac: fraction_of(self.done, self.total, b),
+            percent: percent.filter(|&p| p < 100),
+            progress_label: self.active_progress_label(percent),
             bytes: (b.1 > 0).then_some(b),
             pace,
             bars: if stage == Stage::Running { self.stats.bars(self.secs()) } else { Vec::new() },
@@ -2340,17 +2363,17 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
     let running = op.phase == OpPhase::Running;
     let (ops_e, op_id) = (ops.clone(), op.id);
     let cancelling = op.cancellation_pending();
+    let percent = percent_of(op.done, op.total, op.bytes.get());
+    let label = op.active_progress_label(percent);
     let (status, color, icon) = match &op.phase {
-        OpPhase::Running if cancelling => (crate::i18n::tx("İptal ediliyor…", "Cancellation in progress…").to_string(), p.text_secondary, L::LoaderCircle),
+        OpPhase::Running if label.is_some() => (label.unwrap_or_default().to_string(), p.text_secondary, L::LoaderCircle),
         OpPhase::Running if is_paused => (t!("Duraklatıldı").to_string(), p.text_secondary, L::Pause),
         OpPhase::Running => {
             let elapsed = op.started.elapsed().as_secs_f32();
             // speed and time left from the moving average of the last few seconds
             let pace = op.stats.pace(op.secs(), (op.done, op.total), op.bytes.get());
-            let text = if op.total == 0 {
-                format!("{} {}", elapsed as u64, t!("sn"))
-            } else {
-                let mut text = crate::i18n::pct(frac * 100.0);
+            let text = if let Some(percent) = percent {
+                let mut text = crate::i18n::pct(percent as f32);
                 if let Some(v) = pace.speed.filter(|v| *v >= 1.0) {
                     text = format!("{text} · {}", crate::transfer_view::speed_text(v));
                 }
@@ -2358,6 +2381,8 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
                     Some(r) => format!("{text} · {}", time_left(r as f32)),
                     None => format!("{text} · {} {}", elapsed as u64, t!("sn")),
                 }
+            } else {
+                format!("{} {}", elapsed as u64, t!("sn"))
             };
             (text, p.text_secondary, L::LoaderCircle)
         }
@@ -2762,6 +2787,21 @@ mod tests {
         assert!(rx_a.try_recv().is_err());
         // an operation that is not there
         assert!(o.answered(99, Resolve::Skip).is_none());
+    }
+
+    #[test]
+    fn complete_counters_are_not_a_terminal_operation() {
+        let mut row = op(1, "copy", OpPhase::Running, 1, 1);
+        assert!(row.active_progress_label(Some(100)).is_some());
+        assert!(row.active_progress_label(Some(99)).is_none());
+        assert!(row.active_progress_label(None).is_none());
+        row.paused.store(true, Ordering::Relaxed);
+        assert!(row.active_progress_label(Some(100)).is_none());
+        row.cancel.store(true, Ordering::Relaxed);
+        assert_ne!(row.active_progress_label(Some(99)), None);
+        assert_eq!(row.active_progress_label(Some(99)), row.active_progress_label(Some(100)));
+        row.phase = OpPhase::Failed("copy error".into());
+        assert!(row.active_progress_label(Some(100)).is_none());
     }
 
     #[test]
