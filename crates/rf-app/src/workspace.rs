@@ -4686,7 +4686,7 @@ impl Workspace {
             let term_dir = tab_terminal.then(|| tab_terminal_dir(&location)).flatten().filter(|_| !pinned);
             let path_title: Option<SharedString> = tab_dir.as_ref().filter(|_| tab_path && custom.is_none()).map(|d| d.display().to_string().into());
             // A dual-pane tab shows both panes' folders, left pane first ("ebooks | Children of Time"), instead of only the focused
-            // pane's (issue 915). With "the folder's path on tabs" on, both panes' paths are shown, cut at the end.
+            // pane's (issue 915). With "the folder's path on tabs" on, both panes' label paths keep their ends.
             let dual_parts: Option<(SharedString, SharedString, bool)> = tab.right.as_ref().filter(|_| dual_tab_titles && custom.is_none()).map(|right| {
                 let pane_title = |v: &FolderView| -> SharedString {
                     if let Some(dir) = v.location().path().filter(|_| tab_path) {
@@ -4723,6 +4723,14 @@ impl Workspace {
             } else {
                 tab_dir.as_ref().map(|d| d.display().to_string())
             };
+            // Shorten only the label, not the accessible name, drag title or full-path tooltip.
+            let rem = window.rem_size();
+            let gap = f32::from(rems(0.5).to_pixels(rem));
+            let path_font = rems(if path_title.is_some() { 0.75 } else { 0.875 }).to_pixels(rem);
+            let label_room = tab_w - f32::from(rem)
+                - if roomy { 14. + gap } else { 0. }
+                - if roomy && term_dir.is_some() { 22. + gap } else { 0. }
+                - if close_buttons && !pinned { 22. + gap } else { 0. };
             rendered_tab_widths.push(tab_w);
             let active = i == self.active;
             let tab_h = if self.tab_lens { 32. } else { 28. };
@@ -4807,16 +4815,25 @@ impl Workspace {
                                 // both panes' folders, left pane first (issue 915): the focused pane's part keeps the tab's own colour,
                                 // the other one is lighter, so the title still tells which pane is active
                                 None => match dual_parts.clone() {
-                                    Some((l, r, right_active)) => d.child(
-                                        h_flex()
-                                            .min_w_0()
-                                            .flex_1()
-                                            .gap_1()
-                                            .child(div().min_w_0().flex_1().overflow_hidden().text_ellipsis().when(right_active, |d| d.text_color(p.text_tertiary)).child(l))
-                                            .child(div().flex_shrink_0().text_color(p.text_tertiary).child("|"))
-                                            .child(div().min_w_0().flex_1().overflow_hidden().text_ellipsis().when(!right_active, |d| d.text_color(p.text_tertiary)).child(r)),
-                                    ),
-                                    None => d.child(shown.clone()),
+                                    Some((l, r, right_active)) => {
+                                        let fit = |title: SharedString, view: &Entity<FolderView>| {
+                                            if tab_path && view.read(cx).location().path().is_some() {
+                                                tab_path_label(&title, tab_pane_label_room(label_room, path_font, window), path_font, window)
+                                            } else { title }
+                                        };
+                                        let l = fit(l, &tab.left);
+                                        let r = if let Some(right) = &tab.right { fit(r, right) } else { r };
+                                        d.child(
+                                            h_flex()
+                                                .min_w_0()
+                                                .flex_1()
+                                                .gap_1()
+                                                .child(div().min_w_0().flex_1().overflow_hidden().text_ellipsis().when(right_active, |d| d.text_color(p.text_tertiary)).child(l))
+                                                .child(div().flex_shrink_0().text_color(p.text_tertiary).child("|"))
+                                                .child(div().min_w_0().flex_1().overflow_hidden().text_ellipsis().when(!right_active, |d| d.text_color(p.text_tertiary)).child(r)),
+                                        )
+                                    }
+                                    None => d.child(path_title.as_ref().filter(|_| !pinned).map_or_else(|| shown.clone(), |p| tab_path_label(p, label_room, path_font, window))),
                                 },
                             }),
                     )
@@ -5155,7 +5172,7 @@ impl Workspace {
     /// The tabs in a column down the left of the window (issue 1790, "vertical tabs"), as browsers' vertical tabs: a header with
     /// the tab search and the collapse button, the "+" that opens a tab, then the tabs, each a row of the column's width. Its
     /// edge is dragged to widen it; collapsed, it is a narrow strip of icons.
-    fn render_vertical_tabs(&mut self, p: &Palette, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_vertical_tabs(&mut self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let popups_open = self.popups_open(cx);
         let (setting_w, setting_collapsed) = {
             let s = cx.global::<crate::settings::Settings>();
@@ -5184,7 +5201,7 @@ impl Workspace {
             if i == pinned_n && pinned_n > 0 && pinned_n < self.tabs.len() {
                 list = list.child(div().flex_shrink_0().h(px(1.)).mx_1().my_1().bg(p.divider));
             }
-            list = list.child(self.vertical_tab(i, width - 8., collapsed, hints.get(i).cloned().flatten(), popups_open, p, cx));
+            list = list.child(self.vertical_tab(i, width - 8., collapsed, hints.get(i).cloned().flatten(), popups_open, p, window, cx));
         }
         let icon_button = |id: &'static str, icon: L, label: &'static str| {
             div()
@@ -5277,7 +5294,7 @@ impl Workspace {
     /// One row of the vertical strip: the tab the strip at the top draws (its name, path, hint, buttons, menus and drops), laid
     /// out in the column's width; collapsed, only its icon stands (its name is still in the tooltip).
     #[allow(clippy::too_many_arguments)]
-    fn vertical_tab(&mut self, i: usize, width: f32, collapsed: bool, hint: Option<String>, popups_open: bool, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn vertical_tab(&mut self, i: usize, width: f32, collapsed: bool, hint: Option<String>, popups_open: bool, p: &Palette, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(tab) = self.tabs.get(i).cloned() else { return div().into_any_element() };
         let (title, icon, location) = {
             let view = tab.view().read(cx);
@@ -5325,6 +5342,12 @@ impl Workspace {
         } else {
             tab_dir.as_ref().map(|d| d.display().to_string())
         };
+        let rem = window.rem_size();
+        let gap = f32::from(rems(0.5).to_pixels(rem));
+        let path_font = rems(if path_title.is_some() { 0.75 } else { 0.875 }).to_pixels(rem);
+        let label_room = width - f32::from(rem) - (14. + gap)
+            - if term_dir.is_some() { 22. + gap } else { 0. }
+            - if close_buttons && !pinned { 22. + gap } else { 0. };
         let active = i == self.active;
         let drag = TabDrag {
             ix: i,
@@ -5377,16 +5400,25 @@ impl Workspace {
                                     .child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(p.text_tertiary).child(h)),
                             ),
                             None => match dual_parts.clone() {
-                                Some((l, r, right_active)) => d.child(
-                                    h_flex()
-                                        .min_w_0()
-                                        .flex_1()
-                                        .gap_1()
-                                        .child(div().min_w_0().flex_1().overflow_hidden().text_ellipsis().when(right_active, |d| d.text_color(p.text_tertiary)).child(l))
-                                        .child(div().flex_shrink_0().text_color(p.text_tertiary).child("|"))
-                                        .child(div().min_w_0().flex_1().overflow_hidden().text_ellipsis().when(!right_active, |d| d.text_color(p.text_tertiary)).child(r)),
-                                ),
-                                None => d.child(shown.clone()),
+                                Some((l, r, right_active)) => {
+                                    let fit = |title: SharedString, view: &Entity<FolderView>| {
+                                        if tab_path && view.read(cx).location().path().is_some() {
+                                            tab_path_label(&title, tab_pane_label_room(label_room, path_font, window), path_font, window)
+                                        } else { title }
+                                    };
+                                    let l = fit(l, &tab.left);
+                                    let r = if let Some(right) = &tab.right { fit(r, right) } else { r };
+                                    d.child(
+                                        h_flex()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .gap_1()
+                                            .child(div().min_w_0().flex_1().overflow_hidden().text_ellipsis().when(right_active, |d| d.text_color(p.text_tertiary)).child(l))
+                                            .child(div().flex_shrink_0().text_color(p.text_tertiary).child("|"))
+                                            .child(div().min_w_0().flex_1().overflow_hidden().text_ellipsis().when(!right_active, |d| d.text_color(p.text_tertiary)).child(r)),
+                                    )
+                                }
+                                None => d.child(path_title.as_ref().map_or_else(|| shown.clone(), |p| tab_path_label(p, label_room, path_font, window))),
                             },
                         }),
                 )
@@ -9456,6 +9488,141 @@ fn resize_handle<T: Clone + 'static>(id: &'static str, payload: T, left: bool) -
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_drag(payload, |_, _, _, cx| cx.new(|_| ResizeGhost))
 }
+
+/// Keep the end of a tab's path (#3323) without letting its root consume the
+/// width. The actual path remains available on hover and to assistive technology.
+fn tab_path_shown(path: &str, budget: f32, measure: impl Fn(&str) -> f32) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+
+    if budget <= 0. || budget.is_nan() {
+        return String::new();
+    }
+    let fits = |s: &str| measure(s) <= budget;
+    if fits(path) {
+        return path.to_owned();
+    }
+
+    let separator = |c: char| c == '\\' || c == '/';
+    let path = path.trim_end_matches(separator);
+    let root_end = if path.starts_with("\\\\") || path.starts_with("//") {
+        let skip = if path.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("\\\\?\\UNC\\")) { 8 } else { 2 };
+        path[skip..].match_indices(separator).nth(1).map_or(path.len(), |(i, _)| skip + i + 1)
+    } else if path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && path.as_bytes().get(1) == Some(&b':') {
+        if path.get(2..3).is_some_and(|s| s.starts_with(separator)) { 3 } else { 2 }
+    } else {
+        usize::from(path.starts_with('/'))
+    };
+    let (root, tail) = path.split_at(root_end);
+    let (root, tail) = if tail.is_empty() { ("", path) } else { (root, tail) };
+    let leaf = tail.rsplit(separator).next().unwrap_or(tail);
+    let mark = |suffix: &str| format!("…{suffix}");
+    if !fits(&mark(leaf)) && fits(leaf) {
+        return leaf.to_owned();
+    }
+
+    if !root.is_empty() {
+        // Prefer the longest complete suffix, then add the root only when it still fits.
+        let mut from = tail.len() - leaf.len();
+        for start in tail.match_indices(separator).rev().skip(1).map(|(i, _)| i + 1).chain(std::iter::once(0)) {
+            if !fits(&mark(&tail[start..])) {
+                break;
+            }
+            from = start;
+        }
+        let sep = if root.contains('\\') || tail.contains('\\') { '\\' } else { '/' };
+        let rooted = format!("{root}…{sep}{}", &tail[from..]);
+        if fits(&rooted) {
+            return rooted;
+        }
+    }
+
+    let mut best = String::new();
+    for (i, _) in tail.grapheme_indices(true).rev() {
+        let candidate = mark(&tail[i..]);
+        if !fits(&candidate) {
+            break;
+        }
+        best = candidate;
+    }
+    if best.is_empty() {
+        // At one glyph’s width, show part of the name instead of an ellipsis.
+        return tail.graphemes(true).next_back().filter(|g| fits(g)).unwrap_or_else(|| if fits("…") { "…" } else { "" }).to_owned();
+    }
+    best
+}
+
+fn tab_path_label(text: &SharedString, room: f32, font: Pixels, window: &Window) -> SharedString {
+    let style = window.text_style();
+    tab_path_shown(text.as_ref(), room, |s| {
+        f32::from(window.text_system().layout_line(s, font, &[style.to_run(s.len())], None).width)
+    }).into()
+}
+
+/// The two halves share the label room after the separator and its two gaps.
+fn tab_pane_label_room(room: f32, font: Pixels, window: &Window) -> f32 {
+    let style = window.text_style();
+    let bar = f32::from(window.text_system().layout_line("|", font, &[style.to_run(1)], None).width);
+    (room - bar - f32::from(rems(0.5).to_pixels(window.rem_size()))) * 0.5
+}
+
+#[cfg(test)]
+mod tab_path_display_tests {
+    use super::tab_path_shown;
+    use unicode_segmentation::UnicodeSegmentation;
+
+    fn width(s: &str) -> f32 { s.graphemes(true).count() as f32 }
+
+    #[test]
+    fn tiny_widths_on_the_same_share_preserve_a_distinguishing_end() {
+        let a = r"\\longserver\longsharename\one\alpha";
+        let b = r"\\longserver\longsharename\two\bravo";
+        assert_eq!(tab_path_shown(a, 0., width), "");
+        assert_eq!(tab_path_shown(a, 1., width), "a");
+        assert_eq!(tab_path_shown(b, 1., width), "o");
+        for (path, leaf) in [(a, "alpha"), (b, "bravo")] {
+            let clipped = tab_path_shown(path, 8., width);
+            assert!(clipped.ends_with(leaf) && width(&clipped) <= 8., "{clipped:?}");
+        }
+    }
+
+    #[test]
+    fn a_useful_root_is_kept_when_it_fits() {
+        let unc = r"\\nas\share\one lengthy parent folder\Reports";
+        assert_eq!(tab_path_shown(unc, 900., width), unc);
+        assert_eq!(tab_path_shown(unc, 21., width), r"\\nas\share\…\Reports");
+        for leaf in ["Drafts", "Finals"] {
+            let p = format!(r"C:\Users\very long common parent\{leaf}");
+            let out = tab_path_shown(&p, 12., width);
+            assert!(out.starts_with(r"C:\") && out.ends_with(leaf) && width(&out) <= 12.);
+        }
+    }
+
+    #[test]
+    fn unicode_suffix_never_splits_a_grapheme_cluster() {
+        for ending in ["e\u{301}", "👩‍💻", "🇮🇹"] {
+            let path = format!(r"\\shared-server\share\documents\helpful-{ending}");
+            assert_eq!(tab_path_shown(&path, 1., width), ending);
+            assert_eq!(tab_path_shown(&path, 2., width), format!("…{ending}"));
+        }
+    }
+
+    #[test]
+    fn proportional_width_never_overflows() {
+        let measure = |s: &str| s.graphemes(true).map(|g| if g == "猫" { 2. } else { 1. }).sum::<f32>();
+        let path = r"\\?\UNC\server\share\very long working folder\New猫";
+        for pixels in 0..40 {
+            let shown = tab_path_shown(path, pixels as f32, measure);
+            assert!(measure(&shown) <= pixels as f32, "{shown:?}: {pixels}");
+            if pixels >= 2 { assert!(shown.ends_with("猫"), "{shown:?}: {pixels}"); }
+        }
+    }
+
+    #[test]
+    fn prefer_a_whole_leaf_to_an_ellipsis() {
+        assert_eq!(tab_path_shown(r"C:\long-parent\ABCDE\", 5., width), "ABCDE");
+    }
+}
+
 
 /// For each tab's folder, the name of a folder above it that tells it apart from the other tabs' folders of the same name (issue 243:
 /// two "Programs" tabs, one under ProgramData and one under the user's AppData): the nearest level whose name differs, up to five

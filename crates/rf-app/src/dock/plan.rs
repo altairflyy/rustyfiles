@@ -39,8 +39,8 @@ pub const WEATHER_ICON: f32 = 18.0;
 pub const WEATHER_TEXT_GAP: f32 = 6.0;
 /// What one character of the temperature takes (14 px text, tabular enough for "12°" and "-3°").
 const WEATHER_CHAR: f32 = 8.5;
-/// What one character of the condition line under the temperature takes (11 px text). Words are wider than digits, and this is an
-/// estimate that errs on the wide side: the text is drawn on one line and cut with an ellipsis rather than ever run into the field.
+/// The estimated width per display cell of the condition line (11 px text). CJK ideographs take two cells.
+/// The text never overflows into the search field.
 const WEATHER_SUB_CHAR: f32 = 6.4;
 /// The least room the middle island is given (dock units) before the condition line may take any of the display, however few icons it
 /// holds at rest: below it the line goes first. With more icons the middle island's own width counts instead.
@@ -60,7 +60,7 @@ pub fn weather_width_lines(temp: &str, condition: Option<&str>) -> f32 {
 /// a condition line wider than the estimate is cut with an ellipsis inside it and never pushes into the search field.
 pub fn weather_text_width(temp: &str, condition: Option<&str>) -> f32 {
     let top = temp.chars().count() as f32 * WEATHER_CHAR;
-    let sub = condition.map_or(0.0, |c| c.chars().count() as f32 * WEATHER_SUB_CHAR);
+    let sub = condition.map_or(0.0, |c| unicode_width::UnicodeWidthStr::width(c) as f32 * WEATHER_SUB_CHAR);
     top.max(sub)
 }
 
@@ -565,6 +565,35 @@ mod tests {
 
     /// The islands are made before the host holds their dock, so the first width an island asks for is dropped. It must not be
     /// remembered as sent: the next frame has to ask again with the width the vertical edge really needs (issue 2192).
+    #[test]
+    fn beijing_weather_labels_get_room_for_fullwidth_glyphs() {
+        // Actual Simplified Chinese labels: partly cloudy and thunderstorm with hail.
+        for label in ["局部多云", "雷暴伴冰雹"] {
+            let estimated = weather_text_width("7°", Some(label));
+            assert!(estimated >= 11.0 * label.chars().count() as f32, "{label} was given {estimated}px");
+        }
+        assert_eq!(weather_text_width("7°", Some("Thunderstorm")), 12.0 * WEATHER_SUB_CHAR);
+        assert_eq!(weather_text_width("7°", None), 2.0 * WEATHER_CHAR);
+    }
+
+    #[test]
+    fn a_wide_weather_label_yields_when_the_other_islands_need_space() {
+        use rf_win::dock::layout::{MARGIN_SIDE, MIN_GAP};
+        use rf_win::dock::monitors::Search;
+        let search = Some(Search::Button);
+        let temp = Some("7°");
+        let right = 200.0;
+        let middle = 350.0;
+        let min_total = 2.0 * MARGIN_SIDE + 2.0 * MIN_GAP + right + middle;
+        let left_with_condition = left_width_with(search, temp, Some("雷暴伴冰雹"));
+        let temperature_only = left_width_with(search, temp, None);
+        let narrow = min_total + temperature_only + 20.0;
+        let roomy = min_total + left_with_condition + 2.0;
+        assert!(!condition_line_fits(narrow, right, middle, left_with_condition), "do not add a clipped condition line");
+        assert!(condition_line_fits(narrow, right, middle, temperature_only));
+        assert!(condition_line_fits(roomy, right, middle, left_with_condition));
+    }
+
     #[test]
     fn a_width_the_host_did_not_take_is_asked_for_again() {
         // the Start island on the right edge: 88 units, not the 276 of the horizontal row it is not
