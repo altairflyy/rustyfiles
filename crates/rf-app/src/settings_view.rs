@@ -386,25 +386,34 @@ fn search_words(title: &str) -> &'static str {
     SEARCH_WORDS.iter().find(|(t, _)| *t == title || crate::i18n::t(t) == title).map_or("", |(_, w)| w)
 }
 
-/// The settings whose title, description or [`SEARCH_WORDS`] have every word of `query` (case-insensitive). The name and blurb of
-/// the sub-page a setting lives on count too (issue 3448): "HyperMouse" and "hyper mouse" find that page's settings although
-/// neither setting spells the page's name, and "Scrolling and mouse" finds the one setting on that page.
+/// Full matches keep their previous page order. If no setting has every word, allow one
+/// unmatched term in a multi-word query (#3546). A match on a later copy of the same row
+/// must still count: deduplicate only after choosing the exact or fallback results.
 fn matching(all: Vec<Found>, query: &str) -> Vec<Found> {
-    let words: Vec<String> = query.split_whitespace().map(rf_core::entry::fold_case).collect();
+    let mut words: Vec<String> = query.split_whitespace().map(rf_core::entry::fold_case).filter(|w| !w.is_empty()).collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    words.sort_unstable();
+    words.dedup();
+    let (mut exact, mut fallback) = (Vec::new(), Vec::new());
+    for f in all {
+        // (the English name too, in any other language: issue 381, a setting known from an English issue or changelog)
+        let desc = f.desc.as_deref().unwrap_or("");
+        let info = nav::info(f.sub);
+        let page = [info.name, info.shown_name(), crate::i18n::t(info.shown_name()), info.blurb, crate::i18n::t(info.blurb)];
+        let english = [crate::i18n::english_of(&f.title), crate::i18n::english_of(desc), crate::i18n::english_of(info.name), crate::i18n::english_of(info.shown_name()), crate::i18n::english_of(info.blurb)];
+        let text = rf_core::entry::fold_case(&format!("{} {} {} {} {}", f.title, desc, page.join(" "), english.iter().flatten().copied().collect::<Vec<_>>().join(" "), search_words(&f.title)));
+        let mut missing = words.iter().filter(|w| !text.contains(w.as_str()));
+        if missing.next().is_none() {
+            exact.push(f);
+        } else if exact.is_empty() && words.len() > 1 && missing.next().is_none() {
+            fallback.push(f);
+        }
+    }
+    let best = if exact.is_empty() { fallback } else { exact };
     let mut seen = HashSet::new();
-    all.into_iter()
-        .filter(|f| {
-            // (the English name too, in any other language: issue 381, a setting known from an English issue or changelog)
-            let desc = f.desc.as_deref().unwrap_or("");
-            let info = nav::info(f.sub);
-            let page = [info.name, info.shown_name(), crate::i18n::t(info.shown_name()), info.blurb, crate::i18n::t(info.blurb)];
-            let english = [crate::i18n::english_of(&f.title), crate::i18n::english_of(desc), crate::i18n::english_of(info.name), crate::i18n::english_of(info.shown_name()), crate::i18n::english_of(info.blurb)];
-            let text = rf_core::entry::fold_case(&format!("{} {} {} {} {}", f.title, desc, page.join(" "), english.iter().flatten().copied().collect::<Vec<_>>().join(" "), search_words(&f.title)));
-            !words.is_empty() && words.iter().all(|w| text.contains(w.as_str()))
-        })
-        // (a setting drawn twice on a page is one result)
-        .filter(|f| seen.insert((f.title.clone(), f.sub)))
-        .collect()
+    best.into_iter().filter(|f| seen.insert((f.title.clone(), f.sub))).collect()
 }
 
 /// Every setting of every page: the pages are built once with the builders noting their texts.
@@ -7409,6 +7418,34 @@ mod search_tests {
     use crate::theme::Palette;
 
     #[test]
+    fn one_unknown_setting_search_term_does_not_empty_the_results() {
+        let f = |title: &str, desc: &str, sub: Sub| Found { title: title.into(), desc: Some(desc.into()), sub, expander: None };
+        let all = vec![
+            f("Dimensione cartelle", "dimensione sulla barra", Sub::AppearanceTheme),
+            f("Anteprima elementi", "piccole miniature", Sub::FilesPreview),
+        ];
+        let titles = |q: &str| matching(all.clone(), q).into_iter().map(|f| f.title).collect::<Vec<_>>();
+        assert_eq!(titles("CARTELLE dimensione zkvoid"), vec!["Dimensione cartelle"]);
+        assert_eq!(titles("CARTELLE dimensione dimensione zkvoid"), vec!["Dimensione cartelle"]);
+        assert!(titles("cartelle zkvoid zkmissing").is_empty());
+        assert!(titles("zkvoid").is_empty());
+        assert!(titles("   ").is_empty());
+    }
+
+    #[test]
+    fn a_later_duplicate_can_win_an_exact_setting_search() {
+        let f = |title: &str, desc: &str, expander| Found { title: title.into(), desc: Some(desc.into()), sub: Sub::AppearanceTheme, expander };
+        let all = vec![
+            f("Visual hint", "marker direction", Some("earlier-partial")),
+            f("File cue", "marker direction saturation", Some("first-exact")),
+            f("Visual hint", "marker direction saturation", Some("second-exact")),
+            f("Visual hint", "marker direction saturation", Some("third-exact-duplicate")),
+        ];
+        let hits: Vec<_> = matching(all, "marker direction saturation").into_iter().map(|f| f.expander.unwrap()).collect();
+        assert_eq!(hits, vec!["first-exact", "second-exact"]);
+    }
+
+    #[test]
     fn settings_are_found_by_every_word_of_the_query() {
         let f = |title: &str, desc: Option<&str>, sub: Sub| Found { title: title.into(), desc: desc.map(str::to_string), sub, expander: None };
         let all = vec![
@@ -7421,7 +7458,7 @@ mod search_tests {
         assert_eq!(titles("arşiv"), vec!["Arşivleri klasör gibi aç"]);
         // a word of the description; every word must be there
         assert_eq!(titles("zip klasör"), vec!["Arşivleri klasör gibi aç"]);
-        assert!(titles("zip panel").is_empty());
+        assert_eq!(titles("zip panel"), vec!["Arşivleri klasör gibi aç", "Önizleme paneli"]);
         // the same setting drawn twice is one result; the Turkish İ folds
         assert_eq!(titles("ÖNİZLEME"), vec!["Önizleme paneli"]);
         assert_eq!(titles("ilerleme"), vec!["İlerleme çubuğu"]);
