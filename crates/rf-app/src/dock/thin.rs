@@ -636,13 +636,20 @@ fn next_poll(near: bool) -> u64 {
     if near { POLL_NEAR_MS } else { POLL_MS }
 }
 
-/// Something of the MIDDLE island is open: an app's menu, a hover preview, the island's own right-click menu. The panels of the side
+fn middle_popup_requests_full_height(keep_thin: bool, open: impl FnOnce() -> bool) -> bool {
+    !keep_thin && open()
+}
+
+/// A MIDDLE-island popup that asks the dock to grow: an app menu, hover preview or right-click menu.
+/// Keeping a maximized window's dock thin also keeps these popups from expanding it. The panels of the side
 /// islands (the hidden tray icons, the control centre, the calendar, Start...) do not count: they grow out of their own island, and the
 /// thin middle island grew back to full size whenever one of them opened over a full-screen window (the dock
 /// should not grow when the tray opens).
 fn open_anything(cx: &App) -> bool {
     let keep_thin = cx.try_global::<Settings>().is_some_and(|s| s.dock_thin_when_maximized && s.dock_keep_thin_on_hover);
-    super::app_menu::is_open(cx) || super::island_menu::is_open_on(host::Kind::Middle, cx) || (!keep_thin && super::hover_preview::is_shown(cx))
+    middle_popup_requests_full_height(keep_thin, || {
+        super::app_menu::is_open(cx) || super::island_menu::is_open_on(host::Kind::Middle, cx) || super::hover_preview::is_shown(cx)
+    })
 }
 
 fn reevaluate_all(cx: &mut App) {
@@ -973,6 +980,22 @@ mod tests {
         assert!(!back.dock_thin_when_maximized);
         assert!(Settings::parse_lenient_pub("dock_thin_when_maximized = 3
 ").unwrap().dock_thin_when_maximized, "a wrong value falls back to the default");
+    }
+
+    #[test]
+    fn middle_popups_only_grow_the_dock_when_keep_thin_is_off() {
+        use rf_win::dock::thin::{Follower, Inputs};
+        for keep_thin in [false, true] {
+            let mut f = Follower::new();
+            let mut i = Inputs { enabled: true, maximized: true, keep_thin_on_hover: keep_thin, ..Inputs::default() };
+            assert!(f.step(1, i).thin);
+            i.open = super::middle_popup_requests_full_height(keep_thin, || true);
+            assert_eq!(f.step(2, i).thin, keep_thin);
+            i.open = false;
+            assert!(f.step(3, i).thin);
+            i.maximized = false;
+            assert!(!f.step(4, i).thin);
+        }
     }
 
     #[test]
