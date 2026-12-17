@@ -663,7 +663,7 @@ impl ImageCache {
     }
 
     /// Returns the `desktop.ini` icon for a pinned folder at `path` (off-thread check, non-blocking) when the
-    /// folder is marked as customised and the icon is one a pin shows (`folder_icon_shows_on_pin`).
+    /// folder is marked as customised and the resource is user-chosen (`folder_icon_shows_on_pin`).
     pub fn custom_folder_icon_ui(&mut self, path: &Path, px: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
         if path.parent().is_none() {
             return None;
@@ -1097,19 +1097,10 @@ pub(crate) fn folder_keeps_shell_icon(dir: &Path, e: &Entry) -> bool {
     folder_path_keeps_shell_icon(&dir.join(&*e.name), e.modified_ms, e.attrs)
 }
 
-/// Whether the icon a `desktop.ini` names shows on a pinned folder while the sidebar draws its own pictures (issue 2496): an icon
-/// file the user chose (an `.ico`, an `.exe`'s icon) does. Windows' own pictures (`imageres.dll`, `shell32.dll`,
-/// `windows.storage.dll`: the Pictures, Videos, Downloads ... folders' type icons) and OneDrive's stamp do not: they are what
-/// the sidebar's "Windows' icons" switch is for, and with it off Desktop, Downloads and the rest showed Windows 11's coloured
-/// icons instead of rustyfiles' own (2026-12-15). With the switch on the sidebar asks the shell for every row anyway.
-fn folder_icon_shows_on_pin(info: &rf_win::folder_custom::FolderIcon, folder: &Path) -> bool {
-    let expanded = rf_win::folder_custom::expand_env(info.file.trim());
-    let raw = PathBuf::from(&expanded);
-    let file_name = raw.file_name().and_then(|n| n.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
-    match file_name.as_str() {
-        "onedrive.exe" | "shell32.dll" | "imageres.dll" | "windows.storage.dll" => false,
-        _ => folder_icon_is_real(info, folder),
-    }
+/// A pin keeps a user-chosen resource (even from a Windows icon DLL) but not a stock
+/// folder-type icon or OneDrive stamp. Use the same rule as the file list (#3586).
+fn folder_icon_shows_on_pin(path: &Path) -> bool {
+    rf_win::folder_custom::folder_icon_info(path).is_some_and(|info| folder_icon_is_real(&info, path))
 }
 
 fn folder_has_custom_icon_on_disk(path: &Path) -> bool {
@@ -1120,7 +1111,7 @@ fn folder_has_custom_icon_on_disk(path: &Path) -> bool {
     });
     #[cfg(not(target_os = "windows"))]
     let marked = false;
-    marked && rf_win::folder_custom::folder_icon_info(path).is_some_and(|info| folder_icon_shows_on_pin(&info, path))
+    marked && folder_icon_shows_on_pin(path)
 }
 
 pub(crate) fn folder_path_keeps_shell_icon(path: &Path, modified_ms: i64, attrs: u32) -> bool {
@@ -1383,18 +1374,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// A pin shows an icon file the user chose; Windows' own type icons, the plain folder
-    /// picture and OneDrive's stamp keep the plain fallback (issue 2496).
     #[test]
-    fn a_pin_shows_the_type_icon_its_desktop_ini_names() {
-        use rf_win::folder_custom::FolderIcon;
-        let root = Path::new(r"D:\Users\x\Pictures");
-        let icon = |file: &str, index: i32, _localized: bool| FolderIcon { file: file.to_string(), index };
-        assert!(!folder_icon_shows_on_pin(&icon(r"%SystemRoot%\system32\imageres.dll", -113, true), root), "Pictures: Windows' own, for the switch");
-        assert!(!folder_icon_shows_on_pin(&icon(r"%SystemRoot%\system32\imageres.dll", -189, true), root), "Videos: Windows' own, for the switch");
-        assert!(!folder_icon_shows_on_pin(&icon(r"%SystemRoot%\System32\shell32.dll", 127, true), root), "shell32: Windows' own, for the switch");
-        assert!(!folder_icon_shows_on_pin(&icon(r"%SystemRoot%\System32\shell32.dll", 3, false), root), "the plain folder");
-        assert!(!folder_icon_shows_on_pin(&icon(r"C:\Program Files\Microsoft OneDrive\OneDrive.exe", 7, false), root), "the OneDrive stamp");
-        assert!(!folder_icon_shows_on_pin(&icon(r"D:\gone\my.ico", 0, false), root), "a missing icon file");
+    fn sidebar_pin_distinguishes_stock_and_chosen_resources_in_the_same_dll() {
+        let root = std::env::temp_dir().join(format!(
+            "rustyfiles-pin-icons-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        for resource in ["shell32.dll", "imageres.dll", "custom.ico", "OneDrive.exe"] {
+            // The classifier checks existence; it does not load or execute the file.
+            std::fs::write(root.join(resource), []).unwrap();
+        }
+        let ini = root.join("desktop.ini");
+        let facts = [
+            ("IconResource=shell32.dll,3", false),
+            ("IconResource=shell32.dll,127", true),
+            ("IconFile=shell32.dll\nIconIndex=127", true),
+            ("IconResource=imageres.dll,-113", false),
+            ("IconResource=imageres.dll,-189", false),
+            ("IconResource=OneDrive.exe,7", false),
+            ("IconResource=custom.ico,0", true),
+            ("IconResource=missing.ico,0", false),
+            ("LocalizedResourceName=Pictures", false),
+        ];
+        for (fields, want) in facts {
+            std::fs::write(&ini, format!("[.ShellClassInfo]\n{fields}\n")).unwrap();
+            assert_eq!(folder_icon_shows_on_pin(&root), want, "{fields}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
