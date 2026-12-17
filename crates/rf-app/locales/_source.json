@@ -20995,5 +20995,11 @@
   "key": "en:Cancellation in progress…",
   "tr": "İptal ediliyor…",
   "en": "Cancellation in progress…"
+ },
+ {
+  "id": "2c765c43",
+  "key": "en:Finalizing…",
+  "tr": "Sonlandırılıyor…",
+  "en": "Finalizing…"
  }
 ]

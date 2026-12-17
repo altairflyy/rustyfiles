@@ -865,6 +865,8 @@ pub struct Workspace {
     rail_hovering: bool,
     rail_intent: rf_win::dock::thin::Intent,
     preview_w: f32,
+    /// The pressed edge and cursor X, retained across redraws during a preview resize.
+    preview_drag: Option<PreviewDrag>,
     /// The preview pane at the bottom: its height, the measured row and the debounced write (idle while the pane is at the right).
     preview_dock: preview_dock::Dock,
     /// Debounced settings write after a pane resize.
@@ -2360,6 +2362,7 @@ impl Workspace {
             rail_hovering: false,
             rail_intent: rf_win::dock::thin::Intent::default(),
             preview_w: prefs.preview_width.clamp(PREVIEW_MIN, PREVIEW_MAX),
+            preview_drag: None,
             preview_dock: preview_dock::Dock::new(prefs.preview_height),
             _width_save: None,
             session_name: None,
@@ -5536,8 +5539,15 @@ impl Workspace {
         cx.notify();
     }
 
+    fn preview_resize_handle(visible_width: f32, cx: &Context<Self>) -> Stateful<Div> {
+        resize_handle_with_press("preview-resize", ResizePreview, true, cx.listener(move |this, e: &MouseDownEvent, _, _| {
+            // GPUI starts a drag after a movement threshold; its on_drag callback sees that later position.
+            this.preview_drag = Some(PreviewDrag::new(f32::from(e.position.x), visible_width));
+        }))
+    }
+
     /// Live pane resize; the width is kept in settings (written with the next session save).
-    fn set_pane_width(&mut self, sidebar: bool, w: f32, cx: &mut Context<Self>) {
+    fn set_pane_width(&mut self, sidebar: bool, w: f32, floating_row_width: Option<f32>, cx: &mut Context<Self>) {
         if sidebar {
             let rail = if self.sidebar_rail { w < RAIL_SNAP + 30. } else { w < RAIL_SNAP };
             if rail != self.sidebar_rail {
@@ -5561,8 +5571,7 @@ impl Workspace {
         } else {
             // (the list keeps its minimum width beside the pane and the sidebar)
             let side = if !self.sidebar_open { 0. } else if self.sidebar_rail { RAIL_W } else { self.sidebar_w };
-            let room = (self.viewport_w - side - rf_core::previewpane::LIST_MIN_W).max(PREVIEW_MIN);
-            w.clamp(PREVIEW_MIN, room.min(PREVIEW_MAX))
+            right_preview_drag_width(w, self.preview_w, self.viewport_w, side, floating_row_width)
         };
         let cur = if sidebar { &mut self.sidebar_w } else { &mut self.preview_w };
         if (*cur - w).abs() < 0.5 {
@@ -9443,6 +9452,104 @@ const PREVIEW_MIN: f32 = 220.;
 /// (720 px used to be the end: too narrow to read a whole PDF page, a user asked on Threads, 2026-11-18).
 const PREVIEW_MAX: f32 = 2400.;
 
+/// The overlay keeps a strip of the list visible. Its render and drag limits must agree (#3408).
+fn floating_preview_drag_room(main_row_width: f32) -> f32 {
+    (main_row_width - 40.).clamp(PREVIEW_MIN, PREVIEW_MAX)
+}
+
+fn right_preview_drag_width(w: f32, saved: f32, viewport_w: f32, sidebar_w: f32, floating_row_width: Option<f32>) -> f32 {
+    if let Some(row) = floating_row_width {
+        let max = floating_preview_drag_room(row);
+        let desired = w.clamp(PREVIEW_MIN, max);
+        // Shrinking a window can temporarily clip a wider saved pane. A drag that hasn't
+        // moved its visible edge must not replace that saved width with the clipped width.
+        if (desired - saved.min(max)).abs() < 0.5 { saved } else { desired }
+    } else {
+        let room = (viewport_w - sidebar_w - rf_core::previewpane::LIST_MIN_W).max(PREVIEW_MIN);
+        w.clamp(PREVIEW_MIN, room.min(PREVIEW_MAX))
+    }
+}
+
+#[cfg(test)]
+mod floating_preview_drag_tests {
+    use super::{PREVIEW_MAX, PREVIEW_MIN, PreviewDrag, floating_preview_drag_room, right_preview_drag_width};
+
+    #[test]
+    fn a_narrow_row_can_resize_past_the_docked_limit() {
+        let docked = right_preview_drag_width(480., 300., 620., 80., None);
+        assert_eq!(docked, (540. - rf_core::previewpane::LIST_MIN_W).max(PREVIEW_MIN));
+        assert!(docked < 480.);
+        assert_eq!(right_preview_drag_width(480., 300., 620., 80., Some(548.)), 480.);
+        assert_eq!(right_preview_drag_width(520., 480., 620., 80., Some(548.)), 508.);
+    }
+
+    #[test]
+    fn the_first_drag_sample_does_not_replace_a_larger_saved_width() {
+        assert_eq!(floating_preview_drag_room(548.), 508.);
+        assert_eq!(right_preview_drag_width(508., 800., 620., 80., Some(548.)), 800.);
+        assert_eq!(right_preview_drag_width(507.75, 800., 620., 80., Some(548.)), 800.);
+        assert_eq!(right_preview_drag_width(506., 800., 620., 80., Some(548.)), 506.);
+    }
+
+    #[test]
+    fn holding_the_handle_off_center_and_moving_only_vertically_does_not_request_a_write() {
+        for x in [37., 40., 42.] {
+            let mut drag = PreviewDrag::new(x, 508.);
+            assert_eq!(drag.sample(x), None);
+            assert_eq!(drag.sample(x), None);
+        }
+    }
+
+    #[test]
+    fn relative_motion_is_independent_of_grab_offset_and_same_x_never_requests_a_second_write() {
+        for x in [37., 40., 42.] {
+            let mut drag = PreviewDrag::new(x, 508.);
+            assert_eq!(drag.sample(x + 8.), Some(500.));
+            assert_eq!(drag.sample(x + 8.), None);
+            assert_eq!(drag.sample(x + 32.), Some(476.));
+        }
+    }
+
+    #[test]
+    fn a_drag_beyond_the_window_clamps_and_does_not_persist_an_unchanged_clipped_edge() {
+        let mut drag = PreviewDrag::new(42., 508.);
+        let beyond_left = drag.sample(-300.).unwrap();
+        assert_eq!(right_preview_drag_width(beyond_left, 800., 620., 80., Some(548.)), 800.);
+        let beyond_right = drag.sample(1000.).unwrap();
+        assert_eq!(right_preview_drag_width(beyond_right, 800., 620., 80., Some(548.)), PREVIEW_MIN);
+    }
+
+    #[test]
+    fn preview_slider_bounds_are_still_valid_even_below_the_minimum_width() {
+        assert_eq!(right_preview_drag_width(10., 400., 0., 80., Some(0.)), 400.);
+        assert_eq!(floating_preview_drag_room(0.), PREVIEW_MIN);
+        assert_eq!(floating_preview_drag_room(8800.), PREVIEW_MAX);
+        assert_eq!(right_preview_drag_width(8800., 400., 8800., 80., None), PREVIEW_MAX);
+    }
+}
+
+/// Follow the cursor by its movement from the press, not by its distance from
+/// the container edge: the handle spans several pixels on either side of the pane.
+struct PreviewDrag {
+    press_x: f32,
+    last_x: f32,
+    visible_width: f32,
+}
+
+impl PreviewDrag {
+    fn new(press_x: f32, visible_width: f32) -> Self {
+        Self { press_x, last_x: press_x, visible_width }
+    }
+
+    fn sample(&mut self, pointer_x: f32) -> Option<f32> {
+        if pointer_x == self.last_x {
+            return None;
+        }
+        self.last_x = pointer_x;
+        Some(self.visible_width + self.press_x - pointer_x)
+    }
+}
+
 /// Drag payloads for the pane edges.
 #[derive(Clone)]
 struct ResizeSidebar;
@@ -9473,6 +9580,15 @@ impl Render for ResizeGhost {
 
 /// A thin invisible strip on a pane edge (`left` = on the pane's left edge) that starts a resize.
 fn resize_handle<T: Clone + 'static>(id: &'static str, payload: T, left: bool) -> impl IntoElement {
+    resize_handle_with_press(id, payload, left, |_, _, _| {})
+}
+
+fn resize_handle_with_press<T: Clone + 'static>(
+    id: &'static str,
+    payload: T,
+    left: bool,
+    press: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
     div()
         .id(id)
         .absolute()
@@ -9485,7 +9601,10 @@ fn resize_handle<T: Clone + 'static>(id: &'static str, payload: T, left: bool) -
         .cursor_col_resize()
         // the press is the handle's alone: it reached the list and the preview under the handle too, which started a selection box
         // and dropped the previewed file (issue 202: "Resizing the preview pane ... starts selecting things and cancels the preview")
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Left, move |e, window, cx| {
+            press(e, window, cx);
+            cx.stop_propagation();
+        })
         .on_drag(payload, |_, _, _, cx| cx.new(|_| ResizeGhost))
 }
 
@@ -11108,7 +11227,7 @@ impl Render for Workspace {
             let pair = self.preview_pair(cx);
             self.preview.update(cx, |pv, cx| pv.set_pair(pair, cx));
             if floating_preview {
-                let pw = self.preview_w.min((main_row_width - 40.).max(PREVIEW_MIN)).min(main_row_width);
+                let pw = self.preview_w.min(floating_preview_drag_room(main_row_width)).min(main_row_width);
                 Some(
                     div()
                         .w(px(pw))
@@ -11121,7 +11240,7 @@ impl Render for Workspace {
                         .border_l_1()
                         .border_color(p.divider)
                         .child(self.preview.clone())
-                        .child(resize_handle("preview-resize", ResizePreview, true)),
+                        .child(Self::preview_resize_handle(pw, cx)),
                 )
             } else {
                 Some(
@@ -11133,7 +11252,7 @@ impl Render for Workspace {
                         .border_l_1()
                         .border_color(p.divider)
                         .child(self.preview.clone())
-                        .child(resize_handle("preview-resize", ResizePreview, true)),
+                        .child(Self::preview_resize_handle(right_preview_width, cx)),
                 )
             }
         } else {
@@ -11388,19 +11507,26 @@ impl Render for Workspace {
             .child({
                 // The column of tabs (issue 1790) stands beside the toolbar and the file list, from the top of the window: a
                 // browser's vertical tabs. With the strip at the top it is the window it always was.
+                let floating_row_width = (narrow_mode == crate::settings::NarrowPreviewMode::Float).then_some(main_row_width);
                 let content_area = h_flex()
                     .flex_1()
                     .min_h_0()
-                    .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ResizePreview>, _, cx| {
+                    .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<ResizePreview>, _, cx| {
+                        if floating_row_width.is_some() {
+                            if let Some(w) = this.preview_drag.as_mut().and_then(|drag| drag.sample(f32::from(e.event.position.x))) {
+                                this.set_pane_width(false, w, floating_row_width, cx);
+                            }
+                            return;
+                        }
                         let s = cx.global::<crate::settings::Settings>();
                         // (the content card's right margin and border: none in the Explorer look, none at the right when compact)
                         let margin = if s.windows_file_explorer_theme || s.compact_window { 0. } else { 9. };
                         let w = f32::from(e.bounds.right() - e.event.position.x) - margin;
-                        this.set_pane_width(false, w, cx);
+                        this.set_pane_width(false, w, None, cx);
                     }))
                     .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ResizeSidebar>, _, cx| {
                         let w = f32::from(e.event.position.x - e.bounds.left());
-                        this.set_pane_width(true, w, cx);
+                        this.set_pane_width(true, w, None, cx);
                     }))
                     .children(sidebar.map(|s| {
                         div()

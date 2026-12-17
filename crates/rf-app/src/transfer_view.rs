@@ -34,6 +34,16 @@ fn eta_text(secs: f64) -> String {
     crate::status_center::time_left(secs as f32)
 }
 
+/// The narrow numeric slot uses an ellipsis while the strip/card text explains
+/// the active phase. Unknown totals keep the old empty slot.
+fn active_percent_text(view: &OpView) -> String {
+    if view.progress_label.is_some() {
+        "…".into()
+    } else {
+        view.percent.map(|p| crate::i18n::pct(p as f32)).unwrap_or_default()
+    }
+}
+
 /// "3,2 GB / 8,1 GB".
 fn bytes_text((done, total): (u64, u64)) -> String {
     format!("{} / {}", format::size(done), format::size(total))
@@ -439,10 +449,16 @@ pub(crate) fn strip(ops: &Entity<Ops>, p: &Palette, avail: f32, cx: &App) -> Opt
     }
 
     let accent = if v.paused { p.text_tertiary } else { p.accent };
-    let pct = v.frac.map(|f| crate::i18n::pct(f * 100.0)).unwrap_or_default();
-    let speed = v.pace.speed.filter(|s| *s >= 1.0 && fit.speed).map(speed_text);
-    let eta = v.pace.eta_secs.filter(|_| fit.eta).map(eta_text);
-    let text = if v.paused { format!("{} · {}", v.words, t!("Duraklatıldı")) } else { v.words.clone() };
+    let pct = active_percent_text(v);
+    let speed = v.pace.speed.filter(|s| *s >= 1.0 && fit.speed && v.progress_label.is_none()).map(speed_text);
+    let eta = v.pace.eta_secs.filter(|_| fit.eta && v.progress_label.is_none()).map(eta_text);
+    let text = if let Some(label) = v.progress_label {
+        format!("{label} · {}", v.words)
+    } else if v.paused {
+        format!("{} · {}", v.words, t!("Duraklatıldı"))
+    } else {
+        v.words.clone()
+    };
     let pause = {
         let ops = ops.clone();
         icon_button(
@@ -644,14 +660,14 @@ fn running_card(ops: &Entity<Ops>, p: &Palette, v: &OpView, shell: Stateful<Div>
             ops.update(cx, |o, cx| o.toggle_pause(vid, cx))
         })
     };
-    let pct = v.frac.map(|f| crate::i18n::pct(f * 100.0)).unwrap_or_default();
+    let pct = active_percent_text(v);
     let speed = v.pace.speed.filter(|s| *s >= 1.0).map(speed_text);
     let eta = v.pace.eta_secs.map(eta_text);
 
     // folded to one line: the pace and a thin bar
     if v.collapsed {
         let pace = [Some(pct), speed, eta].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-        let pace = if v.paused { t!("Duraklatıldı").to_string() } else { pace };
+        let pace = if let Some(label) = v.progress_label { label.to_string() } else if v.paused { t!("Duraklatıldı").to_string() } else { pace };
         return shell
             .p_2()
             .child(
@@ -691,7 +707,7 @@ fn running_card(ops: &Entity<Ops>, p: &Palette, v: &OpView, shell: Stateful<Div>
                 .text_xs()
                 .text_color(p.text_secondary)
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(totals.unwrap_or_default()))
-                .child(div().flex_shrink_0().child(if v.paused { t!("Duraklatıldı").to_string() } else { pace })),
+                .child(div().flex_shrink_0().child(if let Some(label) = v.progress_label { label.to_string() } else if v.paused { t!("Duraklatıldı").to_string() } else { pace })),
         )
         .child(h_flex().gap_2().items_end().child(div().flex_1().children(bars)).child(pause).child(cancel))
 }

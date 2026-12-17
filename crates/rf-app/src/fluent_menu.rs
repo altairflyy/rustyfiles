@@ -951,7 +951,8 @@ impl Render for LevelView {
         let vh = f32::from(window.viewport_size().height);
         let panel = self.menu.update(cx, |m, cx| {
             let levels = m.levels();
-            levels.get(level).cloned().map(|items| m.render_level(level, &items, &p, Some(vh), cx))
+            let work_h = m.popup.as_ref().map(|pp| f32::from(pp.area.size.height));
+            levels.get(level).cloned().map(|items| m.render_level(level, &items, &p, Some(vh), work_h, cx))
         });
         // the highlight capsule is still gliding: draw again next frame (and only then)
         if self.menu.read(cx).glide_busy(level) {
@@ -1126,9 +1127,20 @@ fn menu_y(ay: f32, bottom: f32, py: f32, h: f32) -> f32 {
 /// could scroll. One of ours is never less than one of the device's, so a level that fits its window never scrolls.
 const FIT_SLACK: f32 = 1.0;
 
-/// Whether a level `full` high has to scroll inside an area `cap` high (none: the level is laid out at its own height). Pure.
-fn level_scrolls(full: f32, cap: Option<f32>) -> bool {
-    cap.is_some_and(|area| full > area + FIT_SLACK)
+fn level_max_height(work_height: f32, row_height: f32) -> f32 {
+    (work_height - 2. * EDGE).max(row_height)
+}
+
+/// A popup that fit its planned area may lose a little height at fractional
+/// scaling (#3535). Only give up bottom padding, never a row or the quick bar.
+/// A viewport that cuts into the content must still get scrolling, even if
+/// the original area was larger. Use current dimensions for lazy submenus.
+fn level_overflow(full: f32, cap: Option<f32>, whole_level_fits: bool, pad_y: f32) -> (bool, f32) {
+    let Some(area) = cap else { return (false, pad_y) };
+    if whole_level_fits && full - area <= pad_y {
+        return (false, pad_y - (full - area).max(0.));
+    }
+    (full - area > FIT_SLACK.min(pad_y), pad_y)
 }
 
 fn keep_open_before_inlined(open: &[usize], inlined_at: Option<usize>) -> bool {
@@ -1905,7 +1917,7 @@ impl MenuView {
         let m = liquid::metrics(self.liquid);
         let (ax, ay) = (f32::from(area.origin.x), f32::from(area.origin.y));
         let (right, bottom) = (ax + f32::from(area.size.width), ay + f32::from(area.size.height));
-        let max_h = (bottom - ay - 2. * EDGE).max(m.row_h);
+        let max_h = level_max_height(f32::from(area.size.height), m.row_h);
         let mut out: Vec<Bounds<Pixels>> = Vec::new();
         for (lv, items) in levels.iter().enumerate() {
             let quick = lv == 0 && !self.quick.is_empty();
@@ -1959,15 +1971,17 @@ impl MenuView {
     }
 
     /// Content of one level (quick row + rows), scrolling when taller than `max_h`.
-    fn render_level(&self, lv: usize, items: &Rc<Vec<Item>>, p: &Palette, max_h: Option<f32>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_level(&self, lv: usize, items: &Rc<Vec<Item>>, p: &Palette, max_h: Option<f32>, work_h: Option<f32>, cx: &mut Context<Self>) -> AnyElement {
         let m = liquid::metrics(self.liquid);
         let quick = lv == 0 && !self.quick.is_empty();
         let full = level_height(items, quick, &m);
         // `max_h` is the window's height on the popup path, borders included (see `popup_height`): a level that exactly
         // fills its area is not more than the content, so it must not scroll (issue 1877)
         let bordered = self.bordered() && self.popup.is_some() && std::env::var_os("RF_INWINDOW_MENU").is_none();
-        let cap = max_h.map(|mh| mh - if bordered { 2. } else { 0. });
-        let scroll = level_scrolls(full, cap);
+        let border_h = if bordered { 2. } else { 0. };
+        let cap = max_h.map(|mh| mh - border_h);
+        let whole_level_fits = work_h.is_some_and(|h| full + border_h <= level_max_height(h, m.row_h));
+        let (scroll, bottom_pad) = level_overflow(full, cap, whole_level_fits, m.pad_y);
         let list_max = cap.unwrap_or(full) - 2. * m.pad_y - if quick { quick_h(&m) } else { 0. };
         let handle = self.scroll_of(lv);
         let mut list =
@@ -1985,7 +1999,7 @@ impl MenuView {
         for (ix, item) in items.iter().enumerate() {
             list = list.child(self.render_row(lv, ix, item, column, side_col, p, cx));
         }
-        // a level taller than the screen scrolls, and shows that it does (issue 175: "the context menu often gets cut off")
+        // a level taller than its viewport scrolls, and shows that it does (issue 175: "the context menu often gets cut off")
         let body: AnyElement = if scroll {
             div()
                 .relative()
@@ -1998,7 +2012,8 @@ impl MenuView {
         v_flex()
             .w_full()
             .px(px(m.pad_x))
-            .py(px(m.pad_y))
+            .pt(px(m.pad_y))
+            .pb(px(bottom_pad))
             .when(quick, |d| d.child(self.render_quick(p, cx)))
             .child(body)
             .into_any_element()
@@ -2016,7 +2031,7 @@ impl Render for MenuView {
         let mut panels: Vec<AnyElement> = Vec::new();
         for (lv, (items, r)) in levels.iter().zip(&rects).enumerate() {
             let (x, y) = (f32::from(r.origin.x), f32::from(r.origin.y));
-            let content = self.render_level(lv, items, &p, Some(f32::from(r.size.height)), cx);
+            let content = self.render_level(lv, items, &p, Some(f32::from(r.size.height)), Some(f32::from(vp.height)), cx);
             panels.push(
                 div()
                     .id(("menu", lv))
@@ -2120,7 +2135,42 @@ fn mnemonic_match(items: &[Item], current_hl: Option<usize>, ch: char) -> Mnemon
 
 #[cfg(test)]
 mod tests {
-    use super::{AfterClose, Capsule, Item, Menu, MenuIcon, Quick, quick_into_rows, split_tip, MnemonicMatch, after_close, capsule_target, expand_sides, level_height, level_scrolls, mnemonic_candidates, mnemonic_match, popup_height, should_reactivate_menu_owner, without_stray_separators};
+    use super::{AfterClose, Capsule, Item, Menu, MenuIcon, Quick, quick_into_rows, split_tip, MnemonicMatch, after_close, capsule_target, expand_sides, level_height, level_overflow, mnemonic_candidates, mnemonic_match, popup_height, should_reactivate_menu_owner, without_stray_separators};
+
+    #[test]
+    fn fractional_popup_only_gives_up_unused_bottom_padding() {
+        let dpi_scale = 1.75_f32;
+        let border_h = 2.;
+        let full = 482.25;
+        let pad_y = 5.;
+        let viewport_h = (480.4 * dpi_scale).floor() / dpi_scale;
+        let cap = viewport_h - border_h;
+        let fits = full + border_h <= super::level_max_height(560., 38.);
+        assert!(fits);
+        assert!(full - cap > super::FIT_SLACK);
+        let (scroll, bottom_pad) = level_overflow(full, Some(cap), fits, pad_y);
+        assert!(!scroll);
+        assert!((full - pad_y + bottom_pad - cap).abs() < 0.0001);
+        assert_eq!(level_overflow(full, Some(full), fits, pad_y), (false, pad_y));
+    }
+
+    #[test]
+    fn a_popup_that_was_planned_to_fit_still_scrolls_when_the_last_row_would_clip() {
+        let full = 480.;
+        let pad_y = 4.;
+        assert!(full <= super::level_max_height(600., 28.));
+        assert_eq!(level_overflow(full, Some(420.), true, pad_y), (true, pad_y));
+        assert_eq!(level_overflow(full, Some(475.75), true, pad_y), (true, pad_y));
+        assert_eq!(level_overflow(full, Some(476.), true, pad_y), (false, 0.));
+    }
+
+    #[test]
+    fn a_lazy_submenu_that_grows_in_the_same_area_gets_scroll() {
+        let work_cap = super::level_max_height(560., 28.);
+        let fitted = |full: f32| full + 2. <= work_cap;
+        assert_eq!(level_overflow(482., Some(478.), fitted(482.), 4.), (false, 0.));
+        assert_eq!(level_overflow(700., Some(work_cap - 2.), fitted(700.), 4.), (true, 4.));
+    }
 
     /// Issue 1400: with the side buttons shown as rows, "Copy in quotation marks (Ctrl+Alt+C)" was the row's name; the shortcut
     /// belongs in the row's shortcut column, as the row above it has its own.
@@ -2364,11 +2414,11 @@ mod tests {
                 let full = 480.0 + tenth as f32 * 0.173;
                 // the window Windows makes: the height asked for, cut to whole device pixels
                 let area = (full * scale).floor() / scale;
-                assert!(!level_scrolls(full, Some(area)), "{full} in {area} at {scale}");
+                assert_eq!(level_overflow(full, Some(area), false, 4.), (false, 4.), "{full} in {area} at {scale}");
             }
         }
-        assert!(level_scrolls(700.0, Some(480.0)), "a level taller than the screen leaves room for still scrolls");
-        assert!(level_scrolls(482.0, Some(480.0)));
-        assert!(!level_scrolls(700.0, None), "no area given: laid out at its own height");
+        assert_eq!(level_overflow(700., Some(480.), false, 4.), (true, 4.), "a level taller than the area still scrolls");
+        assert_eq!(level_overflow(482., Some(480.), false, 4.), (true, 4.));
+        assert_eq!(level_overflow(700., None, false, 4.), (false, 4.), "no area given: laid out at its own height");
     }
 }
