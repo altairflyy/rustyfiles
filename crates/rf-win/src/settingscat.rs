@@ -10,8 +10,8 @@
 //! over the three, 1494 of them distinct, 2.8 s for all of it on one thread):
 //!
 //! * a MODERN entry has a path of nodes, the first of them a `Page` (`SettingsPageInstalledApps`), then groups. An entry whose path
-//!   is the page alone is the page; the others are settings on that page. A page is opened by activating the Settings app with the
-//!   argument `page=<page id>` (tried on a real PC: `page=SettingsPageInstalledApps` opened Apps > Installed apps);
+//!   is the page alone is the page; the others are settings on that page. Bluetooth uses its published `ms-settings:` URI first;
+//!   other pages and the Bluetooth fallback use the private `page=<page id>` argument to the Settings app.
 //! * a CLASSIC entry has a `DeepLink`: a Control Panel item by its canonical name, with an optional page after a backslash
 //!   (`Microsoft.DefaultPrograms\pageFileAssoc`), a command line (`%windir%\system32\mmc.exe ...`), or a shell location (`shell:::{...}`);
 //! * names (`Description`) and search words (`HighKeywords`, `Keywords`) are indirect strings (`@{package?ms-resource://...}`,
@@ -431,10 +431,25 @@ fn exec(file: &str, params: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The Bluetooth page has a supported protocol URI; a package activation can acknowledge
+/// its internal page argument but show only the Settings home screen (#3599).
+fn open_page(
+    page: &str,
+    by_uri: impl FnOnce(&'static str) -> anyhow::Result<()>,
+    by_package: impl FnOnce(&str, &str) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    // This is a literal mapping, not an instruction to open a URI from catalogue data.
+    // Microsoft: https://learn.microsoft.com/windows/apps/develop/launch/launch-settings-app
+    if page == "SettingsPageDevices" && by_uri("ms-settings:bluetooth").is_ok() {
+        return Ok(());
+    }
+    by_package(SETTINGS_APP, &format!("page={page}"))
+}
+
 /// Opens what the entry stands for. Blocks while the system starts it: off the UI thread.
 pub fn open(launch: &Launch) -> anyhow::Result<()> {
     match launch {
-        Launch::Page(page) => crate::activate::packaged(SETTINGS_APP, &format!("page={page}")),
+        Launch::Page(page) => open_page(page, |uri| exec(uri, ""), crate::activate::packaged),
         Launch::Control(link) => {
             let (name, page) = split_control(link);
             exec("control.exe", &match page {
@@ -606,6 +621,39 @@ mod tests {
         assert_eq!(entries[0].launch, Launch::Page("SettingsPageDevices".into()));
         assert_eq!(entries[1].place, "");
         assert_eq!(entries[1].launch, Launch::Page("SettingsPageAppsSizes".into()));
+
+        // Use exactly what the search row round-trips from this catalogue, not an arbitrary URI.
+        let decoded = Launch::decode(&entries[0].launch.encode()).unwrap();
+        let Launch::Page(page) = decoded else { panic!("Bluetooth catalogue row is not a page") };
+        open_page(&page, |uri| {
+            assert_eq!(uri, "ms-settings:bluetooth");
+            Ok(())
+        }, |_, _| panic!("a successful Bluetooth URI should be the only launch")).unwrap();
+    }
+
+    #[test]
+    fn the_bluetooth_page_tries_the_original_route_only_if_the_uri_could_not_start() {
+        let calls = std::cell::RefCell::new(Vec::new());
+        open_page("SettingsPageDevices", |uri| {
+            calls.borrow_mut().push(uri.to_string());
+            Err(anyhow::anyhow!("URI launch failed"))
+        }, |app, args| {
+            assert_eq!(app, SETTINGS_APP);
+            calls.borrow_mut().push(args.to_string());
+            Ok(())
+        }).unwrap();
+        assert_eq!(calls.into_inner(), ["ms-settings:bluetooth", "page=SettingsPageDevices"]);
+    }
+
+    #[test]
+    fn an_unmapped_page_keeps_its_original_arguments_without_any_uri_launch() {
+        for page in ["SettingsPageAppsSizes", "SettingsPageDevicesBeta", "OtherPage"] {
+            open_page(page, |_| panic!("only the exact Bluetooth page has a URI mapping"), |app, args| {
+                assert_eq!(app, SETTINGS_APP);
+                assert_eq!(args, format!("page={page}"));
+                Ok(())
+            }).unwrap();
+        }
     }
 
     #[test]
