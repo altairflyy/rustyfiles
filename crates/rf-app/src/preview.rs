@@ -159,6 +159,26 @@ fn is_markdown(e: &Entry) -> bool {
     matches!(&*e.ext, "md" | "markdown" | "mdx")
 }
 
+/// Fit short Markdown notes to their content; for long ones, give GPUI's virtual list a bounded
+/// viewport instead of laying out every block while the preview is scrolled (#3548).
+fn virtual_markdown(e: &Entry, text: &str) -> bool {
+    is_markdown(e) && (text.len() > 4096 || text.lines().nth(32).is_some())
+}
+
+#[cfg(test)]
+mod markdown_viewport_tests {
+    use super::*;
+    #[test]
+    fn small_notes_fit_and_long_markdown_uses_the_virtual_viewport() {
+        let doc = |name| Entry::new(name, rf_core::EntryKind::File, 0, 0, 0, 0x20);
+        assert!(!virtual_markdown(&doc("note.md"), "# A short note\n\nText."));
+        let many_blocks = "p\n\n".repeat(100);
+        assert!(virtual_markdown(&doc("notes.md"), &many_blocks));
+        assert!(virtual_markdown(&doc("wide.markdown"), &"x".repeat(4097)));
+        assert!(!virtual_markdown(&doc("code.txt"), &many_blocks));
+    }
+}
+
 /// Types whose properties hold more than the file system knows (a length, a resolution, an author).
 fn is_rich(e: &Entry) -> bool {
     matches!(icons::category(e), Category::Image | Category::Video | Category::Audio | Category::Pdf | Category::Document | Category::Spreadsheet)
@@ -399,11 +419,12 @@ impl Preview {
                 )
                 .into_any_element()
         } else if let Some(text) = text {
+            let virtual_md = virtual_markdown(&e, &text);
             self.hide_host();
             div()
                 .id("ql-text")
                 .size_full()
-                .overflow_y_scroll()
+                .map(|d| if virtual_md { d.overflow_hidden() } else { d.overflow_y_scroll() })
                 .p_4()
                 .rounded(theme::RADIUS_SM)
                 .bg(p.content_bg)
@@ -413,7 +434,7 @@ impl Preview {
                 .when(!is_markdown(&e) && !is_table(&e), |d| {
                         d.font_family("Cascadia Mono").child(code_text(&text, self.spans.as_ref().filter(|(sp, _)| *sp == path).map(|(_, s)| s.as_ref()), window, cx))
                     })
-                .when(is_markdown(&e), |d| d.child(gpui_kit::component::text::TextView::markdown("ql-md", text.clone()).markdown_extensions(crate::look::viewers::rtl_markdown::extensions())))
+                .when(is_markdown(&e), |d| d.child(gpui_kit::component::text::TextView::markdown("ql-md", text.clone()).scrollable(virtual_md).markdown_extensions(crate::look::viewers::rtl_markdown::extensions())))
                 .into_any_element()
         } else {
             self.hide_host();
@@ -1636,12 +1657,13 @@ impl Preview {
         if let Some((tp, text)) = &self.text {
             if *tp == path {
                 let md = is_markdown(&e);
+                let virtual_md = virtual_markdown(&e, text);
+                let height = px(if text_only { 640. } else { 360. });
                 col = col.child(
                     div()
                         .id("preview-text")
                         .w_full()
-                        .max_h(px(if text_only { 640. } else { 360. }))
-                        .overflow_y_scroll()
+                        .map(|d| if virtual_md { d.h(height).flex_shrink_0().overflow_hidden() } else { d.max_h(height).overflow_y_scroll() })
                         .p_2()
                         .rounded(theme::RADIUS_SM)
                         .bg(p.tile_bg)
@@ -1655,7 +1677,7 @@ impl Preview {
                                 .text_color(p.text_secondary)
                                 .child(code_text(text, self.spans.as_ref().filter(|(sp, _)| *sp == path).map(|(_, s)| s.as_ref()), window, cx))
                         })
-                        .when(md, |d| d.child(gpui_kit::component::text::TextView::markdown("pv-md", text.clone()).markdown_extensions(crate::look::viewers::rtl_markdown::extensions()))),
+                        .when(md, |d| d.child(gpui_kit::component::text::TextView::markdown("pv-md", text.clone()).scrollable(virtual_md).markdown_extensions(crate::look::viewers::rtl_markdown::extensions()))),
                 );
             }
         }

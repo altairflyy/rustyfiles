@@ -163,13 +163,14 @@ impl Preview {
         // ---- a text / archive / shortcut block after the properties
         let block: Option<AnyElement> = if let Some(text) = text {
             let md = is_markdown(&e);
+            let virtual_md = virtual_markdown(&e, &text);
             Some(
                 div()
                     .id("preview-text")
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .overflow_y_scroll()
+                    .map(|d| if virtual_md { d.overflow_hidden() } else { d.overflow_y_scroll() })
                     .p_2()
                     .rounded(theme::RADIUS_SM)
                     .bg(p.tile_bg)
@@ -182,7 +183,7 @@ impl Preview {
                             .text_color(p.text_secondary)
                             .child(code_text(&text, self.spans.as_ref().filter(|(sp, _)| *sp == path).map(|(_, s)| s.as_ref()), window, cx))
                     })
-                    .when(md, |d| d.child(gpui_kit::component::text::TextView::markdown("pv-md", text.clone()).markdown_extensions(crate::look::viewers::rtl_markdown::extensions())))
+                    .when(md, |d| d.child(gpui_kit::component::text::TextView::markdown("pv-md", text.clone()).scrollable(virtual_md).markdown_extensions(crate::look::viewers::rtl_markdown::extensions())))
                     .into_any_element(),
             )
         } else {
