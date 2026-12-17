@@ -2372,7 +2372,7 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
             let elapsed = op.started.elapsed().as_secs_f32();
             // speed and time left from the moving average of the last few seconds
             let pace = op.stats.pace(op.secs(), (op.done, op.total), op.bytes.get());
-            let text = if let Some(percent) = percent {
+            let text = if let Some(percent) = percent.filter(|&p| p < 100) {
                 let mut text = crate::i18n::pct(percent as f32);
                 if let Some(v) = pace.speed.filter(|v| *v >= 1.0) {
                     text = format!("{text} · {}", crate::transfer_view::speed_text(v));
