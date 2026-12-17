@@ -180,9 +180,10 @@ fn expand_pattern(pattern: &str, n: i64, stem: &str, ext: &str, dates: &Dates) -
     })
 }
 
-const RESERVED: [&str; 22] = [
+// Win32 also recognizes the three ISO-8859-1 superscript digits in COM/LPT names.
+const RESERVED: [&str; 28] = [
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1",
-    "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³",
 ];
 
 /// Validates a single file name against Windows rules.
@@ -457,6 +458,42 @@ pub fn fill_tokens(text: &str, n: i64, modified_ms: i64, created_ms: i64) -> Str
 #[cfg(test)]
 mod tests {
     /// Discussion 1214: several items renamed to one name are numbered as File Explorer numbers them.
+    #[test]
+    fn windows_superscript_com_devices_are_reserved_with_or_without_extensions() {
+        for digit in ['¹', '²', '³'] {
+            for name in [format!("COM{digit}"), format!("com{digit}.tar.gz"), format!("CoM{digit}  .txt")] {
+                assert_eq!(validate(&name), Err(RenameError::Reserved), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn windows_superscript_lpt_devices_are_reserved_with_or_without_extensions() {
+        for digit in ['¹', '²', '³'] {
+            for name in [format!("LPT{digit}"), format!("lpt{digit}.txt"), format!("LpT{digit} .tex")] {
+                assert_eq!(validate(&name), Err(RenameError::Reserved), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_unicode_names_that_resemble_devices_stay_valid() {
+        for name in ["COM⁴.txt", "LPT⁴", "COM₂.txt", "LΡT²", "CÓM¹.txt", "COM¹-bis.txt", "COM¹²", "Voci ¹.txt", "LPT10.txt", "com0"] {
+            assert_eq!(validate(name), Ok(()), "{name}");
+        }
+    }
+
+    #[test]
+    fn usual_reserved_names_and_utf16_length_keep_the_existing_rules() {
+        for name in ["NUL.txt", "com1", "lpt9.tar.gz"] {
+            assert_eq!(validate(name), Err(RenameError::Reserved), "{name}");
+        }
+        assert_eq!(validate("COM¹."), Err(RenameError::TrailingDotSpace));
+        assert_eq!(validate("LPT² "), Err(RenameError::TrailingDotSpace));
+        assert_eq!(validate(&format!("{}a", "🎵".repeat(127))), Ok(()));
+        assert_eq!(validate(&format!("{}ab", "🎵".repeat(127))), Err(RenameError::TooLong));
+    }
+
     #[test]
     fn several_items_renamed_to_one_name_are_numbered() {
         let same = vec!["Holiday".to_string(); 3];
