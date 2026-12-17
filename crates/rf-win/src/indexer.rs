@@ -624,7 +624,7 @@ fn follow(slot: Arc<Slot>, cancel: &Arc<AtomicBool>) {
 /// it far too long: the search then answers `None` (the disk is searched instead) rather than hang the search box with it.
 const SEARCH_WAIT: Duration = Duration::from_secs(2);
 
-/// Which of `roots` holds `under`, the most specific one (the longest) winning: a cloud folder's own index (`D:\Cloud`) answers
+/// Which of `roots` holds `under`, the deepest matching root winning: a cloud folder's own index (`D:\Cloud`) answers
 /// for what is inside it, not the drive's (`D:\`), which may have been built while that folder was left out and so lacks it
 /// (issue 3245: `.find` took the first root that matched, and the drives come before the cloud folders in the list).
 fn most_specific_root<'a>(roots: impl Iterator<Item = &'a Path>, under: &Path) -> Option<usize> {
@@ -634,7 +634,8 @@ fn most_specific_root<'a>(roots: impl Iterator<Item = &'a Path>, under: &Path) -
         .enumerate()
         // Case folding must keep the path-component boundary: CloudBackup is a sibling of Cloud.
         .filter(|(_, root)| under.starts_with(root) || folded.starts_with(Path::new(&root.to_string_lossy().to_lowercase())))
-        .max_by_key(|(_, root)| root.as_os_str().len())
+        // Separator and dot aliases can be longer in bytes without being deeper.
+        .max_by_key(|(_, root)| (root.components().count(), root.as_os_str().len()))
         .map(|(i, _)| i)
 }
 
@@ -864,6 +865,18 @@ mod tests {
         assert_eq!(pick(r"\\SERVER\SHARE\cloud/notes.txt"), Some(1));
         assert_eq!(pick(r"\\server\share\CloudBackup\notes.txt"), Some(0));
         assert_eq!(pick(r"\\server\share-extra\Cloud\notes.txt"), None);
+    }
+
+    #[test]
+    fn more_path_components_win_even_if_the_parent_spelling_is_longer() {
+        let roots = [Path::new(r"D:/././././Cloud"), Path::new(r"D:\Cloud\New")];
+        let under = Path::new(r"d:\cloud\new\file");
+        assert_eq!(most_specific_root(roots.into_iter(), under), Some(1));
+        assert_eq!(most_specific_root(roots.into_iter().rev(), under), Some(0));
+
+        // Equally deep aliases keep the previous byte-length tie-breaker.
+        let aliases = [Path::new(r"D:\Cloud"), Path::new(r"D:/././CLOUD")];
+        assert_eq!(most_specific_root(aliases.into_iter(), under), Some(1));
     }
 
     /// Issue 2839 truth table for a non-journaled root's walk quota: a walk that has run past
