@@ -559,12 +559,67 @@ fn wt_start_args(dir: &str, wt_ps: bool) -> Vec<String> {
 /// The built-in "Windows PowerShell" profile of Windows Terminal: the same id on every PC.
 const WT_WINDOWS_POWERSHELL: &str = "{61c54bbd-c2c6-5271-96e7-009a87ff44bf}";
 
-/// `defaultProfile` out of the text of Windows Terminal's settings.json (an id, or a profile's name). Pure.
-fn wt_default_profile(settings: &str) -> Option<&str> {
-    const KEY: &str = "\"defaultProfile\"";
-    let rest = &settings[settings.find(KEY)? + KEY.len()..];
-    let rest = rest.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
-    Some(&rest[..rest.find('"')?])
+/// The top-level `defaultProfile` of Windows Terminal's settings, not a quoted example or a profile field.
+fn wt_default_profile(settings: &str) -> Option<String> {
+    let settings = settings.strip_prefix('\u{feff}').unwrap_or(settings);
+    let parsed: serde_json::Value = serde_json::from_str(settings).ok()
+        .or_else(|| serde_json::from_slice(&wt_jsonc(settings)?).ok())?;
+    parsed.get("defaultProfile")?.as_str().map(str::to_owned)
+}
+
+/// Windows Terminal's settings may contain comments and trailing commas. Keep strings
+/// unchanged; the JSON parser still validates and decodes the resulting document.
+fn wt_jsonc(settings: &str) -> Option<Vec<u8>> {
+    let mut bytes = settings.bytes().peekable();
+    let mut json = Vec::with_capacity(settings.len());
+    let (mut in_string, mut escaped) = (false, false);
+    while let Some(b) = bytes.next() {
+        if in_string {
+            json.push(b);
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => {
+                in_string = true;
+                json.push(b);
+            }
+            b'/' if bytes.peek() == Some(&b'/') => {
+                json.push(b' '); // a comment must not join two separate tokens
+                for c in bytes.by_ref() {
+                    if matches!(c, b'\r' | b'\n') { break; }
+                }
+            }
+            b'/' if bytes.peek() == Some(&b'*') => {
+                bytes.next();
+                json.push(b' ');
+                let mut prev = 0;
+                loop {
+                    let c = bytes.next()?;
+                    if prev == b'*' && c == b'/' { break; }
+                    prev = c;
+                }
+            }
+            b'}' | b']' => {
+                if let Some(i) = json.iter().rposition(|c| !c.is_ascii_whitespace())
+                    && json[i] == b','
+                    && json[..i].iter().rev().find(|c| !c.is_ascii_whitespace())
+                        .is_some_and(|c| !matches!(c, b'[' | b'{' | b',' | b':'))
+                {
+                    json[i] = b' ';
+                }
+                json.push(b);
+            }
+            _ => json.push(b),
+        }
+    }
+    Some(json)
 }
 
 /// Whether a tab of Windows Terminal starts Windows PowerShell: the settings of the installed one, the Preview or an unpackaged
@@ -578,7 +633,7 @@ fn wt_default_is_windows_powershell() -> bool {
     ]
     .iter()
     .find_map(|p| std::fs::read_to_string(local.join(p)).ok())
-    .and_then(|s| wt_default_profile(&s).map(is_windows_powershell_profile))
+    .and_then(|s| wt_default_profile(&s).as_deref().map(is_windows_powershell_profile))
     .unwrap_or(false)
 }
 
@@ -1307,10 +1362,37 @@ mod terminal_tests {
     fn the_default_profile_is_read_out_of_windows_terminals_settings() {
         let text = "{\n    \"$help\": \"x\",\n    \"defaultProfile\": \"{61C54BBD-c2c6-5271-96e7-009a87ff44bf}\",\n    \"profiles\": {}\n}";
         assert!(super::wt_default_profile(text).is_some_and(|d| d.eq_ignore_ascii_case(super::WT_WINDOWS_POWERSHELL)));
-        assert_eq!(super::wt_default_profile("{ \"defaultProfile\" : \"Ubuntu\" }"), Some("Ubuntu"));
+        assert_eq!(super::wt_default_profile("{ \"defaultProfile\" : \"Ubuntu\" }").as_deref(), Some("Ubuntu"));
         assert_eq!(super::wt_default_profile("{ \"profiles\": {} }"), None);
         assert_eq!(super::wt_default_profile("{ \"defaultProfile\": 3 }"), None);
     }
+
+    #[test]
+    fn terminal_top_level_profile_controls_the_literal_path_workaround() {
+        let settings = r#"{
+            // A comment may mention "defaultProfile": "Ubuntu".
+            "profiles": {"defaults": {"defaultProfile": "Ubuntu"}},
+            "defaultProfile": "Windows Power\u0053hell",
+        }"#;
+        let dir = r"C:\Archivio Ü\[Ricerca 2026]";
+        let ps = super::wt_default_profile(settings).as_deref().is_some_and(super::is_windows_powershell_profile);
+        let args = super::wt_start_args(dir, ps);
+        assert_eq!(&args[..2], ["-d", dir]);
+        assert_eq!(args[5], format!("Set-Location -LiteralPath '{dir}'"));
+    }
+
+    #[test]
+    fn terminal_config_does_not_infer_a_profile_from_comments_or_broken_json() {
+        for settings in [
+            r#"{ "profiles": {"defaults": {"defaultProfile":"Windows PowerShell"}} }"#,
+            r#"{ /* "defaultProfile": "Windows PowerShell" */ "profiles": [] }"#,
+            r#"{ "defaultProfile":"Windows PowerShell", "invalid": [,] }"#,
+            r#"{ "defaultProfile":"Windows PowerShell" "#,
+        ] {
+            assert_eq!(super::wt_default_profile(settings), None, "{settings}");
+        }
+    }
+
 }
 
 #[cfg(test)]
