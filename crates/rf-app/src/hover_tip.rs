@@ -648,6 +648,17 @@ fn hover_title_lines(name: &str, width: f32, measure: impl Fn(&str) -> f32) -> O
     (rows.len() > 1).then(|| rows.into_iter().map(|r| format!("{start}{}\u{2069}", &name[r])).collect())
 }
 
+/// One stable accessibility node per tooltip view, with the complete original name.
+fn tip_title_node(body: Div, name: &str) -> Stateful<Div> {
+    // Like GPUI's Text, use the label's value: Windows UI Automation reads that as its name.
+    body.id("hover-tip-title").role(Role::Label).aria_value(name.to_owned())
+}
+
+fn tip_title_row(line: String) -> Div {
+    // Visible fragments have no accessibility nodes of their own.
+    div().w_full().whitespace_nowrap().overflow_hidden().text_ellipsis().child(line)
+}
+
 fn tip_title(name: &str, content_w: Pixels, window: &Window) -> AnyElement {
     let rem = window.rem_size();
     // Same dot and .gap_2() as item_tip_card, same text_sm and semibold font as its title.
@@ -663,10 +674,8 @@ fn tip_title(name: &str, content_w: Pixels, window: &Window) -> AnyElement {
         f32::from(window.text_system().shape_line(drawn, size, &[run], None).width)
     };
     match hover_title_lines(name, width, measure) {
-        None => div().child(name.to_owned()).into_any_element(),
-        Some(lines) => v_flex().w_full().aria_label(name.to_owned())
-            .children(lines.into_iter().map(|line| div().w_full().whitespace_nowrap().overflow_hidden().text_ellipsis().child(line)))
-            .into_any_element(),
+        None => tip_title_node(div(), name).child(name.to_owned()).into_any_element(),
+        Some(lines) => tip_title_node(v_flex().w_full(), name).children(lines.into_iter().map(tip_title_row)).into_any_element(),
     }
 }
 
@@ -676,6 +685,25 @@ mod rtl_title_tests {
     use unicode_segmentation::UnicodeSegmentation;
 
     fn measure(s: &str) -> f32 { s.graphemes(true).count() as f32 }
+
+    #[test]
+    fn tooltip_title_registers_one_accessible_label_with_its_full_original_name() {
+        use gpui_kit::{Element, ElementId, IntoElement, Role, component::v_flex, div};
+        let name = "ملف طويل 👩‍💻 Report.mkv";
+        for body in [div(), v_flex()] {
+            let title = super::tip_title_node(body, name);
+            assert_eq!(Element::id(&title), Some(ElementId::from("hover-tip-title")));
+            assert_eq!(title.a11y_role(), Some(Role::Label));
+            let mut node = Default::default();
+            title.write_a11y_info(&mut node);
+            assert_eq!(node.value(), Some(name));
+        }
+        let fragment = "\u{2067}ملف طويل\u{2069}".to_string();
+        let row = super::tip_title_row(fragment.clone());
+        assert!(Element::id(&row).is_none() && row.a11y_role().is_none());
+        let text = fragment.into_element();
+        assert!(Element::id(&text).is_none() && text.a11y_role().is_none());
+    }
 
     #[test]
     fn no_prebreak_for_ltr_or_short_rtl() {
