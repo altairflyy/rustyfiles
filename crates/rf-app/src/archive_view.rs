@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use rf_core::{Entry, EntryKind};
 
@@ -159,19 +160,22 @@ pub fn password_gate(archive: &Path) -> Option<bool> {
 
 /// [`rf_archive::needs_password`] kept by the archive's date, as its listing is: every click inside the archive asks it.
 fn needs_password_kept(archive: &Path) -> bool {
-    let m = mtime_ms(archive);
-    if let Some(&(t, b)) = PROBES.lock().unwrap().as_ref().and_then(|c| c.get(archive)) {
-        if t == m {
-            return b;
-        }
+    let stamp = archive_stamp(archive);
+    if let Some(stamp) = stamp
+        && let Some(&(kept, needs)) = PROBES.lock().unwrap().as_ref().and_then(|c| c.get(archive))
+        && kept == stamp
+    {
+        return needs;
     }
     let Ok(b) = rf_archive::needs_password(archive) else { return false };
-    let mut g = PROBES.lock().unwrap();
-    let c = g.get_or_insert_with(HashMap::new);
-    if c.len() > 32 {
-        c.clear();
+    if let Some(stamp) = stamp {
+        let mut g = PROBES.lock().unwrap();
+        let c = g.get_or_insert_with(HashMap::new);
+        if c.len() > 32 {
+            c.clear();
+        }
+        c.insert(archive.to_path_buf(), (stamp, b));
     }
-    c.insert(archive.to_path_buf(), (m, b));
     b
 }
 
@@ -424,16 +428,13 @@ pub fn watch_plan(path: &Path) -> Option<(PathBuf, PathBuf)> {
 
 type Listing = Arc<Vec<rf_archive::ArchiveEntry>>;
 
-static LISTINGS: Mutex<Option<HashMap<PathBuf, (i64, Listing)>>> = Mutex::new(None);
-static PROBES: Mutex<Option<HashMap<PathBuf, (i64, bool)>>> = Mutex::new(None);
+static LISTINGS: Mutex<Option<HashMap<PathBuf, (SystemTime, Listing)>>> = Mutex::new(None);
+static PROBES: Mutex<Option<HashMap<PathBuf, (SystemTime, bool)>>> = Mutex::new(None);
 
-fn mtime_ms(p: &Path) -> i64 {
-    std::fs::metadata(p)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+/// Preserve the file system's timestamp precision, including dates before 1970.
+/// If it cannot be read, it cannot identify a cache entry.
+fn archive_stamp(p: &Path) -> Option<SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
 fn listing(archive: &Path) -> anyhow::Result<Listing> {
@@ -444,22 +445,24 @@ fn listing(archive: &Path) -> anyhow::Result<Listing> {
 }
 
 fn listing_diagnostic_inner(archive: &Path) -> anyhow::Result<Listing> {
-    let m = mtime_ms(archive);
-    {
+    let stamp = archive_stamp(archive);
+    if let Some(stamp) = stamp {
         let g = LISTINGS.lock().unwrap();
-        if let Some((t, l)) = g.as_ref().and_then(|c| c.get(archive)) {
-            if *t == m {
-                return Ok(l.clone());
-            }
+        if let Some((kept, l)) = g.as_ref().and_then(|c| c.get(archive))
+            && *kept == stamp
+        {
+            return Ok(l.clone());
         }
     }
     let l: Listing = Arc::new(rf_archive::list_with(archive, &options(archive))?);
-    let mut g = LISTINGS.lock().unwrap();
-    let c = g.get_or_insert_with(HashMap::new);
-    if c.len() > 32 {
-        c.clear();
+    if let Some(stamp) = stamp {
+        let mut g = LISTINGS.lock().unwrap();
+        let c = g.get_or_insert_with(HashMap::new);
+        if c.len() > 32 {
+            c.clear();
+        }
+        c.insert(archive.to_path_buf(), (stamp, l.clone()));
     }
-    c.insert(archive.to_path_buf(), (m, l.clone()));
     Ok(l)
 }
 
@@ -468,7 +471,7 @@ fn listing_diagnostic_inner(archive: &Path) -> anyhow::Result<Listing> {
 /// to. Browsing `A.zip\B.zip` reads the copy of B.zip so B.zip opens like an archive on disk.
 /// Before this the place split as B.zip inside A.zip and its listing was empty. A command on
 /// B.zip itself such as extracting it tried to open `A.zip\B.zip` as a file and failed.
-static NESTED_COPIES: Mutex<Option<HashMap<(PathBuf, i64, PathBuf), PathBuf>>> = Mutex::new(None);
+static NESTED_COPIES: Mutex<Option<HashMap<(PathBuf, SystemTime, PathBuf), PathBuf>>> = Mutex::new(None);
 
 /// Whether `inner` is a file member of `archive` told by its listing. A folder inside the
 /// archive that is merely named like an archive is not one: it has no file entry of its own.
@@ -501,8 +504,10 @@ fn nested_place(archive: &Path, place: &Path) -> bool {
 /// The real file a nested archive member was taken out to. It is kept while the outer
 /// archive is unchanged. None when it cannot be taken out for example without its password.
 fn nested_copy(archive: &Path, inner: &Path, cancelled: &dyn Fn() -> bool) -> Option<PathBuf> {
-    let key = (archive.to_path_buf(), mtime_ms(archive), inner.to_path_buf());
-    if let Some(p) = NESTED_COPIES.lock().unwrap().as_ref().and_then(|m| m.get(&key).cloned()).filter(|p| p.exists()) {
+    let key = archive_stamp(archive).map(|stamp| (archive.to_path_buf(), stamp, inner.to_path_buf()));
+    if let Some(key) = &key
+        && let Some(p) = NESTED_COPIES.lock().unwrap().as_ref().and_then(|m| m.get(key).cloned()).filter(|p| p.exists())
+    {
         return Some(p);
     }
     clean_temp();
@@ -524,12 +529,14 @@ fn nested_copy(archive: &Path, inner: &Path, cancelled: &dyn Fn() -> bool) -> Op
         let _ = std::fs::remove_dir_all(&dir);
         return None;
     }
-    let mut g = NESTED_COPIES.lock().unwrap();
-    let m = g.get_or_insert_with(HashMap::new);
-    if m.len() > 64 {
-        m.clear();
+    if let Some(key) = key {
+        let mut g = NESTED_COPIES.lock().unwrap();
+        let m = g.get_or_insert_with(HashMap::new);
+        if m.len() > 64 {
+            m.clear();
+        }
+        m.insert(key, real.clone());
     }
-    m.insert(key, real.clone());
     Some(real)
 }
 
@@ -893,9 +900,9 @@ pub fn copy_items(cx: &mut gpui_kit::App, paths: Vec<PathBuf>) {
     });
 }
 
-/// Copies extracted for DirectLook: (archive, mtime, inner) → file. Moving through an archive
+/// Copies extracted for DirectLook: (archive, exact modification time, inner) → file. Moving through an archive
 /// with the arrow keys must not extract the same member again and again.
-static LOOK_COPIES: Mutex<Option<HashMap<(PathBuf, i64, PathBuf), PathBuf>>> = Mutex::new(None);
+static LOOK_COPIES: Mutex<Option<HashMap<(PathBuf, SystemTime, PathBuf), PathBuf>>> = Mutex::new(None);
 
 /// Members bigger than this are not extracted just because the selection passed over them.
 const LOOK_FOLLOW_MAX: u64 = 64 << 20;
@@ -928,19 +935,23 @@ pub fn real_copy(path: &Path) -> Option<PathBuf> {
 /// [`real_copy`] that can be given up part way: `cancelled` is asked while the member is decoded (the partial file is removed).
 pub fn real_copy_with(path: &Path, cancelled: &dyn Fn() -> bool) -> Option<PathBuf> {
     let (archive, inner) = split(path)?;
-    let key = (archive.clone(), mtime_ms(&archive), inner);
-    if let Some(p) = LOOK_COPIES.lock().unwrap().as_ref().and_then(|m| m.get(&key).cloned()).filter(|p| p.exists()) {
+    let key = archive_stamp(&archive).map(|stamp| (archive, stamp, inner));
+    if let Some(key) = &key
+        && let Some(p) = LOOK_COPIES.lock().unwrap().as_ref().and_then(|m| m.get(key).cloned()).filter(|p| p.exists())
+    {
         return Some(p);
     }
     match extract_items_max(&[path.to_path_buf()], Some(AUTO_COPY_MAX), cancelled, &mut |_| {}) {
         Ok(mut v) => {
             let p = v.pop()?;
-            let mut g = LOOK_COPIES.lock().unwrap();
-            let m = g.get_or_insert_with(HashMap::new);
-            if m.len() > 256 {
-                m.clear();
+            if let Some(key) = key {
+                let mut g = LOOK_COPIES.lock().unwrap();
+                let m = g.get_or_insert_with(HashMap::new);
+                if m.len() > 256 {
+                    m.clear();
+                }
+                m.insert(key, p.clone());
             }
-            m.insert(key, p.clone());
             Some(p)
         }
         Err(e) if e.downcast_ref::<rf_archive::Cancelled>().is_some() => None,
@@ -1081,6 +1092,32 @@ mod tests {
         assert!(!is_change_of(set, "p.7z.01"));
         assert!(!is_change_of(set, "p.7z.0001"));
         assert!(!is_change_of(set, "p.7z.002.tmp"));
+    }
+
+    #[test]
+    fn the_archive_cache_keeps_the_file_system_timestamp_without_rounding() {
+        let base = std::env::temp_dir().join(format!("rf-av-stamp-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let p = base.join("Archivio Ü.zip");
+        let epoch = SystemTime::UNIX_EPOCH;
+        assert_eq!(archive_stamp(&base.join("missing.zip")), None);
+        for date in [
+            epoch - std::time::Duration::from_secs(31),
+            epoch + std::time::Duration::from_micros(1_750_000_000_000_610),
+        ] {
+            {
+                let file = std::fs::File::create(&p).unwrap();
+                // Non-NTFS volumes may round dates, or reject dates before their own epoch.
+                if file.set_times(std::fs::FileTimes::new().set_modified(date)).is_err() {
+                    continue;
+                }
+            }
+            let actual = std::fs::metadata(&p).unwrap().modified().unwrap();
+            assert_eq!(archive_stamp(&p), Some(actual));
+        }
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!(archive_stamp(&p), None);
+        std::fs::remove_dir(&base).unwrap();
     }
 
     /// A rewrite that keeps the archive's date (a FAT drive's dates are two seconds coarse) must still be read again: an operation
