@@ -63,6 +63,22 @@ struct Suggest {
 const SUGGESTED: usize = 8;
 
 impl PickSession {
+    /// Programmatic changes don't emit InputEvent::Change. Keep the existing UIA value in step
+    /// after setting the field, without sending a new edit event.
+    fn set_name_from_picker(&self, name: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+        self.name.update(cx, |st, cx| {
+            let previous = self.uia.as_ref().map(|_| st.value());
+            let name: SharedString = name.into();
+            st.set_value(name, window, cx);
+            if let (Some(uia), Some(previous)) = (&self.uia, previous) {
+                let current = st.value();
+                if current != previous {
+                    uia.set_name(&current);
+                }
+            }
+        });
+    }
+
     /// The patterns of the chosen file type ("" = all files).
     pub fn patterns(&self) -> String {
         self.req.filters.get(self.filter_ix.get().saturating_sub(1) as usize).map(|f| f.spec.clone()).unwrap_or_default()
@@ -836,10 +852,8 @@ fn suggest(ws: &Workspace, cx: &mut Context<Workspace>) {
 /// Puts a suggestion into the name box; the list goes away with it.
 fn take_suggestion(s: &PickSession, ix: usize, window: &mut Window, cx: &mut App) {
     if let Some((name, _)) = s.suggest.take().names.into_iter().nth(ix) {
-        s.name.update(cx, |st, cx| {
-            st.set_value(name, window, cx);
-            st.focus(window, cx);
-        });
+        s.set_name_from_picker(name, window, cx);
+        s.name.update(cx, |st, cx| st.focus(window, cx));
     }
 }
 
@@ -865,7 +879,7 @@ pub(crate) fn suggest_key(s: &PickSession, ev: &KeyDownEvent, window: &mut Windo
             let to = if key == "down" { at.map_or(0, |i| (i + 1) % n) } else { at.map_or(n - 1, |i| (i + n - 1) % n) };
             s.suggest.borrow_mut().at = Some(to);
             let name = s.suggest.borrow().names[to].0.clone();
-            s.name.update(cx, |st, cx| st.set_value(name, window, cx));
+            s.set_name_from_picker(name, window, cx);
         }
         "escape" => drop(s.suggest.take()),
         _ => return false,
@@ -927,7 +941,7 @@ fn sync_name(ws: &Workspace, s: &PickSession, window: &mut Window, cx: &mut App)
     // button ("Select Folder") do not say two things.
     if takes_folders(&s.req) && matches!(sel.as_slice(), [(_, true)]) && !s.last_selection.borrow().is_empty() {
         s.last_selection.borrow_mut().clear();
-        s.name.update(cx, |st, cx| st.set_value("", window, cx));
+        s.set_name_from_picker("", window, cx);
         return;
     }
     if s.req.mode == Mode::Save && !s.touched.get() {
@@ -940,7 +954,7 @@ fn sync_name(ws: &Workspace, s: &PickSession, window: &mut Window, cx: &mut App)
     }
     *s.last_selection.borrow_mut() = wanted.clone();
     let text = names_text(&wanted);
-    s.name.update(cx, |st, cx| st.set_value(text, window, cx));
+    s.set_name_from_picker(text, window, cx);
 }
 
 fn finish(ws: &mut Workspace, paths: Vec<PathBuf>, window: &mut Window, cx: &mut App) {
@@ -987,7 +1001,7 @@ pub(crate) fn picked(ws: &mut Workspace, paths: Vec<PathBuf>, window: &mut Windo
         Mode::Save => {
             if let Some(p) = paths.into_iter().next() {
                 let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                s.name.update(cx, |st, cx| st.set_value(name, window, cx));
+                s.set_name_from_picker(name, window, cx);
                 accept(ws, window, cx);
             }
         }
@@ -1056,7 +1070,7 @@ fn open_typed_folder(ws: &mut Workspace, s: &PickSession, to: PathBuf, window: &
     ws.active_view().update(cx, |v, cx| v.navigate(Location::Path(to), cx));
     let name = name_after_folder(&s.req, s.filter_ix.get());
     let back = !name.is_empty();
-    s.name.update(cx, |st, cx| st.set_value(name, window, cx));
+    s.set_name_from_picker(name, window, cx);
     if back {
         // nothing is picked in this folder yet: a file the list selects by itself must not take the name's place
         s.touched.set(false);
@@ -1179,7 +1193,7 @@ pub(crate) fn pick_address_file(ws: &mut Workspace, tab: Entity<FolderView>, pat
             }
             s.touched.set(true);
             *s.last_selection.borrow_mut() = vec![target.clone()];
-            s.name.update(cx, |st, cx| st.set_value(name, window, cx));
+            s.set_name_from_picker(name, window, cx);
             confirm_overwrite(target, window, cx);
         }
         AddressFileAction::Navigate(dir) => {
