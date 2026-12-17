@@ -116,6 +116,11 @@ impl OpState {
         }
     }
 
+    /// Cancel is cooperative: the row remains live until the worker reports what happened.
+    fn cancellation_pending(&self) -> bool {
+        self.phase == OpPhase::Running && self.cancel.load(Ordering::Relaxed)
+    }
+
     fn secs(&self) -> f64 {
         self.started.elapsed().as_secs_f64()
     }
@@ -381,7 +386,7 @@ impl Ops {
     // them are the thin callers the buttons use.
 
     fn pause_toggled(&mut self, id: u64) {
-        if let Some(op) = self.ops.iter_mut().find(|o| o.id == id) {
+        if let Some(op) = self.ops.iter_mut().find(|o| o.id == id && o.phase == OpPhase::Running && !o.cancellation_pending()) {
             let now_paused = !op.paused.load(Ordering::Relaxed);
             op.paused.store(now_paused, Ordering::Relaxed);
             if now_paused {
@@ -2309,7 +2314,9 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
     let is_paused = op.paused.load(Ordering::Relaxed);
     let running = op.phase == OpPhase::Running;
     let (ops_e, op_id) = (ops.clone(), op.id);
+    let cancelling = op.cancellation_pending();
     let (status, color, icon) = match &op.phase {
+        OpPhase::Running if cancelling => (crate::i18n::tx("İptal ediliyor…", "Cancellation in progress…").to_string(), p.text_secondary, L::LoaderCircle),
         OpPhase::Running if is_paused => (t!("Duraklatıldı").to_string(), p.text_secondary, L::Pause),
         OpPhase::Running => {
             let elapsed = op.started.elapsed().as_secs_f32();
@@ -2424,7 +2431,7 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
                         })),
                 ),
         )
-        .when(running, |d| {
+        .when(running && !cancelling, |d| {
             d.child(
                 div()
                     .id(("op-pause", op.id as usize))
@@ -2444,7 +2451,7 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
                     }),
             )
         })
-        .child(
+        .when(!cancelling, |d| d.child(
             div()
                 .id(("op-x", op.id as usize))
                 .size(px(24.))
@@ -2469,7 +2476,7 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
                         })
                     }
                 }),
-        )
+        ))
         .into_any_element()
 }
 
@@ -2686,6 +2693,25 @@ mod tests {
         assert!(rx_a.try_recv().is_err());
         // an operation that is not there
         assert!(o.answered(99, Resolve::Skip).is_none());
+    }
+
+    #[test]
+    fn stopping_a_paused_row_stays_pending_until_the_worker_returns() {
+        let mut o = Ops::blank();
+        let row = op(7, "tracked", OpPhase::Running, 1, 9);
+        row.paused.store(true, Ordering::Relaxed);
+        assert!(!row.cancellation_pending());
+        o.ops.push(row);
+        o.cancelled(7);
+        assert!(o.ops[0].cancellation_pending());
+        assert_eq!(o.running(), 1);
+        o.pause_toggled(7);
+        assert!(o.ops[0].paused.load(Ordering::Relaxed), "the pending row cannot be resumed");
+        for outcome in [OpPhase::Cancelled, OpPhase::Done, OpPhase::Failed("worker error".into())] {
+            o.ops[0].phase = outcome.clone();
+            assert!(!o.ops[0].cancellation_pending(), "the row now shows a terminal outcome");
+            assert_eq!(o.running(), 0);
+        }
     }
 
     #[test]

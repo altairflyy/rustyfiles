@@ -20989,5 +20989,11 @@
   "key": "Windows dosya özniteliği: {state}. Klasör artık eşitlenmese de bu öznitelik kalabilir.",
   "tr": "Windows dosya özniteliği: {state}. Klasör artık eşitlenmese de bu öznitelik kalabilir.",
   "en": "Windows file attribute: {state}. It can remain even when the folder is no longer syncing."
+ },
+ {
+  "id": "3b41ea07",
+  "key": "en:Cancellation in progress…",
+  "tr": "İptal ediliyor…",
+  "en": "Cancellation in progress…"
  }
 ]
