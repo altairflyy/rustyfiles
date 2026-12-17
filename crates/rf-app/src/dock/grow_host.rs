@@ -368,6 +368,26 @@ pub fn panel_size(cfg: Cfg, size: (f32, f32)) -> (f32, f32) {
     }
 }
 
+fn start_head(island: Rect, panel: Rect, grown: Rect, unit: f32, scale: f32, cx: &App) -> Layout {
+    let mon = host::active(cx);
+    // (the pinned apps that are not running stand at the left island's right end: the field stops before them, so they stay usable)
+    let pins_room = host::left_island_on(mon, cx).map_or(0.0, |l| super::left::pins_extra(l.read(cx).pins()));
+    // (the island's search may be a round button: the panel's field starts at its size, left.rs's `button`)
+    let button = host::vertical(cx) || super::plan::shown_search(host::content_on(mon, cx).search) == Some(rf_win::dock::monitors::Search::Button);
+    let field_units = if button { super::plan::SEARCH_BUTTON } else { super::plan::SEARCH_W };
+    grow_head::layout_with_field(island, panel, grown, unit, scale, pins_room, field_units)
+}
+
+/// Check Start's content using the very rectangle it would grow into, before changing the window.
+pub(super) fn start_content_fits(cfg: Cfg, island: Rect, panel: Rect, scale: f32, cx: &App) -> bool {
+    if cfg.stays != Stays::RowAndField {
+        return true;
+    }
+    host::side_unit(cx).is_some_and(|unit| {
+        start_head(island, panel, grow::grown_rect(island, panel), unit, scale, cx).fits_home_with_search()
+    })
+}
+
 /// Sets up (or, for a panel that is already growing or shrinking, updates) the growth of a panel that is being opened, and returns the
 /// panel window's rectangle: the grown rectangle. `None` when there is no layout yet; the panel then opens as an ordinary one.
 /// Opening it again while it is closing keeps the clock where it is and turns it round.
@@ -379,12 +399,7 @@ pub fn prepare(p: Prep, cx: &mut App) -> Option<Rect> {
     // (the Start panel is as wide as its glass; a narrow panel of the right island is lined up with the island's right edge in a glass as wide as the island)
     let content = super::panel::grown_content(p.id, grown, p.panel, p.side);
     let mon = host::active(cx);
-    // (the pinned apps that are not running stand at the left island's right end: the field stops before them, so they stay usable)
-    let pins_room = host::left_island_on(mon, cx).map_or(0.0, |l| super::left::pins_extra(l.read(cx).pins()));
-    // (the island's search may be a round button: the panel's field starts at its size, left.rs's `button`)
-    let button = host::vertical(cx) || super::plan::shown_search(host::content_on(mon, cx).search) == Some(rf_win::dock::monitors::Search::Button);
-    let field_units = if button { super::plan::SEARCH_BUTTON } else { super::plan::SEARCH_W };
-    let head = (p.cfg.stays == Stays::RowAndField).then(|| grow_head::layout_with_field(p.island_glass, p.panel, grown, unit, p.scale, pins_room, field_units));
+    let head = (p.cfg.stays == Stays::RowAndField).then(|| start_head(p.island_glass, p.panel, grown, unit, p.scale, cx));
     let animate = crate::settings::animations();
     let now = backdrop::now_ms();
     let work_top = host::monitor_work(cx).map_or(grown.top, |(_, w)| w.top);

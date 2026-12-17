@@ -88,6 +88,12 @@ pub struct Layout {
 }
 
 impl Layout {
+    /// A packed dock may need a separate search strip. If that would leave less than one
+    /// navigable Home row, use Start's ordinary popup instead. A notice can appear after opening.
+    pub fn fits_home_with_search(&self) -> bool {
+        self.search_reserve == 0.0 || self.content[3] >= page::HEAD_H + page::TILE_H + page::NOTICE_H
+    }
+
     /// The field's width when the glass has grown by `u` (the glass's own progress, 0 to 1): the island's own field at 0, the whole
     /// row at 1, so the field widens with the glass and narrows with it (when Start opens, the search field widens too).
     pub fn field_width(&self, u: f32) -> f32 {
@@ -310,6 +316,21 @@ mod tests {
         let grid_bottom = l.content[1] + page::HEAD_H + grid.rows as f32 * page::TILE_H;
         assert!(grid_bottom <= l.content[1] + l.content[3]);
         assert!(l.content[1] + l.content[3] <= l.field[1]);
+    }
+
+    #[test]
+    fn crowding_in_a_very_short_panel_uses_the_ordinary_popup() {
+        let pins_room = crate::dock::left::pins_extra(16);
+        let (island, mut panel_rect, mut grown, unit) = setup(1.0, 1.0, 48.0 + pins_room);
+        assert!(layout(island, panel_rect, grown, unit, 1.0, pins_room).fits_home_with_search());
+        panel_rect.top = panel_rect.bottom - 220;
+        grown.top = panel_rect.top;
+        let crowded = layout(island, panel_rect, grown, unit, 1.0, pins_room);
+        assert!(crowded.search_reserve > 0.0);
+        assert!(!crowded.fits_home_with_search());
+        let without_pins = layout(island, panel_rect, grown, unit, 1.0, 0.0);
+        assert_eq!(without_pins.search_reserve, 0.0);
+        assert!(without_pins.fits_home_with_search());
     }
 
     use rf_win::dock::grow::{self, Corner, Spec};
