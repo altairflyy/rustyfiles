@@ -3183,6 +3183,10 @@ impl FolderView {
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
+        // The Downloads page owns its poll. Leaving it must not keep asking the add-on.
+        if !matches!(self.location(), Location::Downloads) {
+            self.downloads = None;
+        }
         // (another listing: a click made before it is not the first click of a double click in it)
         self.load_serial += 1;
         rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Navigation, 3, self.location().path().map_or(0, |p| rf_win::flight_recorder::path_token(p)), self.load_serial as u64, 0);
