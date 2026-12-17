@@ -347,12 +347,13 @@ pub(crate) fn item_tip_card(
     media: &[(&'static str, String)],
     git: Option<rf_win::git::FileState>,
     p: &Palette,
+    name: AnyElement,
 ) -> AnyElement {
     let title = h_flex()
         .items_start()
         .gap_2()
         .child(div().mt(px(6.)).size(px(8.)).flex_shrink_0().rounded_full().bg(theme::kind_color(icons::category(entry), p.dark)))
-        .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(entry.shown().to_string()));
+        .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(name));
     let Some(path) = path else {
         return title.into_any_element();
     };

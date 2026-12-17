@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use gpui_kit::component::v_flex;
 use gpui_kit::*;
 use rf_core::Entry;
 use rf_win::dock::island;
@@ -635,13 +636,81 @@ impl HoverTipView {
     }
 }
 
+/// The layout engine can return a wrapped RTL paragraph with its last row first (#3462).
+/// Split in reading order first and keep each row unwrapped. Every row gets the original
+/// paragraph's direction, including a continuation that starts with digits or Latin text.
+fn hover_title_lines(name: &str, width: f32, measure: impl Fn(&str) -> f32) -> Option<Vec<String>> {
+    if !crate::rtl::has_rtl(name) || measure(name) <= width {
+        return None;
+    }
+    let start = if crate::rtl::first_strong_is_rtl(name) { '\u{2067}' } else { '\u{2066}' };
+    let rows = crate::look::viewers::rtl_markdown::cut_rows(name, width, |r| measure(&name[r]));
+    (rows.len() > 1).then(|| rows.into_iter().map(|r| format!("{start}{}\u{2069}", &name[r])).collect())
+}
+
+fn tip_title(name: &str, content_w: Pixels, window: &Window) -> AnyElement {
+    let rem = window.rem_size();
+    // Same dot and .gap_2() as item_tip_card, same text_sm and semibold font as its title.
+    let width = f32::from(content_w - px(8.) - rems(0.5).to_pixels(rem)).max(0.);
+    let size = rems(0.875).to_pixels(rem);
+    let style = window.text_style();
+    let rtl = crate::rtl::first_strong_is_rtl(name);
+    let measure = |line: &str| {
+        let isolate = if rtl { '\u{2067}' } else { '\u{2066}' };
+        let drawn: SharedString = format!("{isolate}{line}\u{2069}").into();
+        let mut run = style.to_run(drawn.len());
+        run.font.weight = FontWeight::SEMIBOLD;
+        f32::from(window.text_system().shape_line(drawn, size, &[run], None).width)
+    };
+    match hover_title_lines(name, width, measure) {
+        None => div().child(name.to_owned()).into_any_element(),
+        Some(lines) => v_flex().w_full().aria_label(name.to_owned())
+            .children(lines.into_iter().map(|line| div().w_full().whitespace_nowrap().overflow_hidden().text_ellipsis().child(line)))
+            .into_any_element(),
+    }
+}
+
+#[cfg(test)]
+mod rtl_title_tests {
+    use super::hover_title_lines;
+    use unicode_segmentation::UnicodeSegmentation;
+
+    fn measure(s: &str) -> f32 { s.graphemes(true).count() as f32 }
+
+    #[test]
+    fn no_prebreak_for_ltr_or_short_rtl() {
+        assert!(hover_title_lines("Long English filename and more.mkv", 2., measure).is_none());
+        assert!(hover_title_lines("مرحبا", 20., measure).is_none());
+    }
+
+    #[test]
+    fn wrapping_keeps_the_arabic_title_in_reading_order_and_preserves_mixed_parts() {
+        assert_eq!(hover_title_lines("ملف طويل abc.mkv", 7., measure).unwrap(),
+            ["\u{2067}ملف\u{2069}", "\u{2067}طويل\u{2069}", "\u{2067}abc.mkv\u{2069}"]);
+        let ltr = hover_title_lines("abc ملف طويل.mkv", 7., measure).unwrap();
+        assert!(ltr.iter().all(|line| line.starts_with('\u{2066}') && line.ends_with('\u{2069}')));
+        assert!(ltr[0].starts_with("\u{2066}abc"));
+    }
+
+    #[test]
+    fn unicode_graphemes_are_not_split_even_when_a_word_must_wrap() {
+        for cluster in ["م\u{651}", "👩‍💻", "🇮🇹"] {
+            let name = format!("م{cluster}ف");
+            assert_eq!(hover_title_lines(&name, 1., measure).unwrap(),
+                ["\u{2067}م\u{2069}".to_string(), format!("\u{2067}{cluster}\u{2069}"), "\u{2067}ف\u{2069}".to_string()]);
+        }
+    }
+}
+
 impl Render for HoverTipView {
     fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let Some(d) = &self.data else {
             return div().size_full().into_any_element();
         };
         let p = Palette::for_window(window);
-        let card = crate::folder_view::item_tip_card(&d.entry, d.path.as_ref(), d.folder_size.clone(), &d.media, d.git, &p);
+        let content_w = px(self.tip_w - 22.);
+        let name = tip_title(d.entry.shown(), content_w, window);
+        let card = crate::folder_view::item_tip_card(&d.entry, d.path.as_ref(), d.folder_size.clone(), &d.media, d.git, &p, name);
         let probe = self.probe.clone();
         let generation = self.generation;
         // The fixed width (window width minus padding and border) makes the measured height the one the final window gets,
@@ -660,7 +729,7 @@ impl Render for HoverTipView {
             .child(
                 div()
                     .relative()
-                    .w(px(self.tip_w - 22.))
+                    .w(content_w)
                     .flex_shrink_0()
                     .child(
                         canvas(
