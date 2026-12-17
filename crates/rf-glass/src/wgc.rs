@@ -549,6 +549,8 @@ pub(super) struct SessionMonitor {
     closed: Arc<AtomicBool>,
     /// DirtyRegions can be read (mode ReportOnly was accepted).
     dirty_ok: bool,
+    /// Changes from batches whose last frame could not be copied into the mirror yet.
+    deferred_dirty: Dirty,
     /// The refresh rate of the display, as read when the session was opened (and again by `retune`).
     hz: u32,
     /// The interval the session was last given, in ticks (100 ns).
@@ -581,6 +583,22 @@ struct Taken {
     frame: bool,
     image: bool,
     dirty: Dirty,
+}
+
+/// Dirty regions are relative to the capture stream, not to our last successful
+/// copy. Keep changes across rejected copies; the next frame may not report them.
+fn publish_dirty(deferred: &mut Dirty, batch: Dirty, copied: bool, had_image: bool) -> Dirty {
+    let mut batch = batch.or_all_if_empty();
+    if !copied {
+        deferred.merge(batch);
+        return Dirty::none();
+    }
+    let carried = std::mem::replace(deferred, Dirty::none());
+    if !had_image {
+        return Dirty::All;
+    }
+    batch.merge(carried);
+    batch
 }
 
 fn hmonitor(h: isize) -> HMONITOR {
@@ -767,6 +785,7 @@ impl SessionMonitor {
             wake,
             closed,
             dirty_ok,
+            deferred_dirty: Dirty::none(),
             hz,
             interval,
             interval_failed,
@@ -922,13 +941,8 @@ impl SessionMonitor {
         let image = self.copy_frame(g, &frame);
         let _ = frame.Close();
         let image = image?;
-        if image {
-            if !was {
-                dirty = Dirty::All;
-            }
-            dirty = dirty.or_all_if_empty();
-        }
-        Ok(Taken { frame: true, image, dirty: if image { dirty } else { Dirty::none() } })
+        let dirty = publish_dirty(&mut self.deferred_dirty, dirty, image, was);
+        Ok(Taken { frame: true, image, dirty })
     }
 
     /// Copies a frame into the mirror (all of it). False when the frame had another size than the mirror (it is dropped; the pool and the
@@ -1071,5 +1085,63 @@ impl SessionMonitor {
         let insp = IInspectable::from_raw(raw);
         let v = insp.cast::<windows_collections::IVectorView<WindowId>>().ok()?;
         Some(v.into_iter().map(|w| w.Value).collect())
+    }
+}
+
+#[cfg(test)]
+mod dirty_tests {
+    use super::{Dirty, RECT, publish_dirty};
+
+    fn strip(x: i32) -> Dirty {
+        Dirty::Rects(vec![RECT { left: x, top: 0, right: x + 10, bottom: 10 }])
+    }
+
+    #[test]
+    fn rejected_copy_carries_dirt_to_the_next_real_image_and_only_once() {
+        let mut deferred = Dirty::none();
+        assert_eq!(publish_dirty(&mut deferred, strip(0), false, true), Dirty::none());
+        let copied = publish_dirty(&mut deferred, strip(100), true, true);
+        assert!(copied.touches(0, 0, 5, 5, 0));
+        assert!(copied.touches(100, 0, 5, 5, 0));
+        assert!(!copied.touches(50, 0, 5, 5, 0));
+        assert_eq!(publish_dirty(&mut deferred, strip(200), true, true), strip(200));
+        assert_eq!(deferred, Dirty::none());
+    }
+
+    #[test]
+    fn multiple_rejected_copies_do_not_publish_but_their_regions_are_combined() {
+        let mut deferred = Dirty::none();
+        for x in [0, 100, 200] {
+            assert_eq!(publish_dirty(&mut deferred, strip(x), false, true), Dirty::none());
+        }
+        let copied = publish_dirty(&mut deferred, strip(300), true, true);
+        for x in [0, 100, 200, 300] {
+            assert!(copied.touches(x, 0, 5, 5, 0));
+        }
+        assert_eq!(deferred, Dirty::none());
+    }
+
+    #[test]
+    fn a_size_or_iteration_change_keeps_its_full_refresh() {
+        let mut deferred = Dirty::none();
+        publish_dirty(&mut deferred, strip(0), false, true);
+        assert_eq!(publish_dirty(&mut deferred, strip(100), true, false), Dirty::All);
+        assert_eq!(deferred, Dirty::none());
+
+        assert_eq!(publish_dirty(&mut deferred, Dirty::All, false, true), Dirty::none());
+        assert_eq!(publish_dirty(&mut deferred, strip(200), true, true), Dirty::All);
+        assert_eq!(deferred, Dirty::none());
+    }
+
+    #[test]
+    fn unknown_and_excess_dirty_regions_still_mean_a_full_refresh() {
+        let mut deferred = Dirty::none();
+        assert_eq!(publish_dirty(&mut deferred, Dirty::none(), false, true), Dirty::none());
+        assert_eq!(publish_dirty(&mut deferred, strip(100), true, true), Dirty::All);
+        for x in 0..80 {
+            publish_dirty(&mut deferred, strip(x * 100), false, true);
+        }
+        assert_eq!(publish_dirty(&mut deferred, strip(100), true, true), Dirty::All);
+        assert_eq!(publish_dirty(&mut deferred, Dirty::none(), true, true), Dirty::All);
     }
 }
