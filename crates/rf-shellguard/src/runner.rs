@@ -65,6 +65,7 @@ struct Runner<'s, 'a> {
     cfg: &'s RunConfig,
     /// The state file was unreadable when the guard started, so a restore is assumed pending until one has run.
     start_corrupt: bool,
+    work_areas_restored: bool,
     exit_code: i32,
     log: &'s mut dyn FnMut(&str),
 }
@@ -84,6 +85,14 @@ impl Runner<'_, '_> {
                 (self.log)(&format!("state file not written: {e}"));
                 false
             }
+        }
+    }
+
+    /// The initial corrupt file was assumed to need recovery. A failed attempt must
+    /// turn that assumption into the existing durable flag, not guess any saved areas.
+    fn keep_unreadable_restore_pending(&mut self) {
+        if let Err(e) = self.sys.store.create_missing_recovery_marker() {
+            (self.log)(&format!("recovery retry not saved: {e}"));
         }
     }
 
@@ -144,25 +153,34 @@ impl Runner<'_, '_> {
                 let r = self.sys.workarea.restore(&saved);
                 if let Err(e) = &r {
                     (self.log)(&format!("work areas not restored: {e}"));
-                } else {
+                }
+                self.work_areas_restored = r.is_ok();
+                self.work_areas_restored
+            }
+            Action::ShowTaskbar => {
+                let areas_ok = std::mem::take(&mut self.work_areas_restored);
+                let shown = self.sys.taskbar.show_windows_taskbar();
+                if let Err(e) = &shown {
+                    (self.log)(&format!("taskbar not shown: {e}"));
+                }
+                // This flag covers the whole restore, not just the saved rectangles.
+                // Zero taskbar windows is normal before Explorer has started.
+                if areas_ok && shown.is_ok() {
                     let assume_pending = self.start_corrupt;
-                    self.update(|f| {
+                    if self.update(|f| {
                         let pending = f.pending_restore() || assume_pending;
                         if pending {
                             f.set_pending_restore(false);
                         }
                         pending
-                    });
+                    }) {
+                        self.start_corrupt = false;
+                    }
+                } else if self.start_corrupt {
+                    self.keep_unreadable_restore_pending();
                 }
-                r.is_ok()
+                shown.is_ok()
             }
-            Action::ShowTaskbar => match self.sys.taskbar.show_windows_taskbar() {
-                Ok(_) => true,
-                Err(e) => {
-                    (self.log)(&format!("taskbar not shown: {e}"));
-                    false
-                }
-            },
             Action::ProbeExplorer => self.sys.procs.explorer_shell_up(0),
             Action::StartExplorer => match self.sys.procs.start_explorer() {
                 Ok(()) => true,
@@ -205,7 +223,7 @@ pub fn run_guard(sys: &mut Sys, cfg: &RunConfig, log: &mut dyn FnMut(&str)) -> R
     if cfg.panic && !facts.panic_delegated && let Some(pid) = file.host_pid() {
         sys.procs.adopt_host(pid, &cfg.launch.exe);
     }
-    let mut r = Runner { sys, cfg, start_corrupt: file.is_corrupt(), exit_code: 0, log };
+    let mut r = Runner { sys, cfg, start_corrupt: file.is_corrupt(), work_areas_restored: false, exit_code: 0, log };
     let mut state = State::new();
     let mut queue: VecDeque<Event> = VecDeque::from([Event::Boot(facts)]);
     loop {

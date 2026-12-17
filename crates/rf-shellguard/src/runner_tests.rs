@@ -685,3 +685,136 @@ fn beside_guard_exits_quietly_when_the_session_ends() {
     assert_eq!(code, 0);
     assert_eq!(count(&w, "taskbar.show"), 0);
 }
+
+#[test]
+fn startup_keeps_recovery_pending_when_the_taskbar_cannot_be_shown() {
+    let mut w = world();
+    w.store.file.set_pending_restore(true);
+    w.store.file.set_original_work_areas(&[WorkAreaRec { monitor: "A".into(), rect: [0, 0, 1920, 1040] }]);
+    w.taskbar.results.push_back(Err("taskbar still hidden".into()));
+    w.procs.waits.push_back((100, Wait::Extra));
+    w.session.ending.push_back(true);
+    let (report, lines) = go(&mut w, false);
+    assert_eq!(report.outcome, Some(Outcome::SessionEnded));
+    assert_eq!(count(&w, "workarea.restore"), 1);
+    assert_eq!(count(&w, "taskbar.show"), 1);
+    assert!(lines.iter().any(|l| l.contains("taskbar not shown")));
+    assert!(w.store.file.pending_restore(), "taskbar restore failed, so next startup must retry");
+
+    let mut next = world();
+    next.store.file = w.store.file.clone();
+    next.taskbar.results.push_back(Ok(0));
+    next.procs.waits.push_back((100, Wait::Extra));
+    next.session.ending.push_back(true);
+    go(&mut next, false);
+    assert_eq!(next.workarea.restored, w.workarea.restored, "the next run retries the saved areas");
+    assert_eq!(count(&next, "taskbar.show"), 1);
+    assert!(!next.store.file.pending_restore(), "no taskbar before Explorer starts is not an error");
+
+    let mut clean = world();
+    clean.store.file = next.store.file.clone();
+    clean.procs.waits.push_back((100, Wait::Extra));
+    clean.session.ending.push_back(true);
+    go(&mut clean, false);
+    assert_eq!(count(&clean, "workarea.restore"), 0);
+    assert_eq!(count(&clean, "taskbar.show"), 0);
+}
+
+#[test]
+fn fallback_keeps_recovery_pending_after_either_part_fails() {
+    for fail_areas in [true, false] {
+        let mut w = world();
+        w.store.file.set_pending_restore(true);
+        w.workarea.fail = fail_areas;
+        w.taskbar.results.push_back(if fail_areas { Ok(1) } else { Err("taskbar still hidden".into()) });
+        w.procs.explorer_up.push_back(true);
+        let (report, _) = go(&mut w, true);
+        assert_eq!(report.outcome, Some(Outcome::FellBack(Reason::Panic)));
+        assert_eq!(count(&w, "workarea.restore"), 1);
+        assert_eq!(count(&w, "taskbar.show"), 1);
+        assert!(w.store.file.pending_restore(), "one failed recovery action keeps the flag");
+    }
+}
+
+#[test]
+fn a_failed_restore_after_an_unreadable_state_is_retried_on_the_next_boot() {
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    for fail_areas in [false, true] {
+        let dir = std::env::temp_dir().join(format!("rf-shellguard-{}-unreadable-retry-{fail_areas}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let _scratch = Scratch(dir.clone());
+        let path = crate::statefile::path_in(&dir);
+        let aside = dir.join("shell-state.json.corrupt");
+        let bad = b"{ unreadable fixture";
+        std::fs::write(&path, bad).unwrap();
+        let mut store = crate::statefile::FsStore { path: path.clone() };
+
+        let mut first = world();
+        first.workarea.fail = fail_areas;
+        first.taskbar.results.push_back(if fail_areas { Ok(0) } else { Err("taskbar still hidden".into()) });
+        first.procs.waits.push_back((100, Wait::Extra));
+        first.session.ending.push_back(true);
+        assert_eq!(run_with_store(&mut first, &mut store, false).outcome, Some(Outcome::SessionEnded));
+        assert_eq!(first.workarea.restored, vec![Vec::<WorkAreaRec>::new()]);
+        assert_eq!(count(&first, "taskbar.show"), 1);
+        assert_eq!(std::fs::read(&aside).unwrap(), bad);
+        let retained = ShellStateFile::peek(&path);
+        assert!(retained.pending_restore(), "unknown recovery did not finish and still needs retry");
+        assert!(retained.original_work_areas().is_empty(), "never synthesize missing rectangles");
+        assert!(retained.hidden_taskbar().is_none(), "never synthesize missing taskbar targets");
+
+        let mut next = world();
+        next.taskbar.results.push_back(Ok(0));
+        next.procs.waits.push_back((100, Wait::Extra));
+        next.session.ending.push_back(true);
+        assert_eq!(run_with_store(&mut next, &mut store, false).outcome, Some(Outcome::SessionEnded));
+        assert_eq!(next.workarea.restored, vec![Vec::<WorkAreaRec>::new()]);
+        assert_eq!(count(&next, "taskbar.show"), 1);
+        assert!(!ShellStateFile::peek(&path).pending_restore());
+        assert_eq!(std::fs::read(&aside).unwrap(), bad);
+
+        let mut clean = world();
+        clean.procs.waits.push_back((100, Wait::Extra));
+        clean.session.ending.push_back(true);
+        run_with_store(&mut clean, &mut store, false);
+        assert_eq!(count(&clean, "taskbar.show"), 0);
+    }
+}
+
+#[test]
+fn successful_recovery_consumes_the_assumption_from_unreadable_state() {
+    struct OnceUnreadable(crate::fakes::MemStore, bool);
+    impl StateStore for OnceUnreadable {
+        fn load(&mut self) -> ShellStateFile {
+            if std::mem::take(&mut self.1) {
+                let mut file = ShellStateFile::empty();
+                file.status = crate::statefile::LoadStatus::Corrupt("initial read did not parse".into());
+                return file;
+            }
+            self.0.load()
+        }
+
+        fn create_missing_recovery_marker(&mut self) -> Result<bool, String> {
+            panic!("a settled recovery must not request a new marker")
+        }
+
+        fn save(&mut self, f: &ShellStateFile) -> Result<(), String> {
+            self.0.save(f)
+        }
+    }
+
+    let mut store = OnceUnreadable(crate::fakes::MemStore::new(ShellStateFile::empty()), true);
+    let mut w = world();
+    w.taskbar.results.extend([Ok(0), Err("taskbar still hidden after later host exit".into())]);
+    w.procs.waits.extend([ready(101), (50_000, Wait::HostExited { pid: 101, code: 1 }), ready(102), (1, Wait::Extra)]);
+    w.session.ending.extend([false, true]);
+    assert_eq!(run_with_store(&mut w, &mut store, false).outcome, Some(Outcome::SessionEnded));
+    assert_eq!(count(&w, "taskbar.show"), 2);
+    assert!(!store.0.file.pending_restore(), "do not re-arm using an old assumption once the initial recovery has completed");
+}

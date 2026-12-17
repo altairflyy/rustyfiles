@@ -139,6 +139,10 @@ pub trait HostLink {
 
 pub trait StateStore {
     fn load(&mut self) -> ShellStateFile;
+    /// Save a pending marker only when no state file exists, never replacing one.
+    fn create_missing_recovery_marker(&mut self) -> Result<bool, String> {
+        Ok(false)
+    }
     fn save(&mut self, file: &ShellStateFile) -> Result<(), String>;
 }
 

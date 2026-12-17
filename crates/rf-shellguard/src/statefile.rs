@@ -338,6 +338,31 @@ impl ShellStateFile {
     }
 }
 
+/// The bad file has already been moved aside by `load`. Write a complete marker
+/// beside the canonical file, then publish it without replacing anything. A provider
+/// that cannot hard-link must leave recovery state alone, not fall back to rename.
+fn create_recovery_marker(path: &Path, publish: impl FnOnce(&Path, &Path) -> io::Result<()>) -> io::Result<bool> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".recovery-{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let temporary = PathBuf::from(name);
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+    let mut marker = ShellStateFile::empty();
+    marker.set_pending_restore(true);
+    let written = file.write_all(marker.doc.to_pretty().as_bytes()).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| publish(&temporary, path));
+    let _ = std::fs::remove_file(temporary);
+    match result {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// The state file on disk, behind the `StateStore` trait.
 pub struct FsStore {
     pub path: PathBuf,
@@ -346,6 +371,9 @@ pub struct FsStore {
 impl crate::sys::StateStore for FsStore {
     fn load(&mut self) -> ShellStateFile {
         ShellStateFile::load(&self.path)
+    }
+    fn create_missing_recovery_marker(&mut self) -> Result<bool, String> {
+        create_recovery_marker(&self.path, |from, to| std::fs::hard_link(from, to)).map_err(|e| e.to_string())
     }
     fn save(&mut self, file: &ShellStateFile) -> Result<(), String> {
         file.save(&self.path).map_err(|e| e.to_string())
@@ -365,6 +393,51 @@ mod tests {
 
     fn cleanup(d: &Path) {
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn recovery_marker_does_not_replace_state_published_during_staging() {
+        let d = temp("retry-marker-competition");
+        let p = path_in(&d);
+        let aside = d.join("shell-state.json.corrupt");
+        std::fs::write(&aside, b"existing quarantined bytes").unwrap();
+        for concurrent in [b"{\"version\":1,\"host_key\":12}".as_slice(), b"{ again broken".as_slice(), b"{\"version\":2}".as_slice()] {
+            let created = create_recovery_marker(&p, |stage, to| {
+                assert!(!to.exists(), "the marker is fully staged while the canonical name is still absent");
+                let staged = ShellStateFile::peek(stage);
+                assert!(staged.pending_restore());
+                assert!(staged.original_work_areas().is_empty() && staged.hidden_taskbar().is_none());
+                std::fs::write(to, concurrent)?;
+                std::fs::hard_link(stage, to)
+            })
+            .unwrap();
+            assert!(!created);
+            assert_eq!(std::fs::read(&p).unwrap(), concurrent);
+            assert_eq!(std::fs::read(&aside).unwrap(), b"existing quarantined bytes");
+            assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2, "only the fixture archive and canonical state remain");
+            std::fs::remove_file(&p).unwrap();
+        }
+        cleanup(&d);
+    }
+
+    #[test]
+    fn a_denied_or_unsupported_marker_publish_does_not_fall_back_to_replace() {
+        let d = temp("retry-marker-denied");
+        let p = path_in(&d);
+        let aside = d.join("shell-state.json.corrupt");
+        std::fs::write(&aside, b"existing quarantined bytes").unwrap();
+        for error in [io::ErrorKind::PermissionDenied, io::ErrorKind::Unsupported] {
+            let result = create_recovery_marker(&p, |stage, to| {
+                assert!(!to.exists());
+                assert!(ShellStateFile::peek(stage).pending_restore());
+                Err(io::Error::from(error))
+            });
+            assert_eq!(result.unwrap_err().kind(), error);
+            assert!(!p.exists());
+            assert_eq!(std::fs::read(&aside).unwrap(), b"existing quarantined bytes");
+            assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "failed publication cleaned its exclusive temp only");
+        }
+        cleanup(&d);
     }
 
     #[test]
