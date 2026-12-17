@@ -3059,6 +3059,7 @@ fn update_row(p: &Palette) -> Option<AnyElement> {
     use crate::installer::State;
     let store = matches!(crate::installer::state(), State::StoreUpdate);
     let (title, detail, pct, ready) = match crate::installer::state() {
+        State::Preparing(v) => (format!("rustyfiles {v}"), t!("Hazırlanıyor…").to_string(), None, false),
         State::Downloading(v, pct) => (t!("rustyfiles {v} indiriliyor").replace("{v}", &v), crate::i18n::pct(pct as f32), Some(pct), false),
         State::Ready(v) => (t!("rustyfiles {v} hazır").replace("{v}", &v), t!("Yeniden başlatınca kurulur").to_string(), None, true),
         // (the Store edition: told here too; its button opens the Store page instead of restarting)

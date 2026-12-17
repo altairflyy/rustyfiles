@@ -168,6 +168,8 @@ pub enum State {
     Available(String),
     /// Version and percent downloaded.
     Downloading(String, u8),
+    /// Assembling the delta package locally. It has no trustworthy percentage.
+    Preparing(String),
     /// Downloaded: applied on restart (or at the next start anyway).
     Ready(String),
     Failed(String),
@@ -237,7 +239,7 @@ pub fn state() -> State {
 }
 
 fn set(s: State) {
-    let (code, progress) = match &s { State::NotInstalled => (0, 0), State::Store => (1, 0), State::StoreUpdate => (2, 0), State::Idle => (3, 0), State::Checking => (4, 0), State::UpToDate => (5, 0), State::Available(_) => (6, 0), State::Downloading(_, p) => (7, u64::from(*p)), State::Ready(_) => (8, 0), State::Failed(_) => (9, 0) };
+    let (code, progress) = match &s { State::NotInstalled => (0, 0), State::Store => (1, 0), State::StoreUpdate => (2, 0), State::Idle => (3, 0), State::Checking => (4, 0), State::UpToDate => (5, 0), State::Available(_) => (6, 0), State::Downloading(_, p) => (7, u64::from(*p)), State::Ready(_) => (8, 0), State::Failed(_) => (9, 0), State::Preparing(_) => (10, 0) };
     rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Update, code, progress, 0, 0);
     if matches!(s, State::Ready(_)) && !matches!(state(), State::Ready(_)) {
         *READY_SINCE.lock().unwrap() = Some(std::time::Instant::now());
@@ -254,7 +256,7 @@ pub fn ready_since() -> Option<std::time::Instant> {
 
 /// A check or download is running (the About page redraws while this is true).
 pub fn busy() -> bool {
-    matches!(state(), State::Checking | State::Downloading(..))
+    matches!(state(), State::Checking | State::Downloading(..) | State::Preparing(_))
 }
 
 /// `RUSTYFILES_FAKE_UPDATE=1` (test copies): check, download 0→100 % and "ready" without a network,
@@ -276,6 +278,8 @@ fn fake_download() {
         set(State::Downloading("9.9.9".into(), pct));
         sleep(Duration::from_millis(120));
     }
+    set(State::Preparing("9.9.9".into()));
+    sleep(Duration::from_millis(750));
     // (`RUSTYFILES_FAKE_UPDATE=important`: the look of an important one)
     if std::env::var("RUSTYFILES_FAKE_UPDATE").is_ok_and(|v| v.trim() == "important") {
         *IMPORTANT.lock().unwrap_or_else(|p| p.into_inner()) = Some("9.9.9".into());
@@ -498,25 +502,29 @@ pub fn download_available() {
     }
 }
 
+fn progress_state(version: &str, value: i16) -> State {
+    if value == velopack::PROGRESS_PREPARING { State::Preparing(version.into()) } else { State::Downloading(version.into(), value.clamp(0, 100) as u8) }
+}
+
 /// Downloads `info` and makes it the update applied at the next start.
 fn fetch(um: &UpdateManager, info: UpdateInfo) {
     let v = info.TargetFullRelease.Version.clone();
     set(State::Downloading(v.clone(), 0));
-    // Velopack reports 0–100 on a channel; mirror it into the state while it downloads
+    // Percentages and the start of the patch step arrive on the same ordered channel.
     let (tx, rx) = std::sync::mpsc::channel::<i16>();
     let pv = v.clone();
     let progress = std::thread::spawn(move || {
         for pct in rx {
-            set(State::Downloading(pv.clone(), pct.clamp(0, 100) as u8));
+            set(progress_state(&pv, pct));
         }
     });
-    let result = um.download_updates(&info, Some(tx));
+    let result = um.download_updates_with_phases(&info, Some(tx));
     let _ = progress.join();
     match result {
         Ok(()) => {
             *PENDING.lock().unwrap() = Some(info);
+            set(State::Ready(v.clone()));
             learn_importance(&v);
-            set(State::Ready(v));
         }
         Err(e) => set(State::Failed(e.to_string())),
     }
@@ -705,6 +713,14 @@ mod tests {
         assert!(!turns_dialogs_on(false, true), "Setup run again by someone who turned them off (issue 3007)");
         assert!(!turns_dialogs_on(true, false));
         assert!(!turns_dialogs_on(true, true));
+    }
+
+    #[test]
+    fn preparing_is_indeterminate_and_fallback_starts_a_fresh_download() {
+        use super::{State, progress_state};
+        let version = "1.3.0";
+        let states = [70, velopack::PROGRESS_PREPARING, 0, 100].map(|p| progress_state(version, p));
+        assert_eq!(states, [State::Downloading(version.into(), 70), State::Preparing(version.into()), State::Downloading(version.into(), 0), State::Downloading(version.into(), 100)]);
     }
 
     #[test]

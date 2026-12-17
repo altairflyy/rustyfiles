@@ -1108,6 +1108,60 @@ pub fn on_drive(path: &std::path::Path, letter: char) -> bool {
     matches!((c.next(), c.next()), (Some(l), Some(':')) if l.eq_ignore_ascii_case(&letter))
 }
 
+/// Classify a root for the sidebar/Home context menu only, never for a file operation.
+/// The Places snapshot is refreshed off-thread. Only a missing or unknown volume needs a live probe.
+fn menu_network_root(path: &Path, drives: &[rf_win::Drive], probe: impl FnOnce(&Path) -> bool) -> Option<bool> {
+    if path.parent().is_some() {
+        return None;
+    }
+    let known = drives.iter().find(|d| d.root == path || (path.is_absolute() && on_drive(path, d.letter)));
+    Some(match known.map(|d| d.kind) {
+        Some(rf_win::DriveKind::Network) => true,
+        Some(rf_win::DriveKind::Unknown) | None => probe(path),
+        Some(_) => false,
+    })
+}
+
+#[cfg(test)]
+mod menu_drive_tests {
+    use super::*;
+    use rf_win::{Drive, DriveKind};
+
+    fn volume(root: &Path, kind: DriveKind) -> Drive {
+        Drive {
+            root: root.into(), letter: 'Z', label: String::new(), kind, total: 0, free: 0,
+            fs: String::new(), external: false, no_media: false,
+        }
+    }
+
+    #[test]
+    fn root_menu_uses_current_snapshot_and_probes_only_missing_or_unknown_volumes() {
+        let root = if cfg!(windows) { Path::new(r"Z:\") } else { Path::new("/") };
+        let no_probe = |_: &Path| panic!("the click must not re-query a known drive");
+        assert_eq!(menu_network_root(root, &[volume(root, DriveKind::Fixed)], no_probe), Some(false));
+        // A refresh reused this letter for a network drive: do not keep the previous menu's decision.
+        assert_eq!(menu_network_root(root, &[volume(root, DriveKind::Network)], no_probe), Some(true));
+        assert_eq!(menu_network_root(&root.join("folder"), &[], no_probe), None);
+        let mut probes = 0;
+        for (drives, live) in [(vec![], false), (vec![volume(root, DriveKind::Unknown)], true)] {
+            assert_eq!(menu_network_root(root, &drives, |p| { assert_eq!(p, root); probes += 1; live }), Some(live));
+        }
+        assert_eq!(probes, 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_drive_spelling_matches_the_same_root_without_matching_other_paths() {
+        let volumes = [volume(Path::new(r"Z:\"), DriveKind::Network)];
+        for s in [r"z:\", "z:/", r"\\?\z:\"] {
+            assert_eq!(menu_network_root(Path::new(s), &volumes, |_| panic!("unexpected lookup for {s}")), Some(true));
+        }
+        assert_eq!(menu_network_root(Path::new(r"Z:\ordinary"), &volumes, |_| panic!()), None);
+        assert_eq!(menu_network_root(Path::new(r"\\host\share"), &volumes, |_| true), Some(true));
+        assert_eq!(menu_network_root(Path::new(r"X:\"), &volumes, |_| false), Some(false));
+    }
+}
+
 /// Windows asks to eject `letter` ("Safely remove", eject from our sidebar or Explorer): every
 /// window lets go of it — panes on that drive go Home (their folder watchers, size walks and
 /// listings stop), its previews close, queued thumbnails are dropped.
@@ -5781,18 +5835,16 @@ impl Workspace {
                 Item::action(t!("Terminalde yönetici olarak aç"), MenuIcon::Lucide(L::ShieldCheck), with(|_, p, _, _| crate::ctx_menu::open_terminal_admin(p))),
             ]);
         }
-        // a drive's disk usage, in a tab of its own (it was offered only on Home: a Discord report)
-        if path.parent().is_none() && !rf_win::localized::is_network(&path) {
-            items.push(Item::action(t!("Disk kullanımını göster"), MenuIcon::Lucide(L::ChartPie), with(|ws, p, w, cx| ws.open_tab_beside(Location::DiskUsage(p), None, true, w, cx))));
-        }
-        // Windows' own Map / Disconnect network drive, on a drive's row (discussion 1063: they were in the command palette only, and
-        // were looked for here, as in File Explorer's This PC)
-        if path.parent().is_none() {
+        // Decide which rows to show once. These actions still operate on the selected path or open Windows' own dialog.
+        if let Some(network) = menu_network_root(&path, &self.places.read(cx).drives, rf_win::localized::is_network) {
+            if !network {
+                items.push(Item::action(t!("Disk kullanımını göster"), MenuIcon::Lucide(L::ChartPie), with(|ws, p, w, cx| ws.open_tab_beside(Location::DiskUsage(p), None, true, w, cx))));
+            }
             items.push(Item::action(t!("Ağ sürücüsüne bağlan…"), MenuIcon::Lucide(L::Network), with(|_, _, w, _| {
                 let owner = Self::hwnd(w).unwrap_or(0);
                 std::thread::spawn(move || rf_win::network::map_drive_dialog(owner));
             })));
-            if rf_win::localized::is_network(&path) {
+            if network {
                 items.push(Item::action(t!("Ağ sürücüsü bağlantısını kes…"), MenuIcon::Lucide(L::Network), with(|_, _, w, _| {
                     let owner = Self::hwnd(w).unwrap_or(0);
                     std::thread::spawn(move || rf_win::network::disconnect_drive_dialog(owner));

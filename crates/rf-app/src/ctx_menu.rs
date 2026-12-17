@@ -66,6 +66,31 @@ fn icon(l: L) -> MenuIcon {
     MenuIcon::Lucide(l)
 }
 
+/// A folder's Open command uses the folder glyph, whether or not its shell picture is
+/// cached (#3571). The menu's file and native icons aren't changed.
+fn open_menu_icon(explorer_theme: bool, single_dir: bool, item_icon: impl FnOnce() -> MenuIcon) -> MenuIcon {
+    if !explorer_theme {
+        icon(L::SquareArrowOutUpRight)
+    } else if single_dir {
+        MenuIcon::Tinted(L::Folder, crate::theme::kind_color(crate::icons::Category::Folder, true))
+    } else {
+        item_icon()
+    }
+}
+
+#[cfg(test)]
+mod open_icon_tests {
+    use super::{L, MenuIcon, open_menu_icon};
+
+    #[test]
+    fn opening_one_folder_never_depends_on_the_shell_icon_cache() {
+        let no_icon_read = || panic!("a folder command must not request the shell picture");
+        assert!(matches!(open_menu_icon(true, true, no_icon_read), MenuIcon::Tinted(L::Folder, _)));
+        assert!(matches!(open_menu_icon(false, true, no_icon_read), MenuIcon::Lucide(L::SquareArrowOutUpRight)));
+        assert!(matches!(open_menu_icon(true, false, || MenuIcon::None), MenuIcon::None));
+    }
+}
+
 /// The lazy keys of the submenus the shell's worker leaves for later (`ShellItem::deferred` is the index).
 const DEFERRED_KEYS: [&str; rf_win::ctxmenu::MAX_DEFERRED] = ["shell-later-0", "shell-later-1", "shell-later-2", "shell-later-3"];
 
@@ -426,7 +451,7 @@ impl FolderView {
         let (mp, show_flatten, explorer_theme) = (prefs.menu.clone(), prefs.show_flatten, prefs.windows_file_explorer_theme);
         let mut v: Vec<Item> = Vec::new();
 
-        let open_icon = if explorer_theme {
+        let open_icon = open_menu_icon(explorer_theme, single_dir, || {
             items
                 .first()
                 .and_then(|path| {
@@ -437,23 +462,17 @@ impl FolderView {
                 // Settings › "Windows' icons while pictures load": while that one is on its way, the icon its row shows (one per type,
                 // most often at hand already), or none; never ours
                 .or_else(|| {
-                    let first_is_dir = single_dir || items.first().is_some_and(|p| p.is_dir());
+                    let first_is_dir = items.first().is_some_and(|p| p.is_dir());
                     if !crate::settings::windows_placeholder_icons_for(first_is_dir) {
                         return None;
                     }
                     Some(items.first().and_then(|p| self.row_icon_of(p, cx)).map(MenuIcon::Image).unwrap_or(MenuIcon::None))
                 })
                 .unwrap_or_else(|| {
-                    if single_dir {
-                        MenuIcon::Tinted(L::Folder, crate::theme::kind_color(crate::icons::Category::Folder, true))
-                    } else {
-                        let ext = items.first().and_then(|path| path.extension()).map(|ext| ext.to_string_lossy().to_lowercase()).unwrap_or_default();
-                        MenuIcon::Lucide(crate::icons::icon_for(crate::icons::category_for_ext(&ext)))
-                    }
+                    let ext = items.first().and_then(|path| path.extension()).map(|ext| ext.to_string_lossy().to_lowercase()).unwrap_or_default();
+                    MenuIcon::Lucide(crate::icons::icon_for(crate::icons::category_for_ext(&ext)))
                 })
-        } else {
-            icon(L::SquareArrowOutUpRight)
-        };
+        });
         // (the row of Open, which a variant of it can sit beside: in a new tab for a folder, as administrator for a program)
         let mut open_row = None;
         if mp.open {
@@ -1120,7 +1139,7 @@ fn sort_items(me: &Me, sort: rf_core::SortSpec, offers: crate::folder_view::sort
         v.push(by(t!("Konum"), SortKey::Path));
     }
     if offers.sync {
-        v.push(by(t!("Eşitleme durumu"), SortKey::Sync));
+        v.push(by(t!("Bulut dosyası öznitelikleri"), SortKey::Sync));
     }
     // properties (Date taken, the folder's property columns): in every layout, not only from a Details column's header
     v.extend(prop_items);

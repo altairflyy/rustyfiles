@@ -870,6 +870,42 @@ fn join_description(parts: &[Option<String>]) -> String {
     parts.iter().flatten().filter(|s| !s.is_empty()).map(String::as_str).collect::<Vec<_>>().join(", ")
 }
 
+/// The stored Windows attribute, not a claim that a cloud provider is connected (#3437).
+/// Use the exact rank used for primary and secondary sort, including mixed search hits.
+fn cloud_attr(rank: u8) -> Option<(L, &'static str)> {
+    use rf_core::sortkeys::{SYNC_ALWAYS_HERE, SYNC_AVAILABLE, SYNC_ONLINE_ONLY};
+    match rank {
+        SYNC_ONLINE_ONLY => Some((L::Cloud, t!("Yalnızca çevrimiçi"))),
+        SYNC_AVAILABLE => Some((L::HardDrive, t!("Bu cihazda kullanılabilir"))),
+        SYNC_ALWAYS_HERE => Some((L::Pin, t!("Her zaman bu cihazda"))),
+        _ => None,
+    }
+}
+
+fn cloud_attr_tip(label: &str) -> String {
+    t!("Windows dosya özniteliği: {state}. Klasör artık eşitlenmese de bu öznitelik kalabilir.").replace("{state}", label)
+}
+
+#[cfg(test)]
+mod cloud_attr_tests {
+    use super::{L, cloud_attr, cloud_attr_tip};
+    use rf_core::sortkeys::{SYNC_ALWAYS_HERE, SYNC_AVAILABLE, SYNC_NONE, SYNC_ONLINE_ONLY};
+
+    #[test]
+    fn header_order_and_badges_read_the_same_stored_attribute() {
+        assert!(matches!(cloud_attr(SYNC_ONLINE_ONLY), Some((L::Cloud, _))));
+        assert!(matches!(cloud_attr(SYNC_AVAILABLE), Some((L::HardDrive, _))));
+        assert!(matches!(cloud_attr(SYNC_ALWAYS_HERE), Some((L::Pin, _))));
+        assert!(cloud_attr(SYNC_NONE).is_none());
+    }
+
+    #[test]
+    fn the_explanation_retains_the_specific_attribute() {
+        let tip = cloud_attr_tip("ATTR");
+        assert!(tip.contains("ATTR") && tip.len() > "ATTR".len() && !tip.contains("{state}"));
+    }
+}
+
 /// Details columns shown right now (see `FolderView::visible_cols`).
 #[derive(Clone, Copy)]
 struct Cols {
@@ -9035,7 +9071,7 @@ impl FolderView {
                     cells.push((ColKey::Git, plain("h-git", t!("Git durumu"), w[5]).child(handle(5, cx))));
                 }
                 if show_sync {
-                    cells.push((ColKey::Sync, self.sortx_header("h-sync", t!("Eşitleme durumu"), w[6], SortKey::Sync, p, cx).child(handle(6, cx))));
+                    cells.push((ColKey::Sync, self.sortx_header("h-sync", t!("Bulut dosyası öznitelikleri"), w[6], SortKey::Sync, p, cx).child(handle(6, cx))));
                 }
                 for (i, (id, label)) in [("h-gmsg", t!("Son commit mesajı")), ("h-gauth", t!("Commit yazarı")), ("h-gdate", t!("Commit tarihi")), ("h-ghash", t!("Commit hash"))].into_iter().enumerate() {
                     if vis.commit[i] {
@@ -9456,22 +9492,13 @@ impl FolderView {
                     row
                 })
             });
-            // OneDrive & co. (Files' sync status): online-only = cloud, always kept here = check.
-            // A plain local item beside a sync folder has no sync state and the cell stays blank
-            // (issue 2613). Only an item the listing marked with the Cloud Files tag counts as
-            // available here (issue 1719).
+            // Availability attributes can survive a disconnected account. Show what Windows marked
+            // without a green "synced" check. Resolve the explanatory text only on hover.
+            let rank = rf_core::sortkeys::sync_rank(e);
+            let attr = cloud_attr(rank);
             let sync_cell = col_sync.then(|| {
-                const PINNED: u32 = 0x80000;
-                let state = if e.is_cloud_placeholder() {
-                    Some((L::Cloud, p.accent, t!("Yalnızca çevrimiçi")))
-                } else if e.attrs & PINNED != 0 {
-                    Some((L::CircleCheck, gpui_kit::rgb(0x2EA043).into(), t!("Her zaman bu cihazda")))
-                } else if e.cloud {
-                    Some((L::CircleCheck, p.text_tertiary, t!("Bu cihazda kullanılabilir")))
-                } else {
-                    None
-                };
                 h_flex()
+                    .id(("cloud-attr", vi))
                     .w(px(cw[6]))
                     .flex_shrink_0()
                     .px_2()
@@ -9479,25 +9506,21 @@ impl FolderView {
                     .items_center()
                     .overflow_hidden()
                     .text_color(p.text_secondary)
-                    .children(state.map(|(ic, color, _)| Icon::new(ic).size(px(14.)).text_color(color)))
-                    .children(state.map(|(_, _, label)| Self::held_text(label, cx)))
+                    .children(attr.map(|(ic, _)| Icon::new(ic).size(px(14.))))
+                    .children(attr.map(|(_, label)| Self::held_text(label, cx)))
+                    .when_some(attr, |cell, (_, label)| cell.tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(cloud_attr_tip(label)).build(w, cx)
+                    }))
             });
-            let cloud_badge = if col_sync { None } else {
-                const PINNED: u32 = 0x80000;
-                let (icon, color, tip) = if e.is_cloud_placeholder() {
-                    (Some(L::Cloud), p.accent, t!("Yalnızca çevrimiçi"))
-                } else if e.attrs & PINNED != 0 {
-                    (Some(L::CircleCheck), gpui_kit::rgb(0x2EA043).into(), t!("Her zaman bu cihazda"))
-                } else {
-                    (None, p.text, "")
-                };
-                icon.map(|ic| {
+            // As before, only online-only and explicitly pinned items have an inline badge.
+            let cloud_badge = if col_sync || rank == rf_core::sortkeys::SYNC_AVAILABLE { None } else {
+                attr.map(|(ic, label)| {
                     div()
                         .id(("cloud", vi))
                         .flex_shrink_0()
                         .px_1()
-                        .child(Icon::new(ic).size(px(14.)).text_color(color))
-                        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx))
+                        .child(Icon::new(ic).size(px(14.)).text_color(p.text_secondary))
+                        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(cloud_attr_tip(label)).build(w, cx))
                 })
             };
             let rename_input = self.renaming.as_ref().filter(|(i, _)| *i == ei).map(|(_, inp)| inp.clone());
