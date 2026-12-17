@@ -123,17 +123,26 @@ fn percent_encode_path(s: &str) -> String {
     out
 }
 
-/// A bookmark file's address as a link's target: `file:///E:/Juegos/Mi%20carpeta` is the path `E:\Juegos\Mi carpeta`.
+/// A bookmark file's file URI as a Windows path; other URLs keep their original spelling.
 fn target_of(href: &str) -> String {
     let h = href.trim();
-    match h.strip_prefix("file:///").or_else(|| h.strip_prefix("FILE:///")) {
-        Some(rest) => percent_decode(rest).replace('/', "\\"),
-        None => match h.strip_prefix("file://") {
-            // a share: file://server/share
-            Some(rest) => format!("\\\\{}", percent_decode(rest).replace('/', "\\")),
-            None => h.to_string(),
-        },
+    let Some((_, rest)) = h.split_once("://").filter(|(scheme, _)| scheme.eq_ignore_ascii_case("file")) else {
+        return h.to_string();
+    };
+    if let Some(path) = rest.strip_prefix('/') {
+        return percent_decode(path).replace('/', "\\");
     }
+    // A localhost authority is local for an explicit drive path. Keep localhost/share
+    // as a Windows share, just like any other host, when no drive is given.
+    if let Some((host, path)) = rest.split_once('/')
+        && host.eq_ignore_ascii_case("localhost")
+    {
+        let path = percent_decode(path);
+        if matches!(path.as_bytes(), [letter, b':', b'/', ..] if letter.is_ascii_alphabetic()) {
+            return path.replace('/', "\\");
+        }
+    }
+    format!("\\\\{}", percent_decode(rest).replace('/', "\\"))
 }
 
 fn href_of(target: &str) -> String {
@@ -301,5 +310,54 @@ mod tests {
         let items = parse_html(SAMPLE);
         assert_eq!(parse_html(&to_html(&items)), items);
         assert!(to_html(&items).contains("file:///D:/Projects/My%20Folder"));
+    }
+}
+
+#[cfg(test)]
+mod file_href_cases {
+    use super::{Bookmark, local_path, parse_html, to_html};
+    use std::path::PathBuf;
+
+    fn target(href: &str) -> String {
+        match parse_html(&format!(r#"<DL><p><DT><A HREF="{href}">Cartella Ü</A></DL>"#)).as_slice() {
+            [Bookmark::Link { name, target }] if name == "Cartella Ü" => target.clone(),
+            other => panic!("unexpected HTML import: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mixed_case_file_scheme_recognizes_local_drive() {
+        let path = target("FiLe:///D:/Quaderni%20%C3%9C/2026");
+        assert_eq!(path, r"D:\Quaderni Ü\2026");
+        assert_eq!(local_path(&path), Some(PathBuf::from(r"D:\Quaderni Ü\2026")));
+    }
+
+    #[test]
+    fn localhost_authority_maps_to_local_drive_not_a_network_share() {
+        let path = target("file://LoCaLhOsT/E:/Analisi%20dell%27ufficio/");
+        assert_eq!(path, r"E:\Analisi dell'ufficio\");
+        assert_eq!(local_path(&path), Some(PathBuf::from(r"E:\Analisi dell'ufficio\")));
+    }
+
+    #[test]
+    fn uppercase_scheme_still_recognizes_a_network_share() {
+        assert_eq!(target("FILE://NAS-Lab/Dati%20condivisi/%C3%9C"), r"\\NAS-Lab\Dati condivisi\Ü");
+    }
+
+    #[test]
+    fn canonical_local_and_unc_links_are_unchanged() {
+        assert_eq!(target("file:///C:/"), r"C:\");
+        assert_eq!(target("file://nas-lab/Dati%20condivisi/Anno%202026"), r"\\nas-lab\Dati condivisi\Anno 2026");
+        assert_eq!(target("file://localhost/C$/Shared%20folder"), r"\\localhost\C$\Shared folder");
+        assert_eq!(target("FILE:///D:/Ricerca%20%23%20100%25"), r"D:\Ricerca # 100%");
+    }
+
+    #[test]
+    fn browser_bookmarks_and_export_roundtrip_are_unchanged() {
+        let web = target("https://example.invalid/file:///C:/?x=3&amp;y=4");
+        assert_eq!(web, "https://example.invalid/file:///C:/?x=3&y=4");
+        assert_eq!(local_path(&web), None);
+        let items = parse_html(r#"<DL><A HREF="file://nas-lab/Export/%C3%9C">Cartella</A><A HREF="file:///C:/Dati%20%C3%9C">Locale</A></DL>"#);
+        assert_eq!(parse_html(&to_html(&items)), items);
     }
 }
