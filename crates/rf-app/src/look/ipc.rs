@@ -143,7 +143,9 @@ pub fn exe() -> Option<PathBuf> {
 pub fn send(msg: Msg, start: bool) {
     std::thread::spawn(move || {
         let text = msg.encode();
-        if rf_win::single_instance::send_to(&app_name(), &text) {
+        let sent = rf_win::single_instance::send_to(&app_name(), &text);
+        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Detail, 12, 1, u64::from(sent), u64::from(start));
+        if sent {
             return;
         }
         if !start {
@@ -161,8 +163,9 @@ pub fn send(msg: Msg, start: bool) {
         }
         // (DirectLook leaves with this process when nothing else needs it, a crash included: see `app::watch_parent`)
         cmd.args([PARENT_ARG, &std::process::id().to_string()]);
-        if let Err(e) = cmd.spawn() {
-            log::warn!("directlook başlatılamadı: {e}");
+        match cmd.spawn() {
+            Ok(child) => rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Detail, 12, 2, u64::from(child.id()), 1),
+            Err(e) => { rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Detail, 12, 2, 0, 0); log::warn!("directlook başlatılamadı: {e}"); }
         }
     });
 }

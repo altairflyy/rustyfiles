@@ -761,7 +761,9 @@ pub struct Outcome {
 /// = a move on one volume). Everything it can't do is in the returned leftovers. The journal is
 /// returned open: the caller closes it once `finish` is done (a crash before that leaves it).
 fn execute(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &Tracker, threads: usize, rename: bool) -> (Outcome, Option<Jr>) {
+    let _trace = crate::flight_recorder::span(8, sources.len() as u64);
     let mut p = plan(sources, dest_dir, rename);
+    crate::flight_recorder::record(crate::flight_recorder::Kind::TransferPlan, sources.len() as u64, p.jobs.len() as u64, p.conflicts.len() as u64, p.whole.len() as u64);
     if !p.conflicts.is_empty() {
         let list: Vec<Conflict> = p.conflicts.iter().map(|c| c.0.clone()).collect();
         let answers = match &tracker.ask {
@@ -976,6 +978,8 @@ pub fn transfer(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: A
 /// After our engine: the shell for the leftovers, verification, and for moves the removal of
 /// what was moved.
 fn finish(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &Arc<Tracker>, out: Outcome) -> anyhow::Result<bool> {
+    let _trace = crate::flight_recorder::span(9, sources.len() as u64);
+    crate::flight_recorder::record(crate::flight_recorder::Kind::TransferResult, 1, out.copied.len() as u64, out.failed.len() as u64, out.whole.len() as u64);
     tracker.results.lock().unwrap().extend(out.undo.iter().cloned());
     if out.cancelled || tracker.cancel.load(Ordering::Relaxed) {
         return Ok(false);
@@ -1010,6 +1014,7 @@ fn finish(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &Arc<Tr
         (m, _) => m,
     };
     let bad = check(&out.copied, mode, tracker);
+    crate::flight_recorder::record(crate::flight_recorder::Kind::TransferResult, 2, out.copied.len() as u64, bad.len() as u64, 0);
     if tracker.cancel.load(Ordering::Relaxed) {
         return Ok(false);
     }
@@ -1026,7 +1031,9 @@ fn finish(kind: Transfer, sources: &[PathBuf], dest_dir: &Path, tracker: &Arc<Tr
         }
         dirs.sort_by_key(|d| d.components().count());
         dirs.dedup();
-        if !crate::fastdelete::remove_verified(&files, &dirs) {
+        let removed = crate::fastdelete::remove_verified(&files, &dirs);
+        crate::flight_recorder::record(crate::flight_recorder::Kind::TransferResult, 3, files.len() as u64, dirs.len() as u64, u64::from(removed));
+        if !removed {
             log::info!("fastcopy: some sources stay (skipped, failed or changed meanwhile)");
         }
     }

@@ -47,6 +47,8 @@ fn watch_dir_mode(
     debounce: Duration,
     on_change: impl Fn(Changes) + Send + Sync + 'static,
 ) -> anyhow::Result<DirWatch> {
+    let mut trace = crate::flight_recorder::span(3, crate::flight_recorder::path_token(dir));
+    let watch_id = trace.id();
     enum Ev {
         Paths(Vec<std::path::PathBuf>),
         Rescan,
@@ -124,9 +126,11 @@ fn watch_dir_mode(
             if ch.rescan {
                 ch.names.clear();
             }
+            crate::flight_recorder::record(crate::flight_recorder::Kind::Watch, watch_id, ch.names.len() as u64, u64::from(ch.rescan), 0);
             on_change(ch);
         }
     })?;
+    trace.outcome(1);
     Ok(DirWatch { _w: w })
 }
 

@@ -370,7 +370,15 @@ impl SwitcherView {
             }
             return;
         }
-        match self.session.apply(effect) {
+        let before = self.session.selected();
+        let step = self.session.apply(effect);
+        if rf_win::flight_recorder::enabled() {
+            let after = self.session.selected();
+            let target = after.and_then(|i| self.session.items().get(i)).map_or(0, |item| item.hwnd as u64);
+            let code = match step { Step::Nothing => 0, Step::Redraw => 1, Step::Choose(_) => 2, Step::Cancel => 3, Step::Close(_, _) => 4 };
+            rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::SwitcherSelection, before.map_or(u64::MAX, |i| i as u64), after.map_or(u64::MAX, |i| i as u64), target, code);
+        }
+        match step {
             Step::Nothing => {}
             Step::Redraw => {
                 // a key moved the selection: the pointer has to go somewhere again before hovering takes it back
@@ -528,6 +536,7 @@ impl SwitcherView {
             self.pointer_free = true;
         }
         if self.session.hover(i) == Step::Redraw {
+            rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::SwitcherSelection, u64::MAX, i as u64, self.session.items()[i].hwnd as u64, 5);
             cx.notify();
         }
     }

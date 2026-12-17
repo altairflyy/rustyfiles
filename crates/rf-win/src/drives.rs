@@ -116,7 +116,10 @@ pub fn list_drives() -> Vec<Drive> {
 }
 
 fn list_drives_except(skip: u32) -> Vec<Drive> {
-    let mask = unsafe { GetLogicalDrives() } & !skip;
+    let _trace = crate::flight_recorder::span(27, u64::from(skip));
+    let raw = unsafe { GetLogicalDrives() };
+    let mask = raw & !skip;
+    crate::flight_recorder::record(crate::flight_recorder::Kind::Detail, 10, u64::from(raw), u64::from(skip), u64::from(mask));
     let letters: Vec<(char, DriveKind)> = (0..26u32)
         .filter(|i| mask & (1 << i) != 0)
         .map(|i| {
@@ -145,6 +148,7 @@ fn list_drives_except(skip: u32) -> Vec<Drive> {
         .map(|((letter, kind), rx)| {
             let got = if kind == DriveKind::Network { rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).ok() } else { rx.recv().ok() };
             got.unwrap_or_else(|| {
+                crate::flight_recorder::record(crate::flight_recorder::Kind::Detail, 11, letter as u64, u64::from(kind == DriveKind::Network), 0);
                 if kind == DriveKind::Network {
                     log::info!("drives: {letter}: did not answer in time (a network drive whose server is away?), listed without its name");
                 }

@@ -27,8 +27,13 @@ fn held(took: Duration) -> Duration {
 
 /// Starts the watch when the environment asks for it.
 pub fn start(cx: &mut App) {
-    let Some(text) = std::env::var_os("RUSTYFILES_TRACE_STALL") else { return };
-    let limit = limit_from(&text.to_string_lossy());
+    let text = std::env::var_os("RUSTYFILES_TRACE_STALL");
+    #[cfg(windows)]
+    let recording = rf_win::flight_recorder::enabled();
+    #[cfg(not(windows))]
+    let recording = false;
+    if text.is_none() && !recording { return; }
+    let limit = text.as_ref().map_or(Duration::from_millis(DEFAULT_LIMIT_MS), |t| limit_from(&t.to_string_lossy()));
     log::warn!("stall trace on: the UI thread held for more than {} ms is logged", limit.as_millis());
     cx.spawn(async move |cx| {
         let mut longest = Duration::ZERO;
@@ -38,6 +43,8 @@ pub fn start(cx: &mut App) {
             let late = held(t.elapsed());
             if late >= limit {
                 longest = longest.max(late);
+                #[cfg(windows)]
+                rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::UiStall, late.as_micros() as u64, longest.as_micros() as u64, 0, 0);
                 log::warn!("ui stall: the UI thread was held for {} ms (longest so far {} ms)", late.as_millis(), longest.as_millis());
             }
         }

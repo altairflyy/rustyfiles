@@ -2452,6 +2452,10 @@ impl FolderView {
     }
 
     pub fn navigate(&mut self, to: Location, cx: &mut Context<Self>) {
+        if rf_win::flight_recorder::enabled() {
+            use rf_win::flight_recorder::{Kind, record, path_token};
+            record(Kind::Navigation, 1, self.location().path().map_or(0, |p| path_token(p)), to.path().map_or(0, |p| path_token(p)), u64::from(self.location() == &to));
+        }
         let anim_kind = crate::nav_anim::classify_navigation(self.location(), &to);
         self.remember_scroll();
         if to == Location::RecycleBin {
@@ -2961,6 +2965,7 @@ impl FolderView {
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Navigation, 2, self.location().path().map_or(0, |p| rf_win::flight_recorder::path_token(p)), 0, 0);
         // (a customised folder's icon may have changed without its time or attributes: ask for those again)
         crate::image_cache::refresh_folder_icons();
         self.invalidate_columns();
@@ -3180,6 +3185,7 @@ impl FolderView {
     fn load(&mut self, cx: &mut Context<Self>) {
         // (another listing: a click made before it is not the first click of a double click in it)
         self.load_serial += 1;
+        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Navigation, 3, self.location().path().map_or(0, |p| rf_win::flight_recorder::path_token(p)), self.load_serial as u64, 0);
         // the letters typed to select an item belong to the folder that goes: kept for their 900 ms, "s" (Enter) "d" looked for "sd" in
         // the new folder and found nothing, so keyboard users going down three folders by first letters lost a key at each step
         // (issue 1753)
@@ -4353,15 +4359,8 @@ impl FolderView {
         }
         self.entries = new_entries;
         self.entries_gen += 1;
-        self.refresh_overlays_soon(cx);
-        if let Some(s) = sorted {
-            self.sorted_cache = Some((self.sort, self.entries_gen, Arc::new(s)));
-        }
-        if !self.try_install_view(view) {
-            self.rebuild_visible();
-        }
-        // measured folder sizes go back into the fresh entries (before the cursor is placed)
-        self.resort_for_sizes(cx);
+        // Remap to the new entries first. Installing the view can then drop selections that
+        // a filter, a hidden attribute or a folded group no longer shows.
         self.selected = match patched {
             // (no name of the whole list is hashed: the old items are followed by their index, only the new ones are looked up by name)
             Some((remap, kept)) => old_selected
@@ -4377,6 +4376,15 @@ impl FolderView {
                 .map(|(i, _)| i as u32)
                 .collect(),
         };
+        self.refresh_overlays_soon(cx);
+        if let Some(s) = sorted {
+            self.sorted_cache = Some((self.sort, self.entries_gen, Arc::new(s)));
+        }
+        if !self.try_install_view(view) {
+            self.rebuild_visible();
+        }
+        // measured folder sizes go back into the fresh entries (before the cursor is placed)
+        self.resort_for_sizes(cx);
         self.focus_walk = false;
         if trace_live() {
             log::info!(

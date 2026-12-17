@@ -468,6 +468,8 @@ fn refresh(state: &Mutex<State>, v: &dyn VirtualSource, follow: Option<&BinFollo
 
 /// One burst of the folder watcher: re-stat the named entries (or list again when it says so) and apply them.
 fn apply_burst(state: &Mutex<State>, folders: &dyn Folders, o: FolderOrigin, c: Changes) -> Vec<ItemChange> {
+    let _trace = crate::flight_recorder::span(26, c.names.len() as u64);
+    crate::flight_recorder::record(crate::flight_recorder::Kind::Detail, 7, u64::from(c.rescan), c.names.len() as u64, 0);
     if c.rescan {
         return match folders.list(o) {
             Ok(files) => state.lock().model.set_files(o, files),

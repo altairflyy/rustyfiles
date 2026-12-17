@@ -217,6 +217,7 @@ pub fn main() {
         rf_win::single_instance::Role::Forwarded => return,
         rf_win::single_instance::Role::Primary(g) => g,
     };
+    if let Some(dir) = crate::settings::app_dir() { rf_win::flight_recorder::start(&dir, env!("RUSTYFILES_COMMIT")); }
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<Msg>();
     let _ = AGAIN.set(tx.clone());
     watch_parent(&raw, tx.clone());

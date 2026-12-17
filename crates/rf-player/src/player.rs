@@ -79,6 +79,7 @@ impl Player {
     }
 
     pub fn play(&mut self) {
+        rf_diagnostics_core::point(120, 1, 0, 0);
         let mut c = lock(&self.shared.ctl);
         if c.ended {
             c.seek = Some(0.0);
@@ -90,11 +91,13 @@ impl Player {
     }
 
     pub fn pause(&mut self) {
+        rf_diagnostics_core::point(120, 2, 0, 0);
         lock(&self.shared.ctl).playing = false;
     }
 
     pub fn seek(&mut self, t: f64) {
         let t = t.clamp(0.0, self.shared.duration.max(0.0));
+        rf_diagnostics_core::point(120, 3, t.to_bits(), 0);
         let mut c = lock(&self.shared.ctl);
         c.seek = Some(t);
         c.position = t;

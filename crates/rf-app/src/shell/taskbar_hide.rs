@@ -131,7 +131,12 @@ pub fn decide(want: bool, running: bool, already_looked: bool) -> Action {
 /// (`dock::parts`).
 pub fn on_settings(cx: &mut App) {
     let want = cx.try_global::<Settings>().is_some_and(|s| crate::dock::parts::runs(s, Part::Taskbar));
-    match decide(want, cx.has_global::<Hiding>(), STALE_LOOKED.load(Ordering::SeqCst)) {
+    let running = cx.has_global::<Hiding>();
+    let looked = STALE_LOOKED.load(Ordering::SeqCst);
+    let action = decide(want, running, looked);
+    let code = match &action { Action::Start => 1, Action::TurnOff => 2, Action::StaleCheck => 3, Action::Nothing => 0 };
+    rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Detail, 3, code, u64::from(want) | (u64::from(running) << 1) | (u64::from(looked) << 2), 0);
+    match action {
         Action::Start => {
             STALE_LOOKED.store(true, Ordering::SeqCst);
             start(cx);

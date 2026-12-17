@@ -678,6 +678,7 @@ fn beat_once(cx: &mut App) -> bool {
 }
 
 fn on_posted(p: Posted, cx: &mut App) {
+    rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::UiReceived, u64::from(p.encode()), 0, 0, 0);
     let Some((log_only, shared)) = cx.try_global::<KeysHost>().and_then(|h| h.service.shared().map(|s| (h.log_only, s))) else { return };
     let mut actions = GpuiActions { cx, shared: shared.clone() };
     handle(p, log_only, &shared, &mut actions);

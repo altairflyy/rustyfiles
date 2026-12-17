@@ -86,6 +86,7 @@ fn reusable(at_events: u64, now_events: u64, age: Duration) -> bool {
 /// is more than one dock) a listing made after the latest task-list event is given to every island that asks for it, and an island that
 /// comes while another is listing waits for that listing instead of making its own. Without it nothing is kept.
 pub fn running_groups(shared: bool) -> Groups {
+    let _trace = rf_win::flight_recorder::span(25, u64::from(shared));
     if !shared {
         LISTING.lock().unwrap_or_else(|p| p.into_inner()).take();
         return rf_win::dock::identity::running_groups();
@@ -97,9 +98,11 @@ pub fn running_groups(shared: bool) -> Groups {
     if let Some(l) = cache.as_ref()
         && reusable(l.events, seen, l.at.elapsed())
     {
+        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Detail, 4, 1, seen, l.at.elapsed().as_micros() as u64);
         return l.groups.clone();
     }
     let groups = rf_win::dock::identity::running_groups();
+    rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Detail, 4, 2, seen, 0);
     *cache = Some(Listing { events: seen, at: Instant::now(), groups: groups.clone() });
     groups
 }

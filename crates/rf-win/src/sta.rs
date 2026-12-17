@@ -200,6 +200,15 @@ fn post(t: &ShellThread, job: Job) {
 
 /// `first`: the job goes to the front of the queue, before every job that is waiting (not before the one that runs).
 fn post_at(t: &ShellThread, job: Job, first: bool) {
+    let job = if crate::flight_recorder::enabled() {
+        let queued = std::time::Instant::now();
+        let target = t.hwnd as u64;
+        Box::new(move |hwnd| {
+            let trace = crate::flight_recorder::span(5, target);
+            crate::flight_recorder::record(crate::flight_recorder::Kind::QueueWait, trace.id(), target, queued.elapsed().as_micros() as u64, 0);
+            job(hwnd);
+        }) as Job
+    } else { job };
     if first {
         t.queue.lock().push_front(job);
     } else {

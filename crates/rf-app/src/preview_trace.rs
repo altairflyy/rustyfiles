@@ -90,6 +90,7 @@ pub struct PaneTrace {
 impl PaneTrace {
     /// The focused item changed (`Preview::set_target`).
     pub fn selected(&mut self, ext: &str, size: u64) {
+        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Preview, 1, size, 0, 0);
         if !on() {
             return;
         }
@@ -124,6 +125,9 @@ impl PaneTrace {
 
 /// An answer of the thumbnail pool: every urgent one, and the list's own when it was slow.
 pub fn pool_answer(urgent: bool, dropped: bool, ok: bool, waited: Duration, took: Duration) {
+    if urgent || dropped || !ok || waited > Duration::from_millis(500) || took > Duration::from_millis(250) {
+        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Preview, 2, u64::from(urgent) | (u64::from(dropped) << 1) | (u64::from(ok) << 2), waited.as_micros() as u64, took.as_micros() as u64);
+    }
     if !on() {
         return;
     }

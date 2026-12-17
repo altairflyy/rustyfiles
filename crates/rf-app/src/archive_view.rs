@@ -437,6 +437,13 @@ fn mtime_ms(p: &Path) -> i64 {
 }
 
 fn listing(archive: &Path) -> anyhow::Result<Listing> {
+    let mut trace = rf_win::flight_recorder::span(21, 0);
+    let result = listing_diagnostic_inner(archive);
+    trace.outcome(if result.is_ok() { 1 } else { 3 });
+    result
+}
+
+fn listing_diagnostic_inner(archive: &Path) -> anyhow::Result<Listing> {
     let m = mtime_ms(archive);
     {
         let g = LISTINGS.lock().unwrap();

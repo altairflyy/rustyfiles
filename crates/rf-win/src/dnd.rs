@@ -296,12 +296,14 @@ fn drag_out_allowing(owner: HWND, ui_thread: u32, items: &[PathBuf], allowed: DR
 
 /// The drag loop of [`drag_out`] for a data object made elsewhere (the Recycle Bin's own, `recycle::drag_out`).
 pub(crate) fn drag_data(owner: HWND, ui_thread: u32, data: IDataObject, allowed: DROPEFFECT) -> anyhow::Result<DROPEFFECT> {
+    let mut trace = crate::flight_recorder::span(4, owner.0 as usize as u64);
     let waited = asked_ms_ago();
     unsafe {
         // The button may already be up (very short drags) — don't start a drag then.
         let down = |vk: i32| (GetAsyncKeyState(vk) as u16 & 0x8000) != 0;
         if !down(VK_LBUTTON.0 as i32) && !down(VK_RBUTTON.0 as i32) {
             log::warn!("drag: not begun, the button was up again {} after the drag was asked for", ms(waited));
+            trace.outcome(2);
             return Ok(DROPEFFECT(0));
         }
         if waited.is_some_and(|w| w >= 200) {
@@ -325,6 +327,8 @@ pub(crate) fn drag_data(owner: HWND, ui_thread: u32, data: IDataObject, allowed:
         // The drag counts as running until the input queues part again. A menu opened before that parting is closed by it (issue 2714).
         DRAGGING.store(false, Ordering::SeqCst);
         put_away_drag_images(serial);
+        trace.outcome(if r.is_ok() { 1 } else { 3 });
+        crate::flight_recorder::record(crate::flight_recorder::Kind::Drag, 2, trace.id(), u64::from(attached), r.as_ref().map_or(u64::MAX, |v| v.0 as u64));
         Ok(r?)
     }
 }
@@ -485,7 +489,11 @@ pub fn set_plain_drag(kind: u8) {
 }
 
 pub fn default_transfer(sources: &[PathBuf], dest_dir: &Path, ctrl: bool, shift: bool) -> Transfer {
-    transfer_with(sources, dest_dir, ctrl, shift, PLAIN_DRAG.load(std::sync::atomic::Ordering::Relaxed))
+    let plain = PLAIN_DRAG.load(std::sync::atomic::Ordering::Relaxed);
+    let result = transfer_with(sources, dest_dir, ctrl, shift, plain);
+    crate::flight_recorder::record(crate::flight_recorder::Kind::Drag, 1, sources.len() as u64,
+        u64::from(ctrl) | (u64::from(shift) << 1) | (u64::from(plain) << 2), u64::from(result == Transfer::Move));
+    result
 }
 
 /// [`default_transfer`] with the plain-drag setting given (`plain`, see [`PLAIN_DRAG`]).

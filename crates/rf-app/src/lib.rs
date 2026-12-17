@@ -250,6 +250,7 @@ mod placement_tests {
 pub(crate) fn install_panic_log() {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Panic, u64::from(info.location().map_or(0, |l| l.line())), 0, 0, 0);
         rf_win::handover::trace("panic (see crash.log)");
         if let Some(dir) = crate::settings::app_dir() {
             let _ = std::fs::create_dir_all(&dir);
@@ -1116,6 +1117,7 @@ pub fn main() {
         .format_timestamp_millis()
         .init();
     start_mark("logging");
+    if let Some(dir) = settings::app_dir() { rf_win::flight_recorder::start(&dir, env!("RUSTYFILES_COMMIT")); }
     // before any desktop of ours runs: Explorer's icons left hidden by a dock that was killed are shown again (issue 2782)
     shell::cover::recover_explorer_icons();
     // `rustyfiles --shell-restart [--log=<filter>|--log=off]`: the running shell host (or dock) ends and starts again, the guard does not

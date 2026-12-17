@@ -192,7 +192,9 @@ pub fn app_name() -> String {
 /// Asks the running main rustyfiles for files. False when none answers on its pipe (there is no main app, or one too old to know
 /// this: the caller says so in the list instead). Blocks for a pipe write at most: a worker thread.
 pub fn ask(r: &Request) -> bool {
-    rf_win::single_instance::send_to(&app_name(), &encode_request(r))
+    let result = rf_win::single_instance::send_to(&app_name(), &encode_request(r));
+    rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Detail, 6, 1, r.id, u64::from(result));
+    result
 }
 
 /// Whether a main app is running (its pipe answers). Sends a request with an empty query, which the main app swallows without
@@ -301,6 +303,7 @@ pub fn handle_request(msg: &str, index_on: bool) -> bool {
         return false;
     }
     let Some(req) = decode_request(msg) else { return true };
+    rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Detail, 6, 2, req.id, u64::from(index_on));
     if req.query.trim().is_empty() || overtaken(req.id) {
         return true;
     }
@@ -328,8 +331,12 @@ pub fn handle_request(msg: &str, index_on: bool) -> bool {
                     _ => None,
                 })
                 .collect();
-            let line = encode_reply(&Reply { id: req.id, index, hits });
-            if !rf_win::single_instance::send_to(crate::dock::control::APP, &line) {
+            let reply = Reply { id: req.id, index, hits };
+            rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Detail, 6, 3, req.id, reply.hits.len() as u64);
+            let line = encode_reply(&reply);
+            let sent = rf_win::single_instance::send_to(crate::dock::control::APP, &line);
+            rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Detail, 6, 4, req.id, u64::from(sent));
+            if !sent {
                 log::debug!("dock search: the dock is gone, the answer for {} is dropped", req.id);
             }
         })

@@ -133,6 +133,13 @@ fn connect(u: &FtpUrl) -> std::io::Result<(Handle, Handle)> {
 
 /// Lists a remote directory.
 pub fn list(url: &str) -> std::io::Result<Vec<Entry>> {
+    let mut trace = crate::flight_recorder::span(12, 0);
+    let result = list_diagnostic_inner(url);
+    trace.outcome(if result.is_ok() { 1 } else { 3 });
+    result
+}
+
+fn list_diagnostic_inner(url: &str) -> std::io::Result<Vec<Entry>> {
     let u = parsed(url)?;
     let (_s, conn) = connect(&u)?;
     list_on(&conn, &u.path)
@@ -162,6 +169,13 @@ fn failed(what: &str, e: windows::core::Error) -> std::io::Error {
 /// Only what the listing said is a directory is emptied: a server that answers a file's listing with its folder's must not have the
 /// file's neighbours deleted.
 pub fn delete(url: &str, is_dir: bool) -> std::io::Result<()> {
+    let mut trace = crate::flight_recorder::span(13, 0);
+    let result = delete_diagnostic_inner(url, is_dir);
+    trace.outcome(if result.is_ok() { 1 } else { 3 });
+    result
+}
+
+fn delete_diagnostic_inner(url: &str, is_dir: bool) -> std::io::Result<()> {
     let u = parsed(url)?;
     let (_s, conn) = connect(&u)?;
     delete_on(&conn, &u.path, is_dir, 0)
@@ -184,6 +198,13 @@ fn delete_on(conn: &Handle, path: &str, is_dir: bool, depth: u32) -> std::io::Re
 
 /// Renames `url` to `new_name` in the same directory.
 pub fn rename(url: &str, new_name: &str) -> std::io::Result<()> {
+    let mut trace = crate::flight_recorder::span(14, 0);
+    let result = rename_diagnostic_inner(url, new_name);
+    trace.outcome(if result.is_ok() { 1 } else { 3 });
+    result
+}
+
+fn rename_diagnostic_inner(url: &str, new_name: &str) -> std::io::Result<()> {
     let u = parsed(url)?;
     let (_s, conn) = connect(&u)?;
     let parent = u.path.rsplit_once('/').map_or("/", |(p, _)| if p.is_empty() { "/" } else { p }).to_string();
@@ -193,6 +214,13 @@ pub fn rename(url: &str, new_name: &str) -> std::io::Result<()> {
 
 /// Makes the directory `name` inside `dir_url`.
 pub fn make_dir(dir_url: &str, name: &str) -> std::io::Result<()> {
+    let mut trace = crate::flight_recorder::span(15, 0);
+    let result = make_dir_diagnostic_inner(dir_url, name);
+    trace.outcome(if result.is_ok() { 1 } else { 3 });
+    result
+}
+
+fn make_dir_diagnostic_inner(dir_url: &str, name: &str) -> std::io::Result<()> {
     let u = parsed(dir_url)?;
     let (_s, conn) = connect(&u)?;
     let w = wide(join(&u.path, name));
@@ -222,6 +250,13 @@ fn safe_leaf_name(name: &str) -> std::io::Result<&str> {
 
 /// Downloads `url` into the local folder `dest_dir` under its own name: a file, or a directory with all it holds. Returns what was made.
 pub fn download_into(url: &str, is_dir: bool, dest_dir: &Path) -> std::io::Result<std::path::PathBuf> {
+    let mut trace = crate::flight_recorder::span(16, 0);
+    let result = download_into_diagnostic_inner(url, is_dir, dest_dir);
+    trace.outcome(if result.is_ok() { 1 } else { 3 });
+    result
+}
+
+fn download_into_diagnostic_inner(url: &str, is_dir: bool, dest_dir: &Path) -> std::io::Result<std::path::PathBuf> {
     let u = parsed(url)?;
     let raw_name = u.path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("ftp");
     let name = safe_leaf_name(raw_name)?.to_string();
@@ -256,6 +291,13 @@ fn fetch(conn: &Handle, path: &str, is_dir: bool, local: &Path, depth: u32) -> s
 /// Uploads the local file or folder `local` into the remote directory `dir_url` (a folder with all it holds; one that is already
 /// there is written into).
 pub fn upload_tree(local: &Path, dir_url: &str) -> std::io::Result<()> {
+    let mut trace = crate::flight_recorder::span(17, 0);
+    let result = upload_tree_diagnostic_inner(local, dir_url);
+    trace.outcome(if result.is_ok() { 1 } else { 3 });
+    result
+}
+
+fn upload_tree_diagnostic_inner(local: &Path, dir_url: &str) -> std::io::Result<()> {
     if !local.is_dir() {
         return upload(local, dir_url);
     }
@@ -318,6 +360,13 @@ fn list_on(conn: &Handle, path: &str) -> std::io::Result<Vec<Entry>> {
 
 /// Downloads `url` (a file) to `dest`.
 pub fn download(url: &str, dest: &Path) -> std::io::Result<()> {
+    let mut trace = crate::flight_recorder::span(18, 0);
+    let result = download_diagnostic_inner(url, dest);
+    trace.outcome(if result.is_ok() { 1 } else { 3 });
+    result
+}
+
+fn download_diagnostic_inner(url: &str, dest: &Path) -> std::io::Result<()> {
     let u = FtpUrl::parse(url).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, crate::tr::tr("geçersiz FTP adresi")))?;
     let (_s, conn) = connect(&u)?;
     let remote = wide(&u.path);
@@ -338,6 +387,13 @@ pub fn download(url: &str, dest: &Path) -> std::io::Result<()> {
 
 /// Uploads a local file into the remote directory `dir_url`.
 pub fn upload(local: &Path, dir_url: &str) -> std::io::Result<()> {
+    let mut trace = crate::flight_recorder::span(19, 0);
+    let result = upload_diagnostic_inner(local, dir_url);
+    trace.outcome(if result.is_ok() { 1 } else { 3 });
+    result
+}
+
+fn upload_diagnostic_inner(local: &Path, dir_url: &str) -> std::io::Result<()> {
     let u = FtpUrl::parse(dir_url).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, crate::tr::tr("geçersiz FTP adresi")))?;
     let name = local.file_name().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, crate::tr::tr("dosya adı yok")))?;
     let (_s, conn) = connect(&u)?;
