@@ -1235,6 +1235,12 @@ fn host(cx: &mut App) -> &mut Host {
     cx.global_mut::<Host>()
 }
 
+/// True only while the HyperSearch window is still registered with the app.
+pub(crate) fn window_open(cx: &App) -> bool {
+    let Some(search) = cx.try_global::<Host>().and_then(|h| h.window) else { return false };
+    cx.windows().iter().any(|w| w.window_id() == search.window_id())
+}
+
 pub fn close(cx: &mut App) {
     if let Some(w) = host(cx).window.take() {
         let _ = w.update(cx, |_, window, _| window.remove_window());

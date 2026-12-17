@@ -6,7 +6,7 @@ use gpui_kit::App;
 /// What to do once no main window is open any more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Next {
-    /// A main window (or the desktop preview's window) is open: nothing to do.
+    /// A main window, desktop preview or HyperSearch still needs the process to stay open.
     Nothing,
     /// The app stays in the notification area: the settings are saved, the process lives on.
     StayInBackground,
@@ -14,9 +14,17 @@ pub(crate) enum Next {
     Quit,
 }
 
+/// An open foreground surface cancels a normal last-window exit. An explicit Exit is
+/// allowed to close HyperSearch too, even if it is still registered on this dispatch.
+pub(crate) fn persistent_window_open(cx: &App, quitting: bool) -> bool {
+    crate::workspace::any_main_window(cx)
+        || crate::shell::desktop::window_open(cx)
+        || (!quitting && crate::quick_search::window_open(cx))
+}
+
 /// The decision, from the facts only. The switcher preview is one window shown once: it never stays in the notification area.
-pub(crate) fn next(main_window_open: bool, desktop_preview_open: bool, run_in_background: bool, quitting: bool, switcher_preview: bool) -> Next {
-    if main_window_open || desktop_preview_open {
+fn next(window_open: bool, run_in_background: bool, quitting: bool, switcher_preview: bool) -> Next {
+    if window_open {
         Next::Nothing
     } else if run_in_background && !quitting && !switcher_preview {
         Next::StayInBackground
@@ -28,10 +36,10 @@ pub(crate) fn next(main_window_open: bool, desktop_preview_open: bool, run_in_ba
 /// Run when a window closes, and again when a request from a second launch has been acted on while a quit was held back. Windows
 /// left behind (menus, flyouts) go with the last main window, so the process cannot linger with nothing on the screen.
 pub(crate) fn settle(cx: &mut App, switcher_preview: bool) {
-    let main = crate::workspace::any_main_window(cx);
-    let desktop = crate::shell::desktop::window_open(cx);
+    let quitting = crate::background::quitting();
     let background = cx.global::<crate::settings::Settings>().run_in_background;
-    let what = next(main, desktop, background, crate::background::quitting(), switcher_preview || crate::background::one_shot());
+    // A text menu can be a separate popup while HyperSearch is the only app window.
+    let what = next(persistent_window_open(cx, quitting), background, quitting, switcher_preview || crate::background::one_shot());
     if what == Next::Nothing {
         return;
     }
@@ -49,7 +57,7 @@ pub(crate) fn settle(cx: &mut App, switcher_preview: bool) {
             // DirectLook's issue 440). With no window opened again for a while they go back; the 20 s is DirectLook's.
             cx.spawn(async move |cx| {
                 cx.background_executor().timer(std::time::Duration::from_secs(20)).await;
-                let still_idle = cx.update(|cx| !crate::workspace::any_main_window(cx) && !crate::shell::desktop::window_open(cx));
+                let still_idle = cx.update(|cx| !persistent_window_open(cx, crate::background::quitting()));
                 if still_idle {
                     cx.background_executor().spawn(async { rf_win::memory::trim_working_set() }).await;
                 }
@@ -68,19 +76,18 @@ mod tests {
     fn an_open_window_keeps_the_app_whatever_else_is_set() {
         for background in [false, true] {
             for quitting in [false, true] {
-                assert_eq!(next(true, false, background, quitting, false), Next::Nothing);
-                assert_eq!(next(false, true, background, quitting, false), Next::Nothing);
+                assert_eq!(next(true, background, quitting, false), Next::Nothing);
             }
         }
     }
 
     #[test]
     fn no_window_ends_the_app_unless_it_is_to_stay_in_the_notification_area() {
-        assert_eq!(next(false, false, false, false, false), Next::Quit);
-        assert_eq!(next(false, false, true, false, false), Next::StayInBackground);
+        assert_eq!(next(false, false, false, false), Next::Quit);
+        assert_eq!(next(false, true, false, false), Next::StayInBackground);
         // the tray's own "quit" is on its way: the app ends
-        assert_eq!(next(false, false, true, true, false), Next::Quit);
+        assert_eq!(next(false, true, true, false), Next::Quit);
         // the switcher preview is shown once and ends
-        assert_eq!(next(false, false, true, false, true), Next::Quit);
+        assert_eq!(next(false, true, false, true), Next::Quit);
     }
 }
