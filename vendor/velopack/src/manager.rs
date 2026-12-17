@@ -14,6 +14,10 @@ use crate::{
     Error,
 };
 
+/// Only sent to callers opting into [UpdateManager::download_updates_with_phases].
+/// Bytes have arrived and the delta patcher is constructing the full package.
+pub const PROGRESS_PREPARING: i16 = -1;
+
 /// Configure how the update process should wait before applying updates.
 pub enum ApplyWaitMode {
     /// NOT RECOMMENDED: Will not wait for any process before continuing. This could result in the update process being
@@ -403,6 +407,16 @@ impl UpdateManager {
     /// - If there is no delta update available, or there is an error preparing delta
     ///   packages, this method will fall back to downloading the full version of the update.
     pub fn download_updates(&self, update: &UpdateInfo, progress: Option<Sender<i16>>) -> Result<(), Error> {
+        self.download_updates_inner(update, progress, false)
+    }
+
+    /// Like [Self::download_updates], but the ordered channel also sends [PROGRESS_PREPARING]
+    /// when applying deltas and returns to a percentage if the full download is needed.
+    pub fn download_updates_with_phases(&self, update: &UpdateInfo, progress: Option<Sender<i16>>) -> Result<(), Error> {
+        self.download_updates_inner(update, progress, true)
+    }
+
+    fn download_updates_inner(&self, update: &UpdateInfo, progress: Option<Sender<i16>>, phases: bool) -> Result<(), Error> {
         let _mutex = &self.inner.locator.try_get_exclusive_lock()?;
         let name = &update.TargetFullRelease.FileName;
         let packages_dir = &self.inner.locator.get_packages_dir();
@@ -439,8 +453,13 @@ impl UpdateManager {
 
         if update.BaseRelease.is_some() && !update.DeltasToTarget.is_empty() {
             info!("Beginning delta update process.");
-            if self.download_and_apply_delta_updates(update, &partial_file, progress.clone()).is_err() {
+            if self.download_and_apply_delta_updates(update, &partial_file, progress.clone(), phases).is_err() {
                 info!("Falling back to full update...");
+                if phases {
+                    if let Some(tx) = &progress {
+                        let _ = tx.send(0);
+                    }
+                }
                 self.inner
                     .source
                     .download_release_entry(&update.TargetFullRelease, &partial_file, progress)?;
@@ -483,7 +502,7 @@ impl UpdateManager {
         Ok(())
     }
 
-    fn download_and_apply_delta_updates(&self, update: &UpdateInfo, output_file: &PathBuf, progress: Option<Sender<i16>>) -> Result<(), Error> {
+    fn download_and_apply_delta_updates(&self, update: &UpdateInfo, output_file: &PathBuf, progress: Option<Sender<i16>>, phases: bool) -> Result<(), Error> {
         let packages_dir = self.inner.locator.get_packages_dir();
         let base_release_path = packages_dir.join(&update.BaseRelease.as_ref().unwrap().FileName);
 
@@ -525,7 +544,7 @@ impl UpdateManager {
             fs::rename(&partial_file, &delta_file)?;
             debug!("Successfully downloaded file: '{}'", delta.FileName);
             if let Some(progress) = &progress {
-                let _ = progress.send(((i as f64 / update.DeltasToTarget.len() as f64) * 70.0) as i16);
+                let _ = progress.send((((i + 1) as f64 / update.DeltasToTarget.len() as f64) * 70.0) as i16);
             }
 
             args.push("--delta".into());
@@ -535,7 +554,7 @@ impl UpdateManager {
         info!("Applying {} patches to {:?}.", update.DeltasToTarget.len(), output_file);
 
         if let Some(progress) = &progress {
-            let _ = progress.send(70);
+            let _ = progress.send(if phases { PROGRESS_PREPARING } else { 70 });
         }
 
         let output = std::process::Command::new(self.inner.locator.get_update_path()).args(args).output()?;
@@ -547,8 +566,11 @@ impl UpdateManager {
             return Err(Error::Io(std::io::Error::other("Process exited with non-zero status")));
         }
 
-        if let Some(progress) = &progress {
-            let _ = progress.send(100);
+        // The richer UI stays on Preparing until the full package is actually ready.
+        if !phases {
+            if let Some(progress) = &progress {
+                let _ = progress.send(100);
+            }
         }
         Ok(())
     }

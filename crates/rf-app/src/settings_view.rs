@@ -6612,6 +6612,7 @@ fn update_card(p: &Palette, s: &Settings) -> AnyElement {
         State::UpToDate => t!("rustyfiles güncel.").to_string(),
         State::Available(v) => format!("{} {v}", t!("Yeni sürüm var:")),
         // (the percent sign where the language puts it: issue 1114, "%85" in a language that writes "85%")
+        State::Preparing(v) => format!("{} · {v}", t!("Hazırlanıyor…")),
         State::Downloading(v, pct) => format!("{} {v} · {}", t!("İndiriliyor:"), crate::i18n::pct(*pct as f32)),
         State::Ready(v) => format!("{} {v}. {}", t!("İndirildi:"), t!("Yeniden başlatınca uygulanır.")),
         State::Failed(e) => format!("{} {e}", t!("Denetlenemedi:")),
@@ -6653,7 +6654,7 @@ fn update_card(p: &Palette, s: &Settings) -> AnyElement {
                 window.refresh();
             }))
             .into_any_element(),
-        State::Checking | State::Downloading(..) => div().into_any_element(),
+        State::Checking | State::Downloading(..) | State::Preparing(_) => div().into_any_element(),
         _ => button("upd-check", p, t!("Güncellemeleri denetle"), |window, cx| {
             check_updates_now(cx);
             window.refresh();
@@ -6661,7 +6662,7 @@ fn update_card(p: &Palette, s: &Settings) -> AnyElement {
     };
     let _ = s;
     let icon = match state {
-        State::Available(_) | State::Downloading(..) => L::Download,
+        State::Available(_) | State::Downloading(..) | State::Preparing(_) => L::Download,
         State::Ready(_) => L::CircleCheck,
         _ => L::RefreshCw,
     };
@@ -6670,7 +6671,7 @@ fn update_card(p: &Palette, s: &Settings) -> AnyElement {
     let layer = match state {
         // The sweep runs at the display's rate: drawn at the slow redraw's pace it stuttered at about 5 frames a second (user,
         // 2026-12-04). It asks for frames only while the card is on screen.
-        State::Checking => Some(
+        State::Checking | State::Preparing(_) => Some(
             glow(tint, 0.22)
                 .w(relative(0.3))
                 .with_animation(
