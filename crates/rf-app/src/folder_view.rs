@@ -2887,7 +2887,16 @@ impl FolderView {
             let handle = self.col_scrolls.entry(nd.clone()).or_insert_with(UniformListScrollHandle::new).clone();
             strip = strip.child(static_column("col-next".into(), nd, list, None, Some(handle), p, entity));
         }
-        strip.into_any_element()
+        // The horizontal bar overlays the viewport, not the contents it scrolls. A mouse can find it by hovering even after a pause.
+        div()
+            .size_full()
+            .relative()
+            .child(strip)
+            .when(cx.global::<crate::settings::Settings>().show_scrollbar, |d| {
+                let mode = if scrollbar_mode() == ScrollbarMode::Always { ScrollbarMode::Always } else { ScrollbarMode::Hover };
+                d.child(Scrollbar::horizontal(&self.col_scroll).id("column-strip-scrollbar").mode(mode))
+            })
+            .into_any_element()
     }
 
     /// The bin page of this tab, made now if this tab has not shown it yet: the page draws through it, and the command bar over the page
