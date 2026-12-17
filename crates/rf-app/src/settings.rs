@@ -1208,6 +1208,10 @@ pub struct Settings {
     /// The pane's height at the bottom (drag its top edge). Written only once the user has moved it.
     #[serde(skip_serializing_if = "is_default_preview_height")]
     pub preview_height: f32,
+    /// The picture's height in the pane at the right (drag the line under it, issue 1133). `None`: each kind's own default; written
+    /// only once the user has moved it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_picture_height: Option<f32>,
     /// The file's details under its preview (type, size, dates, location, the hash button). Asked for on the rustyfiles Discord: "Hope
     /// the Properties can have an option to hide".
     pub preview_details: bool,
@@ -2325,6 +2329,7 @@ impl Default for Settings {
             preview_width: 300.,
             preview_position: rf_core::previewpane::PreviewPos::Right,
             preview_height: rf_core::previewpane::BOTTOM_DEFAULT_H,
+            preview_picture_height: None,
             restore_session: true,
             session_tabs: Vec::new(),
             session_panes: Vec::new(),
@@ -4023,9 +4028,12 @@ mod tests {
     fn the_preview_position_leaves_no_key_until_it_is_asked_for() {
         use rf_core::previewpane::{BOTTOM_DEFAULT_H, PreviewPos};
         let d = Settings::default();
-        assert_eq!((d.preview_position, d.preview_height), (PreviewPos::Right, BOTTOM_DEFAULT_H));
+        assert_eq!((d.preview_position, d.preview_height, d.preview_picture_height), (PreviewPos::Right, BOTTOM_DEFAULT_H, None));
         let text = toml::to_string_pretty(&d).unwrap();
-        assert!(!text.contains("preview_position") && !text.contains("preview_height"), "default settings must not gain keys");
+        assert!(!text.contains("preview_position") && !text.contains("preview_height") && !text.contains("preview_picture_height"), "default settings must not gain keys");
+        let resized = Settings { preview_picture_height: Some(380.), ..Default::default() };
+        let back: Settings = toml::from_str(&toml::to_string_pretty(&resized).unwrap()).unwrap();
+        assert_eq!(back.preview_picture_height, Some(380.));
         let bottom = Settings { preview_position: PreviewPos::Bottom, preview_height: 260., ..Default::default() };
         let text = toml::to_string_pretty(&bottom).unwrap();
         assert!(text.contains("preview_position = \"bottom\"") && text.contains("preview_height = 260.0"), "{text}");
