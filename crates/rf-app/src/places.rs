@@ -1024,6 +1024,14 @@ impl Places {
                 p.remember_read();
                 cx.notify();
             });
+            // Quick Access and the sidebar may already have the desktop.ini names (#3553). Notify
+            // independently: an unrelated offline cloud/recent location need not finish first.
+            let labels_view = this.clone();
+            let repaint_labels = cx.spawn(async move |cx| {
+                if pin_names.await > 0 {
+                    let _ = labels_view.update(cx, |_, cx| cx.notify());
+                }
+            });
             let (recent, cloud) = extras.await;
             let _ = this.update(cx, |p, cx| {
                 // (the cloud entries can take seconds: the watch may have read the recent items again meanwhile)
@@ -1040,10 +1048,8 @@ impl Places {
                 p.remember_read();
                 cx.notify();
             });
-            if pin_names.await > 0 {
-                // a pinned folder has a localized name: the views that show it are drawn again
-                let _ = this.update(cx, |_, cx| cx.notify());
-            }
+            // Keeping the handle here ties the label task to this refresh (including cancellation).
+            repaint_labels.await;
         }));
     }
 }
