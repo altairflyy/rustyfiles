@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
@@ -82,7 +82,7 @@ struct Shared<'a> {
     /// `Options::max_bytes`: the most all the writers may write.
     max: u64,
     done: AtomicU64,
-    cancel: AtomicBool,
+    cancel: Arc<AtomicBool>,
     stats: Mutex<ExtractStats>,
     current: Mutex<String>,
     /// The first error a writer hit (its own: disk full, cancelled, …).
@@ -396,7 +396,7 @@ pub(crate) fn extract(
         max: crate::MAX_BYTES.with(|m| m.get()),
         done: AtomicU64::new(0),
         // a cancel that is already pending stops the first member
-        cancel: AtomicBool::new(cancelled()),
+        cancel: Arc::new(AtomicBool::new(cancelled())),
         stats: Mutex::new(ExtractStats::default()),
         current: Mutex::new(String::new()),
         error: Mutex::new(None),
@@ -407,7 +407,8 @@ pub(crate) fn extract(
         progress(Progress { done_bytes: sh.done.load(Ordering::Relaxed), total_bytes: total, current });
     };
     // a solid archive decodes on one thread, which would also create every file, one by one
-    let pool = (a.is_solid() && small > 1).then(|| parwrite::ParWriter::new(parwrite::threads().min(small)));
+    let pool = (a.is_solid() && small > 1)
+        .then(|| parwrite::ParWriter::with_cancellation(parwrite::threads().min(small), Some(sh.cancel.clone())));
     let result = std::thread::scope(|s| {
         let (tx, rx) = std::sync::mpsc::channel();
         let (a, sh) = (&a, &sh);
@@ -424,6 +425,8 @@ pub(crate) fn extract(
                         st.bytes += bytes;
                         st.renamed += renamed;
                     }
+                    // Cancellation while draining must not replace a decoder failure.
+                    Err(x) if r.is_err() && x.is::<Cancelled>() => {}
                     Err(x) => {
                         sh.error.lock().unwrap().get_or_insert(x);
                         r = r.and(Err(rarchive::Error::Io(io::Error::other("writing stopped"))));
