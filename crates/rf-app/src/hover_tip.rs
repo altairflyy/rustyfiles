@@ -289,12 +289,18 @@ pub fn hover_leave(key: ItemTipKey, cx: &mut App) {
     }
 }
 
-pub fn update_media(path: &PathBuf, media: Vec<(&'static str, String)>, cx: &mut App) {
+/// A result belongs to the listing's version of the file, not just its name: the
+/// same path can be occupied by a different picture when the worker returns (#3413).
+fn media_result_matches(path: Option<&PathBuf>, entry: &Entry, result_path: &PathBuf, stamp: (i64, u64)) -> bool {
+    path == Some(result_path) && (entry.modified_ms, entry.size) == stamp
+}
+
+pub fn update_media(path: &PathBuf, stamp: (i64, u64), media: Vec<(&'static str, String)>, cx: &mut App) {
     if !cx.has_global::<HoverTipHost>() {
         return;
     }
     if let Some((_, ref mut d)) = cx.global_mut::<HoverTipHost>().anchor
-        && d.path.as_ref() == Some(path)
+        && media_result_matches(d.path.as_ref(), &d.entry, path, stamp)
     {
         d.media = media.clone();
     }
@@ -302,7 +308,7 @@ pub fn update_media(path: &PathBuf, media: Vec<(&'static str, String)>, cx: &mut
     if !h.shown {
         return;
     }
-    let Some(mut data) = h.shown_data.clone().filter(|d| d.path.as_ref() == Some(path)) else {
+    let Some(mut data) = h.shown_data.as_ref().filter(|d| media_result_matches(d.path.as_ref(), &d.entry, path, stamp)).cloned() else {
         return;
     };
     data.media = media;
@@ -716,6 +722,18 @@ mod tests {
         assert_eq!(m.tick(D - 1), TipOutput::Nothing);
         assert_eq!(m.tick(D), TipOutput::Show(1));
         assert_eq!(m.shown(), Some(&1));
+    }
+
+    #[test]
+    fn late_media_does_not_match_a_replaced_picture_of_the_same_name() {
+        use rf_core::{Entry, EntryKind};
+        let path = std::path::PathBuf::from("same-name.png");
+        let other = std::path::PathBuf::from("other.png");
+        let picture = Entry::new("same-name.png", EntryKind::File, 400, 1234, 0, 0);
+        assert!(super::media_result_matches(Some(&path), &picture, &path, (1234, 400)));
+        assert!(!super::media_result_matches(Some(&path), &picture, &path, (1233, 400)));
+        assert!(!super::media_result_matches(Some(&path), &picture, &path, (1234, 200)));
+        assert!(!super::media_result_matches(Some(&other), &picture, &path, (1234, 400)));
     }
 
     #[test]

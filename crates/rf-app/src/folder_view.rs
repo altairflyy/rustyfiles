@@ -6914,7 +6914,7 @@ impl FolderView {
             }
             hover_media_pending().lock().remove(&path);
             let _ = this.update(cx, |view, cx| {
-                crate::hover_tip::update_media(&path, media_for_tip, cx);
+                crate::hover_tip::update_media(&path, stamp, media_for_tip, cx);
                 if view.hover_detail_target.as_ref().is_some_and(|(target, current)| target == &path && *current == serial) {
                     cx.notify();
                 }
