@@ -1110,6 +1110,26 @@ pub fn transfer_ex(cx: &mut App, kind: Transfer, sources: Vec<std::path::PathBuf
     transfer_inner(cx, kind, sources, dest, record, None);
 }
 
+/// Report the selected top-level items, not bytes or files inside a folder (#3412).
+/// The remote engine does not support interrupting an item already on the wire: cancellation
+/// stops the next item and prevents any later move cleanup if it arrived during the last upload.
+fn upload_remote_selection(
+    sources: &[std::path::PathBuf],
+    cancel: &AtomicBool,
+    mut upload: impl FnMut(&std::path::Path) -> std::io::Result<()>,
+    mut on_item: impl FnMut(u32, u32, &std::path::Path),
+) -> std::io::Result<bool> {
+    let total = u32::try_from(sources.len()).unwrap_or(u32::MAX);
+    for (i, source) in sources.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        on_item(total, i.min(total.saturating_sub(1) as usize) as u32, source);
+        upload(source)?;
+    }
+    Ok(!cancel.load(Ordering::Relaxed))
+}
+
 #[allow(clippy::type_complexity)]
 fn transfer_inner(
     cx: &mut App,
@@ -1193,13 +1213,18 @@ fn transfer_now(
         start_with(
             cx,
             title,
-            move |_| {
+            move |t| {
                 noted.note(kind, &sources, &dest);
-                for s in &sources {
-                    rf_win::remote::upload_tree(s, &url)?;
+                if !upload_remote_selection(
+                    &sources,
+                    &t.cancel,
+                    |source| rf_win::remote::upload_tree(source, &url),
+                    |total, done, source| (t.on_progress)(total, done, Some(rf_core::history::display_name(source))),
+                )? {
+                    return Ok(false);
                 }
                 if kind == Transfer::Move {
-                    fileops::delete(&sources, false)?;
+                    return fileops::delete(&sources, false);
                 }
                 Ok(true)
             },
@@ -2506,6 +2531,50 @@ mod tests {
     use rf_core::transfer::{self as xfer, Stage};
     use rf_win::fastcopy::Resolve;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn remote_upload_reports_the_current_item_before_starting_it() {
+        let files = ["alpha", "beta"].map(std::path::PathBuf::from);
+        let events = std::cell::RefCell::new(Vec::new());
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let result = super::upload_remote_selection(
+            &files, &cancel,
+            |p| { events.borrow_mut().push(format!("upload {}", p.display())); Ok(()) },
+            |total, done, p| events.borrow_mut().push(format!("{done}/{total} {}", p.display())),
+        ).unwrap();
+        assert!(result);
+        assert_eq!(events.into_inner(), ["0/2 alpha", "upload alpha", "1/2 beta", "upload beta"]);
+    }
+
+    #[test]
+    fn failed_remote_upload_stops_without_reporting_completion() {
+        let files = ["alpha", "beta", "gamma"].map(std::path::PathBuf::from);
+        let mut progress = Vec::new();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let result = super::upload_remote_selection(
+            &files, &cancel,
+            |p| if p == std::path::Path::new("beta") { Err(std::io::ErrorKind::WriteZero.into()) } else { Ok(()) },
+            |total, done, p| progress.push((total, done, p.to_path_buf())),
+        );
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::WriteZero);
+        assert_eq!(progress, vec![(3, 0, files[0].clone()), (3, 1, files[1].clone())]);
+    }
+
+    #[test]
+    fn cancelled_remote_upload_does_not_start_more_items_or_allow_move_cleanup() {
+        for (n, already_cancelled) in [(1, false), (3, false), (3, true)] {
+            let files = ["alpha", "beta", "gamma"].map(std::path::PathBuf::from);
+            let cancel = std::sync::atomic::AtomicBool::new(already_cancelled);
+            let mut uploaded = 0;
+            let result = super::upload_remote_selection(
+                &files[..n], &cancel,
+                |_| { uploaded += 1; cancel.store(true, std::sync::atomic::Ordering::Relaxed); Ok(()) },
+                |_, _, _| {},
+            ).unwrap();
+            assert!(!result);
+            assert_eq!(uploaded, if already_cancelled { 0 } else { 1 });
+        }
+    }
 
     #[test]
     fn an_operation_is_named_by_its_item_and_a_long_name_keeps_both_ends() {
