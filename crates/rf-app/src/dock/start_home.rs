@@ -256,7 +256,9 @@ impl StartView {
         // (the window is taller than the panel by the gap and the island's row while the island's glass has grown into it: `grow_host.rs`)
         // (and a panel that has given up its own bottom row to the island's row has the height it had: the layout counts the row back in)
         let panel_h = f32::from(window.viewport_size().height) - crate::dock::grow_host::extra_bottom(cx) + crate::dock::grow_host::own_row_given_up(cx);
-        let room = page::page_room(panel_h, self.notice.is_some());
+        // The crowded-rail search fallback occupies its own strip; do not give those pixels to the app grid as well.
+        let search_reserve = crate::dock::grow_host::head_layout(cx).map_or(0.0, |layout| layout.search_reserve);
+        let room = page::page_room(panel_h - search_reserve, self.notice.is_some());
         let layout = if self.overview { page::overview_layout_in(self.dims, room, pins) } else { page::home_layout_in(self.dims, room, pins, for_layout) };
         self.layout = layout;
         self.grid_page = page::clamp_page(self.grid_page, layout.pages);

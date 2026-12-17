@@ -73,6 +73,8 @@ pub struct Layout {
     pub head: Head,
     /// The content's rectangle (x, y, w, h): between the header (and the room under it) and the panel's own bottom edge.
     pub content: [f32; 4],
+    /// Height removed from the content for a search field that cannot fit in the dock row.
+    pub search_reserve: f32,
     /// The island's row: its top edge (where the hairline over it is) and its height; it ends at the window's bottom edge.
     pub row_top: f32,
     pub row_height: f32,
@@ -119,7 +121,8 @@ pub fn layout_with_field(island: Rect, panel: Rect, grown: Rect, unit: f32, scal
     let row_top = (island.top - grown.top) as f32 / s;
     let row_height = island.height() as f32 / s;
     let content_top = HEAD_H + page::SECTION_GAP;
-    let mut content_bottom = ((panel.bottom - grown.top) as f32 / s).max(content_top);
+    let own_bottom = ((panel.bottom - grown.top) as f32 / s).max(content_top);
+    let mut content_bottom = own_bottom;
     let field_h = plan::SEARCH_H * k;
     let field_y = row_top + (row_height - field_h) / 2.0;
     let field_x = (island.left - grown.left) as f32 / s + plan::SEARCH_LEFT * k;
@@ -131,9 +134,11 @@ pub fn layout_with_field(island: Rect, panel: Rect, grown: Rect, unit: f32, scal
         width - plan::SIDE_PAD * k
     };
     let side = plan::SIDE_PAD * k;
-    let min_field = 80.0 * k;
+    // Leave actual room for typed text and the caret, not just the closed icon button (32 units).
+    let field_chrome = 2.0 * plan::FIELD_PAD_X + plan::FIELD_ICON + plan::FIELD_GAP;
+    let min_field = (field_chrome + 34.0) * k;
     let before = row_right - field_x;
-    let (field_x, field_y, field_w, field_wide) = if pins_room > 0.0 && before < field_w {
+    let (field_x, field_y, field_w, field_wide) = if pins_room > 0.0 && before < field_w.max(min_field) {
         // Hidden/compact Search leaves little room before the launchers. Reuse a usable strip before
         // or after them, but never fall back to a field that paints (or receives input) over them.
         let after_x = (island.right - grown.left) as f32 / s;
@@ -170,6 +175,7 @@ pub fn layout_with_field(island: Rect, panel: Rect, grown: Rect, unit: f32, scal
             menu_gap: MENU_GAP,
         },
         content: [0.0, content_top, width, content_bottom - content_top],
+        search_reserve: own_bottom - content_bottom,
         row_top,
         row_height,
         field: [field_x, field_y, field_w, field_h],
@@ -271,6 +277,39 @@ mod tests {
         assert!(l.field[1] >= l.row_top);
         let row_right = (island.right - grown.left) as f32 - (plan::SIDE_PAD + 430.0) * l.field_k;
         assert!((l.field[0] + l.field_width(1.0) - row_right).abs() < 0.01);
+    }
+
+    #[test]
+    fn fifteen_launchers_leave_room_for_an_icon_but_not_a_caret_in_the_dock_row() {
+        let pins_room = crate::dock::left::pins_extra(15);
+        let chrome = 2.0 * plan::FIELD_PAD_X + plan::FIELD_ICON + plan::FIELD_GAP;
+        for (base_width, field_units) in [(88.0, plan::SEARCH_BUTTON), (48.0, plan::SEARCH_W)] {
+            let (island, panel_rect, grown, unit) = setup(1.0, 1.0, base_width + pins_room);
+            let l = layout_with_field(island, panel_rect, grown, unit, 1.0, pins_room, field_units);
+            assert!(l.field[1] + l.field[3] < l.row_top);
+            assert!(l.content[1] + l.content[3] <= l.field[1]);
+            assert!(l.field_width(1.0) - chrome * l.field_k >= 34.0 * l.field_k);
+            let normal = layout_with_field(island, panel_rect, grown, unit, 1.0, 0.0, field_units);
+            assert_eq!(normal.search_reserve, 0.0);
+            assert!((normal.content[3] - l.search_reserve - l.content[3]).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn a_short_start_panel_can_page_the_home_grid_above_the_search_strip() {
+        let pins_room = crate::dock::left::pins_extra(16);
+        let (island, mut panel_rect, mut grown, unit) = setup(1.0, 1.0, 48.0 + pins_room);
+        panel_rect.top = panel_rect.bottom - 500;
+        grown.top = panel_rect.top;
+        let l = layout(island, panel_rect, grown, unit, 1.0, pins_room);
+        let home_h = 500.0 + page::DIVIDER_H + page::FOOTER_H;
+        assert_eq!(page::home_layout(home_h, 30, 0).rows, 4);
+        let grid = page::home_layout(home_h - l.search_reserve, 30, 0);
+        assert_eq!(grid.rows, 3);
+        assert!(grid.pages > 1);
+        let grid_bottom = l.content[1] + page::HEAD_H + grid.rows as f32 * page::TILE_H;
+        assert!(grid_bottom <= l.content[1] + l.content[3]);
+        assert!(l.content[1] + l.content[3] <= l.field[1]);
     }
 
     use rf_win::dock::grow::{self, Corner, Spec};
