@@ -67,7 +67,7 @@ impl Head {
     }
 }
 
-/// The whole grown panel: the header, the content, the island's row and the field in it.
+/// The whole grown panel: the header, the content, the island's row and the search field.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
     pub head: Head,
@@ -76,13 +76,12 @@ pub struct Layout {
     /// The island's row: its top edge (where the hairline over it is) and its height; it ends at the window's bottom edge.
     pub row_top: f32,
     pub row_height: f32,
-    /// The panel's search field, in the island's row at the island's own place for it (x, y, w, h), and the dock's size factor its
-    /// lengths follow (the field's padding, picture and text are theirs times this).
+    /// The panel's search field (x, y, w, h), normally in the island's row, and the dock's size factor its lengths follow.
     pub field: [f32; 4],
     pub field_k: f32,
     /// The field's width when the glass is fully grown: from its place to the row's side padding at the right (the weather is put
     /// away meanwhile, `grow_host::IslandFade::weather`), or to the pinned apps when the island holds them (`pins_room`, dock units):
-    /// they stay where they are and keep taking clicks, so the field never covers them. Never less than the island's own field.
+    /// they stay where they are and keep taking clicks. If the row is full, the field has its own strip above it.
     pub field_wide: f32,
 }
 
@@ -120,8 +119,9 @@ pub fn layout_with_field(island: Rect, panel: Rect, grown: Rect, unit: f32, scal
     let row_top = (island.top - grown.top) as f32 / s;
     let row_height = island.height() as f32 / s;
     let content_top = HEAD_H + page::SECTION_GAP;
-    let content_bottom = ((panel.bottom - grown.top) as f32 / s).max(content_top);
+    let mut content_bottom = ((panel.bottom - grown.top) as f32 / s).max(content_top);
     let field_h = plan::SEARCH_H * k;
+    let field_y = row_top + (row_height - field_h) / 2.0;
     let field_x = (island.left - grown.left) as f32 / s + plan::SEARCH_LEFT * k;
     let field_w = field_units * k;
     // (the launchers stand at the island's right end, after the weather: the field stops at their left edge, gap included)
@@ -130,18 +130,28 @@ pub fn layout_with_field(island: Rect, panel: Rect, grown: Rect, unit: f32, scal
     } else {
         width - plan::SIDE_PAD * k
     };
-    let (field_x, field_w, field_wide) = if pins_room > 0.0 && row_right - field_x < field_w {
-        // When search is hidden/compact on the left island, pinned launchers sit right beside the logo.
-        // Place the grown Start panel's search field after the island (to the right of the pins) instead of over them.
+    let side = plan::SIDE_PAD * k;
+    let min_field = 80.0 * k;
+    let before = row_right - field_x;
+    let (field_x, field_y, field_w, field_wide) = if pins_room > 0.0 && before < field_w {
+        // Hidden/compact Search leaves little room before the launchers. Reuse a usable strip before
+        // or after them, but never fall back to a field that paints (or receives input) over them.
         let after_x = (island.right - grown.left) as f32 / s;
-        let after_w = (width - plan::SIDE_PAD * k - after_x).max(0.0);
-        if after_w >= 80.0 * k {
-            (after_x, after_w.min(field_w), after_w)
+        let after_w = (width - side - after_x).max(0.0);
+        if after_w >= min_field {
+            (after_x, field_y, after_w.min(field_w), after_w)
+        } else if before >= min_field {
+            (field_x, field_y, before, before)
         } else {
-            (field_x, field_w, (row_right - field_x).max(field_w))
+            // Both sides of the launchers are full (#3536). Make room at the bottom of the panel
+            // content, above the island's row, without moving the icon strip.
+            let y = (content_bottom.min(row_top) - field_h - side).max(0.0);
+            content_bottom = (y - side).max(content_top).min(content_bottom);
+            let w = (width - 2.0 * side).max(0.0);
+            (side, y, w, w)
         }
     } else {
-        (field_x, field_w, (row_right - field_x).max(field_w))
+        (field_x, field_y, field_w, before.max(field_w))
     };
     Layout {
         head: Head {
@@ -162,8 +172,7 @@ pub fn layout_with_field(island: Rect, panel: Rect, grown: Rect, unit: f32, scal
         content: [0.0, content_top, width, content_bottom - content_top],
         row_top,
         row_height,
-        // (left.rs: padding, the logo, the gap, then the field, centred upright in the row)
-        field: [field_x, row_top + (row_height - field_h) / 2.0, field_w, field_h],
+        field: [field_x, field_y, field_w, field_h],
         field_k: k,
         field_wide,
     }
@@ -239,6 +248,29 @@ mod tests {
             island_right
         );
         assert!(l.field_wide > l.field[2] || (l.field[0] + l.field_wide + plan::SIDE_PAD * l.field_k - grown.width() as f32).abs() < 0.01);
+    }
+
+    #[test]
+    fn crowded_launchers_get_an_input_above_the_row_at_all_growth_progress() {
+        for (dpi, factor) in [(1.0, 1.0), (1.25, 1.0), (1.5, 1.0), (1.0, 1.4)] {
+            let (island, panel_rect, grown, unit) = setup(dpi, factor, 620.0);
+            let l = layout(island, panel_rect, grown, unit, dpi, 550.0);
+            assert!(l.field[1] + l.field[3] < l.row_top);
+            assert!(l.content[1] + l.content[3] <= l.field[1]);
+            for progress in [0.0, 0.2, 0.6, 1.0] {
+                assert!(l.field_width(progress) >= 80.0 * l.field_k);
+                assert!(l.field[0] + l.field_width(progress) <= l.head.width);
+            }
+        }
+    }
+
+    #[test]
+    fn with_some_safe_room_before_the_launchers_keep_a_field_in_the_same_row() {
+        let (island, panel_rect, grown, unit) = setup(1.0, 1.0, 620.0);
+        let l = layout(island, panel_rect, grown, unit, 1.0, 430.0);
+        assert!(l.field[1] >= l.row_top);
+        let row_right = (island.right - grown.left) as f32 - (plan::SIDE_PAD + 430.0) * l.field_k;
+        assert!((l.field[0] + l.field_width(1.0) - row_right).abs() < 0.01);
     }
 
     use rf_win::dock::grow::{self, Corner, Spec};

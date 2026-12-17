@@ -152,7 +152,7 @@ impl StartView {
             .opacity(alpha)
             .child(Icon::new(L::Search).size(px(plan::FIELD_ICON * k)).flex_shrink_0().text_color(secondary))
             .child(
-                div().relative().flex_1().min_w_0().h_full().flex().items_center().children(word).child(
+                div().relative().flex_1().min_w_0().h_full().flex().items_center().overflow_hidden().children(word).child(
                     div()
                         .flex_1()
                         .min_w_0()
