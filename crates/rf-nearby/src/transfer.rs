@@ -117,10 +117,15 @@ async fn send_inner(inner: &Arc<Inner>, tid: u64, addrs: &[SocketAddr], peer_id:
     let (items, sources) = tokio::task::spawn_blocking(move || collect(&paths)).await??;
     let conn = connect(inner, addrs, peer_id).await?;
     let fp = crate::tls::peer_fingerprint(&conn).ok_or_else(|| anyhow!("the device showed no certificate"))?;
-    // (the device must be the one that was chosen: its certificate proves its id)
-    if !peer_id.is_empty() && crate::identity::id_of(&fp) != peer_id {
-        conn.close(0u32.into(), b"wrong device");
-        bail!("another device answered at that address");
+    // Verify the device matches the chosen id, and pin the full SHA-256 fingerprint when the peer is trusted.
+    if !peer_id.is_empty() {
+        let expected_fp = inner.trusted_fingerprint(peer_id);
+        let id_ok = crate::identity::id_of(&fp) == peer_id;
+        let fp_ok = expected_fp.as_deref().is_none_or(|e| e == fp);
+        if !id_ok || !fp_ok {
+            conn.close(0u32.into(), b"wrong device");
+            bail!("another device answered at that address");
+        }
     }
     inner.track(tid, conn.clone());
     let (mut ctl_send, mut ctl_recv) = conn.open_bi().await?;
@@ -328,12 +333,13 @@ async fn receive(
         proto::write_frame(ctl_send, &decline("the device only takes files from its trusted devices")).await?;
         return Err(Declined.into());
     }
-    // the destination: a trusted device's files go straight to the inbox when the app says so; everything else is asked
+    // Deduplicate top-level offer names in O(N) to avoid pre-confirmation CPU DoS on large `Hello` frames.
+    let mut seen_names = std::collections::HashSet::new();
     let mut names: Vec<String> = Vec::new();
     for i in &items {
-        let top = i.path.split('/').next().unwrap_or_default().to_string();
-        if !names.contains(&top) {
-            names.push(top);
+        let top = i.path.split('/').next().unwrap_or_default();
+        if seen_names.insert(top) {
+            names.push(top.to_string());
         }
     }
     let dest = if trusted && inner.cfg.auto_accept_trusted {
@@ -382,7 +388,13 @@ async fn receive(
     let resume: Vec<u64> = items
         .iter()
         .zip(&stages)
-        .map(|(i, s)| if !i.is_file() { 0 } else { std::fs::metadata(s).map(|m| m.len()).ok().filter(|&l| l <= i.size).unwrap_or(0) })
+        .map(|(i, s)| {
+            if !i.is_file() || ensure_no_links_under(&dest, s).is_err() {
+                0
+            } else {
+                std::fs::symlink_metadata(s).ok().filter(|m| !is_link_or_reparse(m)).map(|m| m.len()).filter(|&l| l <= i.size).unwrap_or(0)
+            }
+        })
         .collect();
     proto::write_frame(ctl_send, &Answer { accept: true, reason: None, resume: resume.clone() }).await?;
     let started = std::time::Instant::now();
@@ -392,18 +404,23 @@ async fn receive(
     let files = items.iter().filter(|i| i.is_file()).count();
     let stages = Arc::new(stages);
     let sizes: Arc<Vec<u64>> = Arc::new(items.iter().map(|i| i.size).collect());
+    let is_file: Arc<Vec<bool>> = Arc::new(items.iter().map(|i| i.is_file()).collect());
     let resume = Arc::new(resume);
+    let dest_root = Arc::new(dest.clone());
     let mut tasks = Vec::new();
     for _ in 0..files {
         let mut stream = conn.accept_uni().await?;
-        let (stages, sizes, resume, done) = (stages.clone(), sizes.clone(), resume.clone(), done.clone());
+        let (stages, sizes, is_file, resume, done, dest_root) =
+            (stages.clone(), sizes.clone(), is_file.clone(), resume.clone(), done.clone(), dest_root.clone());
         tasks.push(tokio::spawn(async move {
             let header: FileHeader = proto::read_frame(&mut stream).await?;
             let index = header.index as usize;
             let stage = stages.get(index).ok_or_else(|| anyhow!("no item {index}"))?;
+            anyhow::ensure!(is_file.get(index).copied().unwrap_or(false), "item {index} is not a file");
             // (a stream may start no later than what this side said it already has: a later start made the file that long
             // without its bytes being sent, and the sender can hash zeros as easily as anything; reported privately)
             anyhow::ensure!(header.offset <= resume[index] && header.offset <= sizes[index], "offset past what was asked for");
+            ensure_no_links_under(&dest_root, stage)?;
             if let Some(dir) = stage.parent() {
                 tokio::fs::create_dir_all(dir).await?;
             }
@@ -412,8 +429,10 @@ async fn receive(
             let offset = header.offset;
             let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(1024);
             let path = stage.clone();
+            let base = (*dest_root).clone();
             let writer = tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
                 use std::io::{Read as _, Seek as _, Write as _};
+                ensure_no_links_under(&base, &path)?;
                 let mut file = std::fs::OpenOptions::new().create(true).read(true).write(true).truncate(false).open(&path)?;
                 file.set_len(offset)?;
                 let mut hasher = blake3::Hasher::new();
@@ -945,6 +964,37 @@ async fn pair(
     Ok(())
 }
 
+/// Returns true if `meta` refers to a symlink or (on Windows) any reparse point such as a junction.
+fn is_link_or_reparse(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Rejects any existing symlink or reparse point at or beneath `base` along `target`.
+fn ensure_no_links_under(base: &Path, target: &Path) -> anyhow::Result<()> {
+    let rel = target.strip_prefix(base).unwrap_or(target);
+    let mut cur = base.to_path_buf();
+    for comp in rel.components() {
+        cur.push(comp);
+        if let Ok(meta) = std::fs::symlink_metadata(&cur)
+            && is_link_or_reparse(&meta)
+        {
+            bail!("refusing to write through link or reparse point: {}", cur.display());
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1005,5 +1055,21 @@ mod tests {
         assert!(link_stays_inside_of("Top/x/l1", "..", &chain), "the first link itself stays inside");
         assert!(!link_stays_inside_of("Top/x/l1/l2", "../..", &chain), "made through l1");
         assert!(!link_stays_inside_of("Top/X/L1/l2/l3", "a", &chain), "case-variant, deeper");
+    }
+
+    #[test]
+    fn ensure_no_links_under_allows_regular_paths_and_rejects_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let regular = dir.path().join(".ferrying").join("file.bin");
+        std::fs::create_dir_all(regular.parent().unwrap()).unwrap();
+        std::fs::write(&regular, b"ok").unwrap();
+        assert!(ensure_no_links_under(dir.path(), &regular).is_ok());
+
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.bin");
+            std::os::unix::fs::symlink(&regular, &link).unwrap();
+            assert!(ensure_no_links_under(dir.path(), &link).is_err());
+        }
     }
 }

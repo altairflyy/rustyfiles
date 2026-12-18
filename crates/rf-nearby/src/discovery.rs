@@ -128,9 +128,20 @@ pub fn link_text(kind: LinkKind, mbps: u32) -> Option<String> {
     (mbps > 0).then(|| format!("{k}:{mbps}"))
 }
 
+fn valid_peer_id(id: &str) -> bool {
+    matches!(id.len(), 20 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn parse(info: &ServiceInfo) -> Option<Seen> {
     let get = |k: &str| info.get_property_val_str(k).map(str::to_string);
     let id = get("id")?;
+    if !valid_peer_id(&id) {
+        return None;
+    }
+    let port = info.get_port();
+    if port == 0 {
+        return None;
+    }
     let link = get("link").map(|l| parse_link(&l)).unwrap_or_default();
     Some(Seen {
         name: get("name").unwrap_or_else(|| id.clone()),
@@ -140,7 +151,7 @@ fn parse(info: &ServiceInfo) -> Option<Seen> {
         link_kind: link.0,
         link_mbps: link.1,
         addrs: info.get_addresses().iter().copied().collect(),
-        port: info.get_port(),
+        port,
         id,
     })
 }

@@ -340,7 +340,7 @@ impl Nearby {
     }
 
     /// [`send`](Self::send) to an address (`host:port`) instead of a discovered device: for a device the network does not list, and
-    /// for tests.
+    /// for tests. Note: skips peer-id / fingerprint pinning because no peer identity is supplied.
     pub fn send_to_address(&self, address: String, paths: Vec<String>) -> Result<u64, NearbyError> {
         let addr: SocketAddr = address.parse().map_err(|_| NearbyError::UnknownPeer(address.clone()))?;
         Ok(self.spawn_send(vec![addr], String::new(), paths))
@@ -567,6 +567,10 @@ impl Inner {
         self.trust.lock().unwrap_or_else(|e| e.into_inner()).trusts(fingerprint)
     }
 
+    pub(crate) fn trusted_fingerprint(&self, id: &str) -> Option<String> {
+        self.trust.lock().unwrap_or_else(|e| e.into_inner()).fingerprint_of_id(id)
+    }
+
     pub(crate) fn trust_device(&self, id: &str, name: &str, fingerprint: &str) {
         let name = if name.is_empty() { self.peers.lock().unwrap_or_else(|e| e.into_inner()).get(id).map(|s| s.name.clone()).unwrap_or_else(|| id.to_string()) } else { name.to_string() };
         let device = trust::TrustedDevice { id: id.to_string(), name, fingerprint: fingerprint.to_string(), ..Default::default() };
@@ -651,10 +655,17 @@ impl Inner {
     }
 
     pub(crate) fn peer_seen(&self, seen: discovery::Seen) {
-        if seen.id == self.me.id || seen.proto != proto::PROTOCOL {
+        const MAX_PEERS: usize = 256;
+        if seen.id == self.me.id || seen.proto != proto::PROTOCOL || seen.port == 0 || seen.addrs.is_empty() {
             return;
         }
-        self.peers.lock().unwrap_or_else(|e| e.into_inner()).insert(seen.id.clone(), seen);
+        let trusted = self.trust.lock().unwrap_or_else(|e| e.into_inner()).is_trusted_id(&seen.id);
+        let mut peers = self.peers.lock().unwrap_or_else(|e| e.into_inner());
+        if !peers.contains_key(&seen.id) && peers.len() >= MAX_PEERS && !trusted {
+            return;
+        }
+        peers.insert(seen.id.clone(), seen);
+        drop(peers);
         self.notify_peers();
     }
 

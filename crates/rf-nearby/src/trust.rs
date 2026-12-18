@@ -45,6 +45,11 @@ impl TrustStore {
         self.devices.iter().any(|d| d.id == id)
     }
 
+    /// Returns the pinned full SHA-256 fingerprint for a trusted device id, if any.
+    pub fn fingerprint_of_id(&self, id: &str) -> Option<String> {
+        self.devices.iter().find(|d| d.id == id).map(|d| d.fingerprint.clone())
+    }
+
     /// Adds (or renames) a device and writes the file.
     pub fn add(&mut self, device: TrustedDevice) -> std::io::Result<()> {
         self.devices.retain(|d| d.fingerprint != device.fingerprint);
