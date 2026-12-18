@@ -521,6 +521,7 @@ impl MiddleIsland {
             self.icon_srcs.iter().flatten().map(|(k, s)| (k.as_str(), icon_shape(s))).collect();
         for (key, srcs) in icon_srcs.iter().flatten() {
             if shapes.get(key.as_str()).is_some_and(|shape| *shape != icon_shape(srcs)) {
+                super::icons::forget_shared(key);
                 self.icons.mark_stale_key(key);
             }
         }
