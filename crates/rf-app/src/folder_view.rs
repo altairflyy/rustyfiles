@@ -3567,6 +3567,10 @@ impl FolderView {
             self.shell_trail.clear();
             self.search_stage = None;
             self.visible.clear();
+            // Group rows index `visible`; neither they nor a cached photo layout belong to the next folder.
+            self.rows.clear();
+            self.row_of_vi.clear();
+            self.photo_layout = None;
             self.selected.clear();
             self.cursor = None;
             self.anchor = None;
