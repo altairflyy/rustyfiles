@@ -174,9 +174,36 @@ fn too_big() -> anyhow::Error {
     anyhow::anyhow!(crate::tr::tr("Arşiv girdisi bildirdiğinden çok daha büyük açılıyor; durduruldu"))
 }
 
+/// Caps total bytes read from a decompressed stream (e.g. `.tar.*` listing/conversion).
+pub(crate) struct BoundedReader<R> {
+    inner: R,
+    remaining: u64,
+}
+
+impl<R: Read> BoundedReader<R> {
+    pub(crate) fn new(inner: R, max_bytes: u64) -> Self {
+        Self { inner, remaining: max_bytes }
+    }
+}
+
+impl<R: Read> Read for BoundedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let cap = (buf.len() as u64).min(self.remaining) as usize;
+        if cap == 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "decompressed stream exceeds limit"));
+        }
+        let n = self.inner.read(&mut buf[..cap])?;
+        self.remaining -= n as u64;
+        Ok(n)
+    }
+}
+
 /// The most bytes [`list_with`] decodes to tell the size of a single compressed file (`.xz`, `.bz2`, `.zst`): a small crafted file
 /// can decode to terabytes, and listing it read all of them (a private security report). Bigger is shown with no size.
-const LIST_DECODE_MAX: u64 = 1 << 30;
+pub(crate) const LIST_DECODE_MAX: u64 = 1 << 30;
 
 /// The most members a tar listing reads.
 const LIST_TAR_MAX: usize = 2_000_000;
@@ -833,7 +860,7 @@ fn list_stored(path: &Path, opts: &Options) -> Result<Vec<ArchiveEntry>> {
         k if is_tar(k) => {
             let mut out = Vec::new();
             let counter = Rc::new(Cell::new(0));
-            let stream = open_stream(k, path, counter)?;
+            let stream = BoundedReader::new(open_stream(k, path, counter)?, LIST_DECODE_MAX);
             let mut ar = tar::Archive::new(stream);
             for e in ar.entries().context(crate::tr::tr("Tar okunamadı"))? {
                 let e = e.context(crate::tr::tr("Tar girdisi okunamadı"))?;
@@ -922,10 +949,10 @@ pub fn needs_password(path: &Path) -> Result<bool> {
 pub fn check_password(path: &Path, opts: &Options) -> Result<()> {
     let kind = kind_of(path).with_context(|| crate::tr::tr("Desteklenmeyen arşiv türü: {path}").replace("{path}", &path.display().to_string()))?;
     match kind {
-        Kind::Zip if own_zip(path, opts).is_some() => {
-            own_zip(path, opts).unwrap().verify_password().map_err(own::map_err)
-        }
         Kind::Zip => {
+            if let Some(a) = own_zip(path, opts) {
+                return a.verify_password().map_err(own::map_err);
+            }
             let Some(pw) = opts.password.as_deref() else { return Err(PasswordError::Required.into()) };
             let mut za = zip::ZipArchive::new(BufReader::new(open_source(path)?)).context(crate::tr::tr("Zip dosyası okunamadı"))?;
             for i in 0..za.len() {
@@ -946,7 +973,12 @@ pub fn check_password(path: &Path, opts: &Options) -> Result<()> {
             Ok(())
         }
         Kind::Rar => rar::check_password(path, opts),
-        Kind::SevenZ if own_archive(path, opts)?.is_some() => own_archive(path, opts)?.unwrap().verify_password().map_err(own::map_err),
+        Kind::SevenZ => {
+            if let Some(a) = own_archive(path, opts)? {
+                return a.verify_password().map_err(own::map_err);
+            }
+            list_with(path, opts).map(|_| ())
+        }
         _ => list_with(path, opts).map(|_| ()),
     }
 }
@@ -1546,7 +1578,7 @@ fn extract_zip(
         if f.encrypted() && !f.is_dir() && first_encrypted.is_none() {
             first_encrypted = Some(i);
         }
-        total += f.size();
+        total = total.checked_add(f.size()).ok_or_else(too_big)?;
     }
     let pw = opts.pw().map(|p| p.as_bytes());
     if let Some(i) = first_encrypted {
@@ -1651,7 +1683,7 @@ fn extract_7z(
     for e in &reader.archive().files {
         sanitize(&e.name)?;
         if !e.is_directory {
-            total += e.size;
+            total = total.checked_add(e.size).ok_or_else(too_big)?;
         }
     }
     let mut ex = Extractor::new(dest, total, None, progress, cancelled).only(Only::new(opts));
@@ -1701,8 +1733,6 @@ fn extract_tar(
     let mut ar = tar::Archive::new(open_stream(kind, archive, counter)?);
     // small files are written by a pool while the stream keeps decoding (see parwrite)
     let pw = parwrite::ParWriter::new(parwrite::threads());
-    // bytes of the small members already handed to the pool (those writers never see `Options`)
-    let mut pooled = 0u64;
     let res = (|| -> Result<()> {
         for e in ar.entries().context(crate::tr::tr("Tar okunamadı"))? {
             let mut e = e.context(crate::tr::tr("Tar girdisi okunamadı"))?;
@@ -1722,21 +1752,24 @@ fn extract_tar(
                     continue;
                 }
                 // (one that replaces a file is written below: the pool only writes new ones)
-                if size <= parwrite::SMALL && !ex.only.settle(&rel, PathBuf::new()).1 {
+                let (_, over) = ex.only.settle(&rel, PathBuf::new());
+                if size <= parwrite::SMALL && !over {
                     ex.check_cancel()?;
                     let mut data = Vec::with_capacity(size as usize);
                     if let Err(err) = e.read_to_end(&mut data) {
                         ex.read_failed = true;
                         return Err(anyhow::Error::new(err).context(crate::tr::tr("Arşiv girdisi okunamadı: {name}").replace("{name}", &name.to_string())));
                     }
-                    // the pool writes on other threads, so `max_bytes` (what keeps a crafted archive from filling TEMP for
-                    // the preview) has to count these bytes here, together with the big members `Extractor` wrote itself
-                    if ex.max != u64::MAX && ex.written_all.saturating_add(pooled).saturating_add(data.len() as u64) > ex.max {
+                    // Unified accounting: add pooled small-file bytes directly to `ex.written_all` so `Extractor::file` sees them too.
+                    let next = ex.written_all.checked_add(data.len() as u64).ok_or_else(too_big)?;
+                    if ex.max != u64::MAX && next > ex.max {
                         return Err(too_big());
                     }
-                    pooled += data.len() as u64;
+                    ex.written_all = next;
+                    let unlinked = ex.unlinked(&rel, false)?;
+                    let (target, _) = ex.only.settle(&rel, dest.join(unlinked));
                     ex.emit(&name, false);
-                    pw.submit(dest.join(ex.unlinked(&rel, false)?), data, mt)?;
+                    pw.submit(target, data, mt)?;
                 } else {
                     ex.file(&rel, &name, &mut e, mt)?;
                 }
@@ -4184,5 +4217,30 @@ mod tests {
         for zip in ["burp.jar", "app.APK", "pkg.1.0.nupkg", "ext.vsix"] {
             assert_eq!(kind_of(Path::new(zip)), Some(Kind::Zip), "{zip}");
         }
+    }
+
+    #[test]
+    fn bounded_reader_stops_at_limit() {
+        let data = vec![b'a'; 128];
+        let mut r = BoundedReader::new(io::Cursor::new(data), 64);
+        let mut out = Vec::new();
+        let err = r.read_to_end(&mut out).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(out.len(), 64);
+    }
+
+    #[test]
+    fn tar_extract_enforces_max_bytes_across_small_and_large_files() {
+        let root = make_tree();
+        let small = root.join("small.bin");
+        let big = root.join("big.bin");
+        fs::write(&small, vec![1u8; 4000]).unwrap();
+        fs::write(&big, vec![2u8; (parwrite::SMALL as usize) + 4096]).unwrap();
+        let arch = root.join("mixed.tar");
+        compress(&[small, big], &arch, Format::Tar, 1, &mut |_| {}, &|| false).unwrap();
+        let dest = root.join("out");
+        let opts = Options { max_bytes: Some(parwrite::SMALL + 4096), ..Default::default() };
+        assert!(extract_with(&arch, &dest, &opts, &mut |_| {}, &|| false).is_err());
+        let _ = fs::remove_dir_all(root.parent().unwrap());
     }
 }

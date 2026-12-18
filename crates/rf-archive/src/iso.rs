@@ -160,7 +160,7 @@ fn extract_fs<F: FileSystem>(
     let mut total = 0u64;
     for n in &nodes {
         sanitize(&n.path)?;
-        total += n.size;
+        total = total.checked_add(n.size).ok_or_else(|| anyhow!("archive size overflow"))?;
     }
     let mut ex = Extractor::new(dest, total, None, progress, cancelled).only(only.clone());
     for n in &nodes {

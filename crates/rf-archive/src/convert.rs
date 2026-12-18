@@ -297,7 +297,8 @@ impl rarchive::Sink for ChanSink {
 /// A tar's folders and files as its extraction takes them (links left out, their names checked), with the compressed bytes read.
 fn tar_walk(kind: Kind, archive: &Path, each: &mut dyn FnMut(Member, &mut dyn Read, &Cell<u64>) -> Result<()>) -> Result<()> {
     let read = std::rc::Rc::new(Cell::new(0u64));
-    let mut ar = tar::Archive::new(open_stream(kind, archive, read.clone())?);
+    let stream = crate::BoundedReader::new(open_stream(kind, archive, read.clone())?, crate::LIST_DECODE_MAX);
+    let mut ar = tar::Archive::new(stream);
     for e in ar.entries().context(crate::tr::tr("Tar okunamadı"))? {
         let mut e = e.context(crate::tr::tr("Tar girdisi okunamadı"))?;
         let name = String::from_utf8_lossy(&e.path_bytes()).into_owned();

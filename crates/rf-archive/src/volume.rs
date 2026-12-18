@@ -115,7 +115,7 @@ impl VolumeReader {
             let f = File::open(p)?;
             let len = f.metadata()?.len();
             starts.push(total);
-            total += len;
+            total = total.checked_add(len).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "volume total size overflow"))?;
             parts.push((f, len));
         }
         Ok(VolumeReader { parts, starts, total, pos: 0 })
@@ -128,7 +128,9 @@ impl Read for VolumeReader {
             return Ok(0);
         }
         // Part containing `pos` (the last start <= pos; empty parts are skipped naturally).
-        let idx = self.starts.partition_point(|&s| s <= self.pos) - 1;
+        let Some(idx) = self.starts.partition_point(|&s| s <= self.pos).checked_sub(1) else {
+            return Ok(0);
+        };
         let (file, len) = &mut self.parts[idx];
         let off = self.pos - self.starts[idx];
         let want = buf.len().min((*len - off) as usize);

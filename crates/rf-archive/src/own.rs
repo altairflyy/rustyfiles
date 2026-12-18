@@ -367,7 +367,7 @@ pub(crate) fn extract(
     for e in a.entries() {
         let rel = sanitize(&display_name(e))?;
         if !e.is_dir && rel.as_deref().is_some_and(|r| only.wants(r)) {
-            total += e.size;
+            total = total.checked_add(e.size).ok_or_else(|| anyhow::anyhow!("archive size overflow"))?;
             small += (e.size <= parwrite::SMALL) as usize;
         }
     }
