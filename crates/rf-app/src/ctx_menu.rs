@@ -2023,7 +2023,8 @@ fn extract_menu(items: &[PathBuf]) -> Vec<Item> {
     let named = if items.len() > 1 {
         t!("Her birini kendi klasörüne çıkar").to_string()
     } else {
-        format!("{} {}\\", t!("Klasöre çıkar:"), items.first().map(|i| crate::ops::archive_stem(i)).unwrap_or_default())
+        // the folder's own separator after its name: "archive/" on Linux and macOS, it said "archive\" there
+        format!("{} {}{}", t!("Klasöre çıkar:"), items.first().map(|i| crate::ops::archive_stem(i)).unwrap_or_default(), std::path::MAIN_SEPARATOR)
     };
     let pick = list.clone();
     vec![
