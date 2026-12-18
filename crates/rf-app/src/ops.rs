@@ -1195,7 +1195,10 @@ impl FolderView {
                     .default_value(name)
             });
             let sub = cx.subscribe_in(&inp, window, |this, state, ev: &InputEvent, window, cx| match ev {
-                InputEvent::Change => crate::folder_view::sanitize_textarea_newlines(state, window, cx),
+                InputEvent::Change => {
+                    crate::folder_view::sanitize_textarea_newlines(state, window, cx);
+                    crate::rtl::keep_edit_isolate(state, window, cx);
+                }
                 InputEvent::PressEnter { .. } => this.commit_rename(window, cx),
                 // (not while the box's own right-click menu has the keyboard: text_menu.rs, as in multi_rename.rs)
                 InputEvent::Blur if !crate::fluent_menu::is_open(cx) => this.commit_rename(window, cx),
@@ -1204,7 +1207,8 @@ impl FolderView {
             (RenameInput::Multi(inp), sub)
         } else {
             let inp = cx.new(|cx| InputState::new(window, cx).default_value(name));
-            let sub = cx.subscribe_in(&inp, window, |this, _, ev: &InputEvent, window, cx| match ev {
+            let sub = cx.subscribe_in(&inp, window, |this, state, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => crate::rtl::keep_edit_isolate(state, window, cx),
                 InputEvent::PressEnter { .. } => this.commit_rename(window, cx),
                 // (not while the box's own right-click menu has the keyboard: text_menu.rs, as in multi_rename.rs)
                 InputEvent::Blur if !crate::fluent_menu::is_open(cx) => this.commit_rename(window, cx),
