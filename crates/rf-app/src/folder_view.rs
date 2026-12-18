@@ -532,6 +532,8 @@ struct GridCellCtx {
     heat_now: Option<i64>,
     /// A screen reader is connected: only then do the cells make what it announces after the name (see `a11y_item_description`).
     a11y: bool,
+    /// The pane directly owns keyboard focus in the active window, not the address or another pane.
+    pane_accepts_keys: bool,
 }
 
 /// The shaded box behind every other line of the List with Settings → "Alternating row colors", as high as the tiles of the line.
@@ -1585,6 +1587,27 @@ fn filter_enter_target(visible: &[u32], selected: &HashSet<u32>, arrow_used: boo
         }
     }
     Some(if opens_on_single_click(first) { FilterEnter::OpenFirst(first) } else { FilterEnter::SelectFirst })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TileFocus {
+    Outline,
+    Inset,
+}
+
+/// A selected tile must still show where Ctrl+arrows moved the cursor.
+/// Only the active pane gets the extra inset; the unselected outline keeps its original behavior.
+fn tile_focus(is_cursor: bool, walking: bool, selected: bool, renaming: bool, photos: bool, pane_accepts_keys: bool) -> Option<TileFocus> {
+    if !is_cursor || !walking {
+        return None;
+    }
+    if !selected {
+        Some(TileFocus::Outline)
+    } else if !photos && !renaming && pane_accepts_keys {
+        Some(TileFocus::Inset)
+    } else {
+        None
+    }
 }
 
 /// Issue 2180: the hand shows only where one click opens the item.
@@ -5737,6 +5760,7 @@ impl FolderView {
             compare_marks: self.compare_marks(cx),
             heat_now: cx.global::<crate::settings::Settings>().heatmap.then(now_ms),
             a11y: window.is_a11y_active(),
+            pane_accepts_keys: window.is_window_active() && self.focus.is_focused(window),
         };
         // Settings → "Alternating row colors": every other line across all the columns, under them, from the left padding to the
         // last column's end or the view's right edge
@@ -5985,6 +6009,7 @@ impl FolderView {
             compare_marks: self.compare_marks(cx),
             heat_now: cx.global::<crate::settings::Settings>().heatmap.then(now_ms),
             a11y: window.is_a11y_active(),
+            pane_accepts_keys: false, // Photos keeps its original outline and selection ring.
         };
         for u in range {
             if u >= layout.total {
@@ -6052,7 +6077,7 @@ impl FolderView {
         let units = self.grid_grouped().then(|| self.grid_units_now());
         let (_, slice_h) = self.grid_slices();
         let compare_marks = self.compare_marks(cx);
-        let mut g = GridCellCtx { hover_select, p, tile_w, row_h, thumb_px, style, visual_px, ext, renamed, hover: p.hover, compare_marks, heat_now: cx.global::<crate::settings::Settings>().heatmap.then(now_ms), a11y: window.is_a11y_active() };
+        let mut g = GridCellCtx { hover_select, p, tile_w, row_h, thumb_px, style, visual_px, ext, renamed, hover: p.hover, compare_marks, heat_now: cx.global::<crate::settings::Settings>().heatmap.then(now_ms), a11y: window.is_a11y_active(), pane_accepts_keys: window.is_window_active() && self.focus.is_focused(window) };
         // the row of tiles (by its first tile) that the lines above have drawn already
         let mut drawn = None;
         for row in range {
@@ -6588,6 +6613,7 @@ impl FolderView {
         let e = &self.entries[ei as usize];
         let selected = self.selected.contains(&ei);
         let is_cursor = self.cursor == Some(vi);
+        let focus = tile_focus(is_cursor, self.focus_walk, selected, renaming_here, g.style == GridStyle::Photos, g.pane_accepts_keys);
         // the mark of a compared split tab (Shift+F2) on a Photos picture: in the top right corner, as the checkbox is in the top left
         // one (the picture is the whole cell; the other tiles have it beside the name)
         let compare_mark = mark_in_corner.then(|| g.compare_marks.as_ref().and_then(|m| self.compare_mark_of(m, ei)).map(|m| compare::badge(m, vi))).flatten();
@@ -6611,8 +6637,14 @@ impl FolderView {
             .when(selected && !renaming_here, |d| d.bg(p.selection).border_1().border_color(p.selection_border))
             .when(selected && renaming_here, |d| d.bg(p.selection).border_1().border_color(transparent_black()))
             .when(!selected, |d| d.border_1().border_color(transparent_black()))
-            // the keyboard focus walked off the selection (Ctrl+arrows): the outline alone
-            .when(is_cursor && !selected && self.focus_walk, |d| d.border_1().border_color(p.selection_border))
+            // Draw inside a selected tile: no sizing change and no second copy of its outer selection border.
+            .when(focus == Some(TileFocus::Outline), |d| d.border_1().border_color(p.selection_border))
+            .when(focus == Some(TileFocus::Inset), |d| {
+                d.relative().child(
+                    div().absolute().top(px(2.)).bottom(px(2.)).left(px(2.)).right(px(2.))
+                        .rounded(theme::RADIUS - px(2.)).border_2().border_color(p.text),
+                )
+            })
             // the "Recent changes heatmap" (Sort and group menu): the tile's whole box, under the hover
             .when_some(g.heat_now.filter(|_| !selected).and_then(|now| entry_heat(e, now, p.dark)), |d, h| d.bg(h))
             .when(!selected && part.is_none(), |d| d.hover(|s| s.bg(hover)))
@@ -13092,6 +13124,47 @@ mod row_press_tests {
         }
         // (a tile has empty space around it: a press on the tile always takes the item)
         assert_eq!(row_press_band(ViewMode::Grid, false, false, true, true), None);
+    }
+}
+
+#[cfg(test)]
+mod tile_focus_tests {
+    use super::{TileFocus, tile_focus};
+
+    #[test]
+    fn walking_keeps_selected_cursor_visible_without_reusing_the_selection_border() {
+        assert_eq!(tile_focus(true, true, true, false, false, true), Some(TileFocus::Inset));
+        assert_eq!(tile_focus(true, true, false, false, false, true), Some(TileFocus::Outline));
+    }
+
+    #[test]
+    fn only_the_focused_pane_keeps_the_inset_when_both_have_walked() {
+        let ring = |pane, focused, active| tile_focus(true, true, true, false, false, active && focused == Some(pane));
+        assert_eq!([ring(0, Some(0), true), ring(1, Some(0), true)], [Some(TileFocus::Inset), None]);
+        assert_eq!([ring(0, Some(1), true), ring(1, Some(1), true)], [None, Some(TileFocus::Inset)]);
+        assert_eq!([ring(0, None, true), ring(1, None, true)], [None, None], "address or no list focus");
+        assert_eq!([ring(0, Some(0), false), ring(1, Some(0), false)], [None, None], "inactive window");
+    }
+
+    #[test]
+    fn permanent_selection_rename_and_photos_do_not_gain_the_inset() {
+        assert_eq!(tile_focus(false, true, true, false, false, true), None);
+        assert_eq!(tile_focus(true, false, true, false, false, true), None);
+        assert_eq!(tile_focus(true, true, true, true, false, true), None, "F2");
+        assert_eq!(tile_focus(true, true, true, false, true, true), None);
+    }
+
+    #[test]
+    fn the_unselected_outline_still_depends_only_on_cursor_and_walk() {
+        for focused in [false, true] {
+            for renaming in [false, true] {
+                for photos in [false, true] {
+                    assert_eq!(tile_focus(true, true, false, renaming, photos, focused), Some(TileFocus::Outline));
+                }
+            }
+        }
+        assert_eq!(tile_focus(true, false, false, false, false, true), None);
+        assert_eq!(tile_focus(false, true, false, false, false, true), None);
     }
 }
 
