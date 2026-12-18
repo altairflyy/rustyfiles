@@ -7824,6 +7824,13 @@ impl FolderView {
             cx.stop_propagation();
             return;
         }
+        // Home has no rows of its own (`visible` is what the folder before left): its tiles are searched by name instead
+        if matches!(self.location(), Location::Home) {
+            if !ch.is_empty() && self.home_typeahead(ch, now, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
         if ch.is_empty() || self.visible.is_empty() {
             return;
         }
@@ -10780,6 +10787,25 @@ impl FolderView {
         cx.notify();
     }
 
+    /// Letters typed on Home (the same few-letter search as in a folder): the selection goes to the next tile whose name starts with
+    /// them, and the page scrolls to it. False when not on Home or no tile does.
+    fn home_typeahead(&mut self, typed: &str, now: Instant, cx: &mut Context<Self>) -> bool {
+        if !matches!(self.location(), Location::Home) {
+            return false;
+        }
+        let fresh = now.duration_since(self.typeahead.1) > std::time::Duration::from_millis(900);
+        if fresh {
+            self.typeahead.0.clear();
+        }
+        self.typeahead.0.push_str(&rf_core::entry::fold_case(typed));
+        self.typeahead.1 = now;
+        let names: Vec<Vec<String>> = self.home_groups.iter().map(|g| g.names.iter().map(|n| rf_core::entry::fold_case(n)).collect()).collect();
+        let at = self.home_at.filter(|&(g, i)| self.home_groups.get(g).and_then(|g| g.items.get(i)).map(|(p, _)| p) == self.home_selected.as_ref());
+        let Some(found) = home_find(&names, at, &self.typeahead.0, fresh) else { return false };
+        self.home_select(found, cx);
+        true
+    }
+
     /// Enter on Home (issue 2072): the selected tile opens as a double click opens it. False when not on Home or none is selected.
     fn home_enter(&mut self, cx: &mut Context<Self>) -> bool {
         if !matches!(self.location(), Location::Home) {
@@ -10984,7 +11010,7 @@ impl FolderView {
         // the tiles a click selects, in the order they are drawn, for the arrow keys (issue 2072)
         let mut nav: Vec<HomeGroup> = Vec::new();
         if shown("quick") {
-            nav.push(HomeGroup { cols: tile_cols(avail, 140., 220., 12.) as usize, items: pinned.iter().map(|f| (f.path.clone(), true)).collect(), kind: 0 });
+            nav.push(HomeGroup { cols: tile_cols(avail, 140., 220., 12.) as usize, items: pinned.iter().map(|f| (f.path.clone(), true)).collect(), names: pinned.iter().map(crate::places::pin_title).collect(), kind: 0 });
         }
         let mut pinned_grid = div().grid().grid_cols(tile_cols(avail, 140., 220., 12.)).gap_3();
         let labels = {
@@ -11037,6 +11063,7 @@ impl FolderView {
         const DL_FS: f32 = 80.;
         let mut drive_cards: [Vec<AnyElement>; 3] = Default::default();
         let mut drive_roots: [Vec<(PathBuf, bool)>; 3] = Default::default();
+        let mut drive_names: [Vec<String>; 3] = Default::default();
         for (i, d) in drives.into_iter().enumerate() {
             let slot = if !split_drives {
                 0
@@ -11060,6 +11087,7 @@ impl FolderView {
             let bar_color = if frac > 0.9 { p.danger } else { p.accent };
             let menu_root = root.clone();
             drive_roots[slot].push((root.clone(), true));
+            drive_names[slot].push(crate::places::drive_name(&d));
             let drive_tile = (slot as u8 + 1, drive_roots[slot].len() - 1);
             if drives_list {
                 let full: SharedString = crate::places::drive_name(&d).into();
@@ -11228,13 +11256,13 @@ impl FolderView {
             } else {
                 [("drives", t!("Sürücüler"), local), ("drives_removable", "", removable), ("drives_network", "", network_drives)]
             };
-            for ((key, title, cards), roots) in groups.into_iter().zip(drive_roots) {
+            for (((key, title, cards), roots), names) in groups.into_iter().zip(drive_roots).zip(drive_names) {
                 if cards.is_empty() || !shown(key) {
                     continue;
                 }
                 if drives_list {
                     // one column, so the arrow keys go up and down the rows
-                    nav.push(HomeGroup { cols: 1, items: roots, kind: drive_kind(key) });
+                    nav.push(HomeGroup { cols: 1, items: roots, names, kind: drive_kind(key) });
                     let head = |text: &'static str, w: f32, end: bool| h_flex().w(px(w)).flex_shrink_0().when(end, |d| d.justify_end()).whitespace_nowrap().child(text);
                     let header = h_flex()
                         .h(px(28.))
@@ -11255,7 +11283,7 @@ impl FolderView {
                     drive_sections.push(v_flex().gap_2().child(section(title)).child(v_flex().max_w(px(table_w)).gap_0p5().child(header).children(cards)).into_any_element());
                     continue;
                 }
-                nav.push(HomeGroup { cols: tile_cols(avail, 240., 340., 12.) as usize, items: roots, kind: drive_kind(key) });
+                nav.push(HomeGroup { cols: tile_cols(avail, 240., 340., 12.) as usize, items: roots, names, kind: drive_kind(key) });
                 drive_sections.push(
                     v_flex().gap_4().child(section(title)).child(div().grid().grid_cols(tile_cols(avail, 240., 340., 12.)).gap_3().children(cards)).into_any_element(),
                 );
@@ -11300,7 +11328,7 @@ impl FolderView {
         let mut network_grid = div().grid().grid_cols(tile_cols(avail, 240., 340., 12.)).gap_3();
         let has_network = !network.is_empty() && shown("network");
         if has_network {
-            nav.push(HomeGroup { cols: tile_cols(avail, 240., 340., 12.) as usize, items: network.iter().map(|(_, t)| (t.clone(), true)).collect(), kind: 4 });
+            nav.push(HomeGroup { cols: tile_cols(avail, 240., 340., 12.) as usize, items: network.iter().map(|(_, t)| (t.clone(), true)).collect(), names: network.iter().map(|(n, _)| n.clone()).collect(), kind: 4 });
         }
         for (i, (name, target)) in network.into_iter().enumerate() {
             let shown_target = target.to_string_lossy().into_owned();
@@ -11332,7 +11360,7 @@ impl FolderView {
         let recent_filtered_out = has_any_recent && recent.is_empty();
         let has_devices = has_devices && shown("devices");
         if has_recent {
-            nav.push(HomeGroup { cols: 1, items: recent.iter().map(|r| (r.target.clone(), r.is_dir)).collect(), kind: 5 });
+            nav.push(HomeGroup { cols: 1, items: recent.iter().map(|r| (r.target.clone(), r.is_dir)).collect(), names: recent.iter().map(|r| r.name.clone()).collect(), kind: 5 });
         }
         self.home_groups = nav;
         let mut recent_list = v_flex().gap_0p5().max_w(px(900.));
@@ -11863,6 +11891,8 @@ fn tile_cols(avail: f32, min: f32, max: f32, gap: f32) -> u16 {
 struct HomeGroup {
     cols: usize,
     items: Vec<(PathBuf, bool)>,
+    /// The name each tile shows, in the same order (what typing a few letters looks for).
+    names: Vec<String>,
     /// Which section it is (0 Quick Access, 1 to 3 the drives, 4 network places, 5 Recent): the same folder can be in two sections.
     kind: u8,
 }
@@ -11970,6 +12000,23 @@ fn home_page_rows(view_h: f32, tile_h: f32) -> usize {
     ((view_h / pitch).floor() as usize).saturating_sub(1).max(1)
 }
 
+/// The tile a few typed letters find on Home: the first, after `at` (the selected one) when `fresh` letters begin a new search and at
+/// it while they add to one, whose name starts with `needle` (names and needle both case-folded); repeating one letter goes on to
+/// the next tile with it, as in a folder. Wraps round the end. Pure.
+fn home_find(names: &[Vec<String>], at: Option<(usize, usize)>, needle: &str, fresh: bool) -> Option<(usize, usize)> {
+    let flat: Vec<(usize, usize)> = names.iter().enumerate().flat_map(|(g, n)| (0..n.len()).map(move |i| (g, i))).collect();
+    let first = needle.chars().next()?;
+    let single_repeat = needle.chars().count() > 1 && needle.chars().all(|c| c == first);
+    let needle = if single_repeat { first.to_string() } else { needle.to_string() };
+    let here = at.and_then(|a| flat.iter().position(|&f| f == a));
+    let start = match here {
+        Some(h) if fresh || single_repeat => h + 1,
+        Some(h) => h,
+        None => 0,
+    };
+    (0..flat.len()).map(|k| flat[(start + k) % flat.len()]).find(|&(g, i)| names[g][i].starts_with(&needle))
+}
+
 /// Where an arrow key goes on Home (issue 2072), as in the grouped Grid (`grid_vertical`): Left and Right to the tile before or
 /// after, across groups; Up and Down to the same column of the row above or below, across a group's title, or that row's last tile
 /// when it is shorter. `groups` holds each group's columns and tile count, `at` the (group, tile) selected; with none, the first
@@ -12064,6 +12111,24 @@ mod tile_tests {
         assert_eq!(home_page_rows(345., 56.), 4);
         assert_eq!(home_page_rows(345., 0.), 4, "a tile not drawn yet: the usual height");
         assert_eq!(home_page_rows(40., 56.), 1, "never less than a row");
+    }
+
+    /// Letters typed on Home look a tile up by its name.
+    #[test]
+    fn typed_letters_find_a_tile_on_home() {
+        use super::home_find;
+        let names: Vec<Vec<String>> = [vec!["desktop", "downloads", "documents"], vec!["windows (c:)", "data (d:)"], vec!["draft.txt"]]
+            .iter()
+            .map(|g| g.iter().map(|s| s.to_string()).collect())
+            .collect();
+        assert_eq!(home_find(&names, None, "d", true), Some((0, 0)), "nothing selected: the first");
+        assert_eq!(home_find(&names, Some((0, 0)), "d", true), Some((0, 1)), "a new search goes on after the selected tile");
+        assert_eq!(home_find(&names, Some((0, 0)), "do", false), Some((0, 1)), "typing on narrows from the selected one");
+        assert_eq!(home_find(&names, Some((0, 1)), "dd", true), Some((0, 2)), "one letter again: the next with it");
+        assert_eq!(home_find(&names, Some((2, 0)), "d", true), Some((0, 0)), "wraps round the end");
+        assert_eq!(home_find(&names, Some((0, 0)), "w", true), Some((1, 0)));
+        assert_eq!(home_find(&names, Some((0, 0)), "x", true), None);
+        assert_eq!(home_find(&[], None, "d", true), None);
     }
 
     #[test]
