@@ -403,15 +403,34 @@ impl Trash {
     /// `.trashinfo` files). The counterpart of `list`, for the "delete for
     /// good" command in the bin's page.
     pub fn delete(&self, items: &[TrashItem]) -> std::io::Result<()> {
+        let mut first_err: Option<std::io::Error> = None;
         for item in items {
-            if item.trashed_path.is_dir() {
-                std::fs::remove_dir_all(&item.trashed_path)?;
+            let gone = if item.trashed_path.is_dir() {
+                std::fs::remove_dir_all(&item.trashed_path)
             } else {
-                let _ = std::fs::remove_file(&item.trashed_path);
+                std::fs::remove_file(&item.trashed_path)
+            };
+            match gone {
+                // the .trashinfo goes only once the item itself is gone: removing it
+                // after a failed delete would hide a file that is still in files/
+                Ok(()) => {
+                    if let Err(e) = std::fs::remove_file(self.info_dir().join(format!("{}.trashinfo", item.name))) {
+                        if first_err.is_none() {
+                            first_err = Some(e);
+                        }
+                    }
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                }
             }
-            let _ = std::fs::remove_file(self.info_dir().join(format!("{}.trashinfo", item.name)));
         }
-        Ok(())
+        match first_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
 }
 
@@ -688,6 +707,30 @@ mod linux_tests {
         assert!(trash.empty().is_ok());
         assert!(trash.list().unwrap().is_empty());
         assert!(trash.files_dir().read_dir().unwrap().next().is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_delete_that_fails_is_reported_and_the_item_stays_listed() {
+        use std::os::unix::fs::PermissionsExt;
+        let (trash, root) = test_trash("delete-fails");
+        let file = root.join("stuck.txt");
+        write_file(&file, "stuck");
+        assert!(trash.trash(&[file])[0].1.is_ok());
+        let items = trash.list().unwrap();
+        assert_eq!(items.len(), 1);
+        // a files/ directory nobody may write to: the item cannot be removed
+        fs::set_permissions(trash.files_dir(), fs::Permissions::from_mode(0o555)).unwrap();
+        let done = trash.delete(&items);
+        fs::set_permissions(trash.files_dir(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(done.is_err());
+        // the failure is not hidden: the item and its .trashinfo are both still there
+        assert!(trash.files_dir().join("stuck.txt").exists());
+        assert!(trash.info_dir().join("stuck.txt.trashinfo").exists());
+        assert_eq!(trash.list().unwrap().len(), 1);
+        // and once it can be removed, deleting for good works as before
+        trash.delete(&items).unwrap();
+        assert!(trash.list().unwrap().is_empty());
         let _ = fs::remove_dir_all(&root);
     }
 
