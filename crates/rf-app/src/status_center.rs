@@ -2165,7 +2165,7 @@ fn retitle_if_refused(paths: &[std::path::PathBuf], t: &Arc<Tracker>, title: Str
 pub fn sync_taskbar(ops: &Entity<Ops>, cx: &mut App) {
     use rf_win::taskbar_progress::State;
     thread_local! {
-        static LAST: std::cell::Cell<(State, usize)> = const { std::cell::Cell::new((State::None, 0)) };
+        static LAST: std::cell::RefCell<(State, Vec<u64>)> = const { std::cell::RefCell::new((State::None, Vec::new())) };
     }
     let state = match ops.read(cx).taskbar() {
         State::Normal(v) => State::Normal((v * 1000.0).round() / 1000.0),
@@ -2174,11 +2174,20 @@ pub fn sync_taskbar(ops: &Entity<Ops>, cx: &mut App) {
         s => s,
     };
     let windows = crate::workspace::main_windows(cx);
-    // (a window opened meanwhile gets the state too)
-    if LAST.with(|l| l.get()) == (state, windows.len()) {
+    // Replacing a window need not change the count; its taskbar button still needs the current state.
+    let mut ids: Vec<_> = windows.iter().map(|w| w.window_id().as_u64()).collect();
+    ids.sort_unstable();
+    let changed = LAST.with(|last| {
+        let mut last = last.borrow_mut();
+        if last.0 == state && last.1 == ids {
+            return false;
+        }
+        *last = (state, ids);
+        true
+    });
+    if !changed {
         return;
     }
-    LAST.with(|l| l.set((state, windows.len())));
     for w in windows {
         let _ = w.update(cx, |_, window, _| {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
