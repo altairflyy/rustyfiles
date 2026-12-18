@@ -36,6 +36,68 @@ fn sddl(sid: &str) -> String {
     format!("D:P(A;;GA;;;{sid})(A;;GA;;;SY)(A;;GA;;;BA)")
 }
 
+/// Restrictive SDDL for per-user IPC pipes (`handover`, `single_instance`): read/write (which includes
+/// `FILE_CREATE_PIPE_INSTANCE` via `FILE_APPEND_DATA`) for the current user SID, full access for SYSTEM, nobody else.
+pub(crate) fn user_pipe_sddl(sid: &str) -> String {
+    format!("D:P(A;;FRFW;;;{sid})(A;;GA;;;SY)")
+}
+
+/// Owned `PSECURITY_DESCRIPTOR` returned by `ConvertStringSecurityDescriptorToSecurityDescriptorW`.
+pub(crate) struct OwnedSd(pub(crate) PSECURITY_DESCRIPTOR);
+
+// SAFETY: security descriptors allocated by SDDL conversion are immutable self-relative buffers freed with `LocalFree`.
+unsafe impl Send for OwnedSd {}
+
+impl OwnedSd {
+    pub(crate) fn for_current_user() -> Option<Self> {
+        let sid = crate::dock::startuser::current_sid()?;
+        Self::from_sddl(&user_pipe_sddl(&sid))
+    }
+
+    pub(crate) fn from_sddl(sddl: &str) -> Option<Self> {
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        let text = wide(sddl);
+        unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(text.as_ptr()), SDDL_REVISION_1, &mut sd, None) }.ok()?;
+        Some(Self(sd))
+    }
+
+    pub(crate) fn attrs(&self) -> SECURITY_ATTRIBUTES {
+        SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: self.0.0, bInheritHandle: false.into() }
+    }
+}
+
+impl Drop for OwnedSd {
+    fn drop(&mut self) {
+        let _ = unsafe { LocalFree(Some(HLOCAL(self.0.0))) };
+    }
+}
+
+/// Returns the server PID of a connected named pipe only if its process token SID matches the current user's SID.
+pub(crate) fn verified_pipe_server_pid(pipe: HANDLE) -> Option<u32> {
+    use windows::Win32::Security::TOKEN_QUERY;
+    use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
+    use windows::Win32::System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+    let my_sid = crate::dock::startuser::current_sid()?;
+    let mut pid = 0u32;
+    unsafe { GetNamedPipeServerProcessId(pipe, &mut pid) }.ok()?;
+    if pid == 0 {
+        return None;
+    }
+    let server_sid = unsafe {
+        let proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut token = HANDLE::default();
+        let opened = OpenProcessToken(proc, TOKEN_QUERY, &mut token).is_ok();
+        let _ = CloseHandle(proc);
+        if !opened {
+            return None;
+        }
+        let sid = crate::dock::startuser::sid_of_token(token);
+        let _ = CloseHandle(token);
+        sid
+    }?;
+    (server_sid == my_sid).then_some(pid)
+}
+
 /// Serves the pipe on a thread of its own for as long as the process lives: each connection gets `answer()` and is closed. `false`
 /// when it could not be set up (no SID, or the pipe could not be made).
 pub fn serve(answer: impl Fn() -> String + Send + 'static) -> bool {
@@ -148,6 +210,48 @@ mod tests {
     #[test]
     fn the_descriptor_names_only_the_user_system_and_admins() {
         assert_eq!(sddl("S-1-5-21-1-2-3-1001"), "D:P(A;;GA;;;S-1-5-21-1-2-3-1001)(A;;GA;;;SY)(A;;GA;;;BA)");
+    }
+
+    #[test]
+    fn user_pipe_sddl_omits_generic_all_for_user() {
+        let s = user_pipe_sddl("S-1-5-21-1-2-3-1001");
+        assert_eq!(s, "D:P(A;;FRFW;;;S-1-5-21-1-2-3-1001)(A;;GA;;;SY)");
+        assert!(OwnedSd::from_sddl(&s).is_some(), "SDDL must parse via Windows");
+        assert!(!s.contains(";;;WD)") && !s.contains(";;;AU)"));
+    }
+
+    #[test]
+    fn verified_pipe_server_pid_matches_current_process() {
+        let name = test_pipe("verify");
+        let sd = OwnedSd::for_current_user().expect("sd");
+        let w = wide(&name);
+        let attrs = sd.attrs();
+        let pipe = unsafe {
+            CreateNamedPipeW(
+                PCWSTR(w.as_ptr()),
+                PIPE_ACCESS_OUTBOUND | windows::Win32::Storage::FileSystem::FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                4096,
+                0,
+                0,
+                Some(&attrs),
+            )
+        };
+        assert!(!pipe.is_invalid());
+        let h = pipe.0 as isize;
+        let server = std::thread::spawn(move || {
+            let _ = unsafe { ConnectNamedPipe(HANDLE(h as *mut _), None) };
+            std::thread::sleep(Duration::from_millis(50));
+            let _ = unsafe { CloseHandle(HANDLE(h as *mut _)) };
+        });
+        let client = unsafe {
+            let _ = WaitNamedPipeW(PCWSTR(w.as_ptr()), 1000);
+            CreateFileW(PCWSTR(w.as_ptr()), FILE_GENERIC_READ.0, FILE_SHARE_NONE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None).expect("client")
+        };
+        assert_eq!(verified_pipe_server_pid(client), Some(std::process::id()));
+        unsafe { let _ = CloseHandle(client); }
+        server.join().unwrap();
     }
 
     /// A pipe of the test's own: under the real name it would meet the user's rustyfiles if that is running with the state API on.

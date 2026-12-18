@@ -89,17 +89,20 @@ pub fn current_sid() -> Option<String> {
     }
 }
 
-unsafe fn sid_of_token(token: HANDLE) -> Option<String> {
+pub(crate) unsafe fn sid_of_token(token: HANDLE) -> Option<String> {
     unsafe {
         let mut need = 0u32;
         // (the first call only says how big the answer is)
         let _ = GetTokenInformation(token, TokenUser, None, 0, &mut need);
-        if need == 0 || need > 4096 {
+        if (need as usize) < std::mem::size_of::<TOKEN_USER>() || need > 4096 {
             return None;
         }
         // (8-byte aligned: TOKEN_USER holds a pointer)
         let mut buf = vec![0u64; (need as usize).div_ceil(8)];
         GetTokenInformation(token, TokenUser, Some(buf.as_mut_ptr().cast()), need, &mut need).ok()?;
+        if (need as usize) < std::mem::size_of::<TOKEN_USER>() {
+            return None;
+        }
         let user = &*(buf.as_ptr() as *const TOKEN_USER);
         let mut text = windows::core::PWSTR::null();
         ConvertSidToStringSidW(user.User.Sid, &mut text).ok()?;

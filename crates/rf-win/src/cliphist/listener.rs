@@ -52,7 +52,7 @@ pub struct Listener {
 }
 
 struct State {
-    on_item: Box<dyn Fn(Kept) + Send>,
+    on_item: Option<Box<dyn Fn(Kept) + Send>>,
     own: Arc<Own>,
     start: Instant,
     last_seen: u32,
@@ -84,30 +84,51 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 }
 
 fn on_update(hwnd: HWND) {
-    STATE.with(|s| {
-        let mut s = s.borrow_mut();
-        let Some(st) = s.as_mut() else { return };
+    // Release the RefCell borrow before sleeping, reading the clipboard, or calling `on_item` (which may re-enter wndproc).
+    let params = STATE.with(|s| {
+        let s = s.borrow();
+        let st = s.as_ref()?;
         if crate::clipboard::sequence() == st.last_seen {
-            return;
+            return None;
         }
-        // one read per burst: let the program finish, then take the newest state
-        std::thread::sleep(Duration::from_millis(SETTLE_MS));
-        let seq = crate::clipboard::sequence();
-        st.last_seen = seq;
-        let age = {
-            let at = st.own.at_ms.load(Ordering::Acquire);
-            (at != 0).then(|| (st.start.elapsed().as_millis() as u64).saturating_sub(at))
-        };
-        let ours = is_own(st.own.expecting.load(Ordering::Acquire), st.own.seq.load(Ordering::Acquire), age, seq)
-            || unsafe { GetClipboardOwner() }.is_ok_and(|o| o == hwnd);
-        match super::read::snapshot(hwnd, ours) {
-            Ok(super::read::Outcome::Item(kept)) => (st.on_item)(kept),
-            Ok(super::read::Outcome::Skipped(why)) => log::debug!("clipboard history: a change was not recorded ({why:?})"),
-            Ok(super::read::Outcome::Nothing) => {}
-            // (the event is dropped, not retried later)
-            Err(e) => log::info!("clipboard history: the clipboard could not be read: {e}"),
+        Some((st.own.clone(), st.start))
+    });
+    let Some((own, start)) = params else { return };
+    // one read per burst: let the program finish, then take the newest state
+    std::thread::sleep(Duration::from_millis(SETTLE_MS));
+    let seq = crate::clipboard::sequence();
+    STATE.with(|s| {
+        if let Some(st) = s.borrow_mut().as_mut() {
+            st.last_seen = seq;
         }
     });
+    let age = {
+        let at = own.at_ms.load(Ordering::Acquire);
+        (at != 0).then(|| (start.elapsed().as_millis() as u64).saturating_sub(at))
+    };
+    let ours = is_own(own.expecting.load(Ordering::Acquire), own.seq.load(Ordering::Acquire), age, seq)
+        || unsafe { GetClipboardOwner() }.is_ok_and(|o| o == hwnd);
+    match super::read::snapshot(hwnd, ours) {
+        Ok(super::read::Outcome::Item(kept)) => {
+            let cb = STATE.with(|s| s.borrow_mut().as_mut().and_then(|st| st.on_item.take()));
+            if let Some(cb) = cb {
+                cb(kept);
+                STATE.with(|s| {
+                    if let Some(st) = s.borrow_mut().as_mut()
+                        && st.on_item.is_none()
+                    {
+                        st.on_item = Some(cb);
+                    }
+                });
+            }
+        }
+        Ok(super::read::Outcome::Skipped(why)) => log::debug!("clipboard history: a change was not recorded ({why:?})"),
+        Ok(super::read::Outcome::Nothing) => {}
+        // (the event is dropped, not retried later)
+        Err(e) => {
+            log::info!("clipboard history: the clipboard could not be read: {e}");
+        }
+    }
 }
 
 /// Starts the listener thread. `on_item` runs on that thread for each change worth keeping.
@@ -115,7 +136,7 @@ pub fn start(on_item: impl Fn(Kept) + Send + 'static) -> anyhow::Result<Listener
     let own = Arc::new(Own::default());
     let start = Instant::now();
     let (tx, rx) = std::sync::mpsc::channel::<anyhow::Result<isize>>();
-    let st = State { on_item: Box::new(on_item), own: own.clone(), start, last_seen: crate::clipboard::sequence() };
+    let st = State { on_item: Some(Box::new(on_item)), own: own.clone(), start, last_seen: crate::clipboard::sequence() };
     let thread = std::thread::Builder::new().name("rf-cliplisten".into()).spawn(move || unsafe {
         let hinst = GetModuleHandleW(None).unwrap_or_default();
         let class = w!("RustyFilesClipListener");

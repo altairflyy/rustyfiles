@@ -37,7 +37,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE};
-use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile};
+use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile};
 use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, PeekNamedPipe};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::core::{HRESULT, PCWSTR};
@@ -397,24 +397,43 @@ pub fn serve(on_message: impl Fn(String, Ack) + Send + Sync + 'static) {
 
 /// [`serve`] for a named group with a gate of its own (the tests use their own, so that they do not leave each other).
 pub fn serve_with(app: &str, gate: &'static Gate, on_message: impl Fn(String, Ack) + Send + Sync + 'static) {
+    serve_with_stop(app, gate, None, on_message);
+}
+
+fn serve_with_stop(
+    app: &str,
+    gate: &'static Gate,
+    stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    on_message: impl Fn(String, Ack) + Send + Sync + 'static,
+) {
     let on_message: Arc<dyn Fn(String, Ack) + Send + Sync> = Arc::new(on_message);
     let (_, pipe_name) = names_for(app);
+    let Some(sd) = crate::statepipe::OwnedSd::for_current_user() else {
+        log::warn!("single instance pipe: no security descriptor");
+        return;
+    };
     std::thread::Builder::new()
         .name("rf-handover-pipe".into())
         .spawn(move || {
             let w = wide(&pipe_name);
             let mut refused = 0u32;
+            let mut first = true;
             loop {
+                if stop.as_ref().is_some_and(|s| s.load(std::sync::atomic::Ordering::Acquire)) {
+                    return;
+                }
+                let attrs = sd.attrs();
+                let access = if first { PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE } else { PIPE_ACCESS_DUPLEX };
                 let pipe = unsafe {
                     CreateNamedPipeW(
                         PCWSTR(w.as_ptr()),
-                        PIPE_ACCESS_DUPLEX,
+                        access,
                         PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                         PIPE_UNLIMITED_INSTANCES,
                         4096,
                         64 * 1024,
                         0,
-                        None,
+                        Some(&attrs),
                     )
                 };
                 if pipe.is_invalid() {
@@ -428,9 +447,16 @@ pub fn serve_with(app: &str, gate: &'static Gate, on_message: impl Fn(String, Ac
                     std::thread::sleep(Duration::from_millis(50));
                     continue;
                 }
+                first = false;
                 refused = 0;
                 unsafe {
                     let _ = ConnectNamedPipe(pipe, None);
+                }
+                if stop.as_ref().is_some_and(|s| s.load(std::sync::atomic::Ordering::Acquire)) {
+                    unsafe {
+                        let _ = CloseHandle(pipe);
+                    }
+                    return;
                 }
                 // each client on its own thread so a stalled client can't block the next one
                 let raw = pipe.0 as isize;
@@ -507,16 +533,15 @@ fn open_pipe(w: &[u16], access: u32) -> Result<HANDLE, HRESULT> {
     }
 }
 
-/// Lets the first instance (the server of the pipe) take the foreground. This process was started by whoever is in front (Explorer,
-/// the taskbar) and so may pass the right on; the first instance was not, and without it Windows refuses its `SetForegroundWindow`
-/// and the folder opens behind the other windows with a flashing taskbar button. Granted before the write, so that it is there
-/// when the first instance acts. When Windows refuses the grant (this process has no right to pass either) nothing else can be
-/// done from here; the trace says so.
-fn grant_foreground(h: HANDLE) {
-    use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
+const MAX_REPLY_BYTES: usize = 64 * 1024;
+
+/// Lets the first instance (the verified server of the pipe) take the foreground. This process was started by whoever is in front
+/// (Explorer, the taskbar) and so may pass the right on; the first instance was not, and without it Windows refuses its
+/// `SetForegroundWindow` and the folder opens behind the other windows with a flashing taskbar button. Granted before the write,
+/// so that it is there when the first instance acts.
+fn grant_foreground(pid: u32) {
     use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
-    let mut pid = 0u32;
-    let granted = unsafe { GetNamedPipeServerProcessId(h, &mut pid) }.is_ok() && pid != 0 && unsafe { AllowSetForegroundWindow(pid) }.is_ok();
+    let granted = pid != 0 && unsafe { AllowSetForegroundWindow(pid) }.is_ok();
     trace(if granted { "second: foreground right passed to the first instance" } else { "second: foreground right could not be passed" });
 }
 
@@ -532,14 +557,20 @@ fn request(pipe_name: &str, message: &str, lim: &Limits) -> Sent {
         },
         Err(_) => return Sent::NoPipe,
     };
-    grant_foreground(h);
+    let close = |h: HANDLE| unsafe {
+        let _ = CloseHandle(h);
+    };
+    // Verify the pipe server belongs to the current user before granting foreground rights or sending paths.
+    let Some(server_pid) = crate::statepipe::verified_pipe_server_pid(h) else {
+        trace("second: pipe server SID check failed");
+        close(h);
+        return Sent::Failed(Why::Dropped);
+    };
+    grant_foreground(server_pid);
     let mut bytes = message.as_bytes().to_vec();
     bytes.push(b'\n');
     let sent_at = Instant::now();
     let wrote = unsafe { WriteFile(h, Some(&bytes), None, None) }.is_ok();
-    let close = |h: HANDLE| unsafe {
-        let _ = CloseHandle(h);
-    };
     if !wrote {
         close(h);
         return Sent::Failed(Why::Dropped);
@@ -556,7 +587,13 @@ fn request(pipe_name: &str, message: &str, lim: &Limits) -> Sent {
             let mut avail = 0u32;
             match unsafe { PeekNamedPipe(h, None, 0, None, Some(&mut avail), None) } {
                 Ok(()) if avail > 0 => {
-                    let mut buf = vec![0u8; avail as usize];
+                    let room = MAX_REPLY_BYTES.saturating_sub(pending.len());
+                    if room == 0 {
+                        close(h);
+                        return Sent::Failed(Why::Dropped);
+                    }
+                    let want = (avail as usize).min(room).min(16 * 1024);
+                    let mut buf = vec![0u8; want];
                     let mut n = 0u32;
                     if unsafe { ReadFile(h, Some(&mut buf), Some(&mut n), None) }.is_err() || n == 0 {
                         seen.closed = true;
@@ -576,6 +613,10 @@ fn request(pipe_name: &str, message: &str, lim: &Limits) -> Sent {
             if let Some(r) = parse_reply(&String::from_utf8_lossy(&line)) {
                 seen.note(r);
             }
+        }
+        if pending.len() >= MAX_REPLY_BYTES {
+            close(h);
+            return Sent::Failed(Why::Dropped);
         }
         match judge(seen, sent_at.elapsed(), lim) {
             Verdict::Wait => std::thread::sleep(Duration::from_millis(3)),
@@ -1017,7 +1058,8 @@ mod tests {
             Role::Forwarded => panic!("nobody ran"),
         };
         let gate = fresh_gate();
-        serve_with(&name, gate, |_, ack| {
+        let stop_old = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        serve_with_stop(&name, gate, Some(stop_old.clone()), |_, ack| {
             ack.done();
         });
         gate.leave_now();
@@ -1046,6 +1088,10 @@ mod tests {
             }));
         }
         std::thread::sleep(ms(250));
+        // Mirror a real exiting process: stop accepting and release the old pipe instance as the mutex drops.
+        stop_old.store(true, Ordering::Release);
+        let (_, pipe_name) = names_for(&name);
+        let _ = open_pipe(&wide(&pipe_name), GENERIC_READ.0 | GENERIC_WRITE.0).map(|h| unsafe { CloseHandle(h) });
         drop(guard);
         for t in threads {
             t.join().unwrap();

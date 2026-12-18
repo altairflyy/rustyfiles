@@ -213,11 +213,11 @@ fn run(tx: Sender<u16>, ready: Sender<Result<isize, String>>) {
         let class = w!("RustyfilesShellHook");
         let wc = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(wndproc), hInstance: hinst.into(), lpszClassName: class, ..Default::default() };
         RegisterClassExW(&wc);
-        let state = Box::into_raw(Box::new(State { tx, message: shell_hook_message(), hinst: hinst.into(), taskman: None, taskman_warned: false }));
-        let hwnd = match CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class, w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(hinst.into()), Some(state as *const _)) {
+        let mut init: Option<Box<State>> = Some(Box::new(State { tx, message: shell_hook_message(), hinst: hinst.into(), taskman: None, taskman_warned: false }));
+        let hwnd = match CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class, w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(hinst.into()), Some((&mut init as *mut Option<Box<State>>).cast())) {
             Ok(h) => h,
             Err(e) => {
-                drop(Box::from_raw(state));
+                drop(init);
                 let _ = ready.send(Err(format!("the shell hook window: {e}")));
                 return;
             }
@@ -373,7 +373,12 @@ unsafe extern "system" fn wndproc(hwnd: windows::Win32::Foundation::HWND, msg: u
     unsafe {
         if msg == WM_NCCREATE {
             let cs = &*(lp.0 as *const CREATESTRUCTW);
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+            let slot = cs.lpCreateParams as *mut Option<Box<State>>;
+            if !slot.is_null()
+                && let Some(state) = (*slot).take()
+            {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
+            }
             return DefWindowProcW(hwnd, msg, wp, lp);
         }
         let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;

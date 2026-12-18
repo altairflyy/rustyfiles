@@ -313,27 +313,41 @@ mod com {
         }
 
         fn request(&self, owner: HWND) -> Request {
-            let st = self.st.borrow();
-            let mode = if st.options.0 & FOS_PICKFOLDERS.0 != 0 {
-                Mode::Folder
-            } else if self.save {
-                Mode::Save
-            } else {
-                Mode::Open
+            // Snapshot and drop the RefCell borrow before calling COM (`GetFolder`) so re-entrant callbacks cannot panic.
+            let (mode, multi, title, ok_label, explicit_folder, default_folder, file_name, filters, filter_index, default_ext, overwrite_prompt) = {
+                let st = self.st.borrow();
+                let mode = if st.options.0 & FOS_PICKFOLDERS.0 != 0 {
+                    Mode::Folder
+                } else if self.save {
+                    Mode::Save
+                } else {
+                    Mode::Open
+                };
+                (
+                    mode,
+                    st.options.0 & FOS_ALLOWMULTISELECT.0 != 0,
+                    st.title.clone(),
+                    st.ok_label.clone(),
+                    st.folder.clone(),
+                    st.default_folder.clone(),
+                    st.file_name.clone(),
+                    st.filters.clone(),
+                    st.type_index.max(1),
+                    st.default_ext.trim_start_matches('.').to_string(),
+                    self.save && st.options.0 & FOS_OVERWRITEPROMPT.0 != 0,
+                )
             };
             let (file_dir, clean_file_name) = {
-                let p = std::path::Path::new(&st.file_name);
+                let p = std::path::Path::new(&file_name);
                 if p.is_absolute() {
-                    (p.parent().map(|d| d.to_string_lossy().into_owned()), p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| st.file_name.clone()))
+                    (p.parent().map(|d| d.to_string_lossy().into_owned()), p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| file_name.clone()))
                 } else {
-                    (None, st.file_name.clone())
+                    (None, file_name)
                 }
             };
-            let folder_from_app = st.folder.is_some() || file_dir.is_some();
-            let folder = st
-                .folder
-                .clone()
-                .or_else(|| st.default_folder.clone())
+            let folder_from_app = explicit_folder.is_some() || file_dir.is_some();
+            let folder = explicit_folder
+                .or(default_folder)
                 .or(file_dir)
                 .or_else(|| unsafe { self.real.GetFolder() }.ok().and_then(|item| item_path(&item)));
             // a folder that has gone (a drive that is not connected, a folder deleted since the app remembered it) would make the
@@ -343,15 +357,15 @@ mod com {
             });
             Request {
                 mode,
-                multi: st.options.0 & FOS_ALLOWMULTISELECT.0 != 0,
-                title: st.title.clone(),
-                ok_label: st.ok_label.clone(),
+                multi,
+                title,
+                ok_label,
                 folder,
                 file_name: clean_file_name,
-                filters: st.filters.clone(),
-                filter_index: st.type_index.max(1),
-                default_ext: st.default_ext.trim_start_matches('.').to_string(),
-                overwrite_prompt: self.save && st.options.0 & FOS_OVERWRITEPROMPT.0 != 0,
+                filters,
+                filter_index,
+                default_ext,
+                overwrite_prompt,
                 owner: owner.0 as isize,
                 app: exe_name(),
                 folder_label: String::new(),

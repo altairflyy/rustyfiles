@@ -1073,18 +1073,35 @@ fn run(ctx: Box<Ctx>, tx: std::sync::mpsc::Sender<Result<isize, String>>) {
         let wc = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(wndproc), hInstance: hinst.into(), lpszClassName: class, ..Default::default() };
         // a second DockSystem in the same process registers the same class again: that failing is fine
         RegisterClassExW(&wc);
-        let raw = Box::into_raw(ctx);
-        let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class, w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(hinst.into()), Some(raw as *const _));
+        // Keep ownership in `init` on the stack so a failed `CreateWindowExW` after `WM_NCCREATE`/`WM_DESTROY` can never double-free `ctx`.
+        let mut init: Option<Box<Ctx>> = Some(ctx);
+        let hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            class,
+            w!(""),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(hinst.into()),
+            Some((&mut init as *mut Option<Box<Ctx>>).cast()),
+        );
         let hwnd = match hwnd {
             Ok(h) => h,
             Err(e) => {
-                drop(Box::from_raw(raw));
+                drop(init);
                 let _ = tx.send(Err(format!("the dock's system window: {e}")));
                 return;
             }
         };
         if RegisterShellHookWindow(hwnd).as_bool() {
-            (&mut *raw).shell_hooked = true;
+            let ptr = windows::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(hwnd, windows::Win32::UI::WindowsAndMessaging::GWLP_USERDATA) as *mut Ctx;
+            if !ptr.is_null() {
+                (&mut *ptr).shell_hooked = true;
+            }
         }
         SetTimer(Some(hwnd), TIMER_POLL, POLL_MS, None);
         SYSTEM_WINDOW.store(hwnd.0 as isize, Ordering::SeqCst);
@@ -1129,7 +1146,12 @@ unsafe extern "system" fn wndproc(hwnd: windows::Win32::Foundation::HWND, msg: u
     unsafe {
         if msg == WM_NCCREATE {
             let cs = &*(lp.0 as *const CREATESTRUCTW);
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+            let slot = cs.lpCreateParams as *mut Option<Box<Ctx>>;
+            if !slot.is_null()
+                && let Some(ctx) = (*slot).take()
+            {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(ctx) as isize);
+            }
             return DefWindowProcW(hwnd, msg, wp, lp);
         }
         let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Ctx;
@@ -1137,9 +1159,9 @@ unsafe extern "system" fn wndproc(hwnd: windows::Win32::Foundation::HWND, msg: u
             return DefWindowProcW(hwnd, msg, wp, lp);
         }
         if msg == WM_DESTROY {
-            // the last message: free the state, end the loop
-            let mut ctx = Box::from_raw(ptr);
+            // Clear GWLP_USERDATA before freeing so re-entrant messages during teardown cannot see a dangling pointer.
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            let mut ctx = Box::from_raw(ptr);
             // (the band is given back: want None)
             SYSTEM_WINDOW.store(0, Ordering::SeqCst);
             FS_CHECK_QUEUED.store(false, Ordering::Release);

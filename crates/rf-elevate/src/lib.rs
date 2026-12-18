@@ -140,10 +140,10 @@ pub fn task_sddl(sid: &str) -> String {
     format!("D:P(A;;FA;;;BA)(A;;FA;;;SY)(A;;GRGX;;;{sid})")
 }
 
-/// Who may open the pipe: the system and the user, nobody else; the low label lets the user's normal (medium) processes write to a
-/// pipe made by an elevated one.
+/// Who may open the pipe: the system has full access, the user only file read/write (no `GA` for the non-admin account);
+/// the medium mandatory label lets the user's normal processes write to a pipe made by the elevated helper.
 pub fn pipe_sddl(sid: &str) -> String {
-    format!("D:P(A;;GA;;;SY)(A;;GA;;;{sid})S:(ML;;NW;;;ME)")
+    format!("D:P(A;;GA;;;SY)(A;;FRFW;;;{sid})S:(ML;;NW;;;ME)")
 }
 
 /// Editable `.lnk` properties sent over the helper pipe (mirrors `rf_win::shortcut::Details`).
@@ -550,7 +550,8 @@ mod tests {
         assert!(t.contains(&format!("(A;;GRGX;;;{SID})")));
         assert!(!t.contains(&format!("(A;;FA;;;{SID})")));
         let p = pipe_sddl(SID);
-        assert!(p.contains(&format!("(A;;GA;;;{SID})")) && p.contains("(A;;GA;;;SY)"));
+        assert!(p.contains(&format!("(A;;FRFW;;;{SID})")) && p.contains("(A;;GA;;;SY)"));
+        assert!(!p.contains(&format!("(A;;GA;;;{SID})")), "non-admin user must not receive GA on helper pipe");
         assert!(!p.contains(";;;WD)") && !p.contains(";;;AU)"), "nobody else");
     }
 

@@ -350,6 +350,11 @@ fn send(pipe: &str, message: &str) -> bool {
                 Err(_) => return false,
             }
         };
+        // Verify the server belongs to the current user before forwarding paths or commands.
+        if crate::statepipe::verified_pipe_server_pid(h).is_none() {
+            let _ = CloseHandle(h);
+            return false;
+        }
         let mut bytes = message.as_bytes().to_vec();
         bytes.push(b'\n');
         let ok = WriteFile(h, Some(&bytes), None, None).is_ok();
@@ -369,11 +374,16 @@ pub fn serve(on_message: impl Fn(String) + Send + Sync + 'static) {
 pub fn serve_app(app: &str, on_message: impl Fn(String) + Send + Sync + 'static) {
     let on_message = std::sync::Arc::new(on_message);
     let (_, pipe_name) = names_for(app);
+    let Some(sd) = crate::statepipe::OwnedSd::for_current_user() else {
+        log::warn!("single instance pipe: no security descriptor");
+        return;
+    };
     std::thread::Builder::new()
         .name("rf-instance-pipe".into())
         .spawn(move || {
             let w = wide(&pipe_name);
             let make = |first: bool| unsafe {
+                let attrs = sd.attrs();
                 let access = if first { PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE } else { PIPE_ACCESS_INBOUND };
                 CreateNamedPipeW(
                     PCWSTR(w.as_ptr()),
@@ -383,7 +393,7 @@ pub fn serve_app(app: &str, on_message: impl Fn(String) + Send + Sync + 'static)
                     0,
                     64 * 1024,
                     0,
-                    None,
+                    Some(&attrs),
                 )
             };
             let mut listening = make(true);

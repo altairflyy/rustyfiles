@@ -491,20 +491,30 @@ unsafe fn sync_timer(hwnd: HWND, ctx: &Ctx) {
     }
 }
 
+struct CtxHolder {
+    wanted: AtomicBool,
+    ctx: std::cell::RefCell<Ctx>,
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     use windows::Win32::UI::WindowsAndMessaging::{
         CREATESTRUCTW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, KillTimer, PostQuitMessage, SetTimer, SetWindowLongPtrW, WM_DESTROY, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_NCCREATE,
         WM_SETTINGCHANGE, WM_TIMER,
     };
     const SPI_SETWORKAREA: usize = 0x002F;
-    // SAFETY: the Ctx pointer is set in WM_NCCREATE from the creation parameter and freed in WM_DESTROY, on this thread only.
+    // SAFETY: the CtxHolder pointer is taken from `Option<Box<CtxHolder>>` in WM_NCCREATE and freed in WM_DESTROY, on this thread only.
     unsafe {
         if msg == WM_NCCREATE {
             let cs = &*(lp.0 as *const CREATESTRUCTW);
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+            let slot = cs.lpCreateParams as *mut Option<Box<CtxHolder>>;
+            if !slot.is_null()
+                && let Some(holder) = (*slot).take()
+            {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(holder) as isize);
+            }
             return DefWindowProcW(hwnd, msg, wp, lp);
         }
-        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Ctx;
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CtxHolder;
         if ptr.is_null() {
             return DefWindowProcW(hwnd, msg, wp, lp);
         }
@@ -514,15 +524,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             PostQuitMessage(0);
             return LRESULT(0);
         }
+        let holder = &*ptr;
         // The work-area broadcast is also delivered while THIS thread is inside its own call that sets the work area, that is while the
-        // controller holds the context: it is answered from a plain read of one field, never with a second `&mut Ctx`.
+        // controller holds the RefCell mutably: answer from the atomic flag, never with a second `&mut Ctx`.
         if msg == WM_SETTINGCHANGE {
-            if (*ptr).wanted && wp.0 == SPI_SETWORKAREA {
+            if holder.wanted.load(Ordering::Relaxed) && wp.0 == SPI_SETWORKAREA {
                 SetTimer(Some(hwnd), TIMER_WORK, WORK_DEBOUNCE_MS, None);
             }
             return DefWindowProcW(hwnd, msg, wp, lp);
         }
-        let ctx = &mut *ptr;
+        let Ok(mut ctx_guard) = holder.ctx.try_borrow_mut() else {
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        };
+        let ctx = &mut *ctx_guard;
         if msg == taskbar_created_message() {
             if ctx.wanted {
                 ctx.guarded(|c, w| c.explorer_restarted(w));
@@ -541,19 +555,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                                 HIDING.store(true, Ordering::SeqCst);
                             }
                             ctx.wanted = on && !ctx.dead;
+                            holder.wanted.store(ctx.wanted, Ordering::Relaxed);
                             ctx.guarded(|c, w| c.set_wanted(w, on));
+                            holder.wanted.store(ctx.wanted, Ordering::Relaxed);
                             sync_timer(hwnd, ctx);
                         }
                         Cmd::Band(band, edge) => {
                             ctx.guarded(|c, w| c.set_band_on(w, band, edge));
+                            holder.wanted.store(ctx.wanted, Ordering::Relaxed);
                             sync_timer(hwnd, ctx);
                         }
                         Cmd::OtherBands(bands) => {
                             ctx.guarded(|c, w| c.set_other_bands(w, bands));
+                            holder.wanted.store(ctx.wanted, Ordering::Relaxed);
                             sync_timer(hwnd, ctx);
                         }
                         Cmd::Stop | Cmd::Finish => {
                             ctx.wanted = false;
+                            holder.wanted.store(false, Ordering::Relaxed);
                             if matches!(cmd, Cmd::Stop) {
                                 ctx.guarded(|c, w| c.quit(w));
                             }
@@ -562,6 +581,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                                 ctx.stopping = true;
                                 sync_timer(hwnd, ctx);
                             } else {
+                                drop(ctx_guard);
                                 let _ = DestroyWindow(hwnd);
                                 return LRESULT(0);
                             }
@@ -574,8 +594,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 match wp.0 {
                     TIMER_TICK => {
                         ctx.guarded(|c, w| c.tick(w));
+                        holder.wanted.store(ctx.wanted, Ordering::Relaxed);
                         if ctx.stopping && !(ctx.ctl.restore_pending() && !ctx.dead) {
                             // the owed restore is done (or given up): the thread can end now
+                            drop(ctx_guard);
                             let _ = DestroyWindow(hwnd);
                             return LRESULT(0);
                         }
@@ -584,21 +606,25 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     }
                     TIMER_EDGE => {
                         ctx.guarded(|c, w| c.edge_tick(w));
+                        holder.wanted.store(ctx.wanted, Ordering::Relaxed);
                         sync_timer(hwnd, ctx);
                     }
                     TIMER_DISPLAYS => {
                         let _ = KillTimer(Some(hwnd), TIMER_DISPLAYS);
                         ctx.guarded(|c, w| c.screens_changed(w));
+                        holder.wanted.store(ctx.wanted, Ordering::Relaxed);
                         sync_timer(hwnd, ctx);
                     }
                     TIMER_WORK => {
                         let _ = KillTimer(Some(hwnd), TIMER_WORK);
                         ctx.guarded(|c, w| c.work_area_changed(w));
+                        holder.wanted.store(ctx.wanted, Ordering::Relaxed);
                         sync_timer(hwnd, ctx);
                     }
                     TIMER_FOLLOW => {
                         let _ = KillTimer(Some(hwnd), TIMER_FOLLOW);
                         ctx.guarded(|c, w| c.displays_changed(w));
+                        holder.wanted.store(ctx.wanted, Ordering::Relaxed);
                         sync_timer(hwnd, ctx);
                         ctx.follow_ups = ctx.follow_ups.saturating_sub(1);
                         if ctx.follow_ups > 0 {
@@ -619,6 +645,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if wp.0 != 0 {
                     // The session is ending: leave Explorer's taskbar as it was found.
                     ctx.wanted = false;
+                    holder.wanted.store(false, Ordering::Relaxed);
                     ctx.guarded(|c, w| c.quit(w));
                 }
                 LRESULT(0)
@@ -631,7 +658,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 fn run_thread(ctx: Box<Ctx>, tx: Sender<Result<isize, String>>) {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
-    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DispatchMessageW, GetMessageW, MSG, RegisterClassExW, TranslateMessage, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP};
+    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DispatchMessageW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, MSG, RegisterClassExW, TranslateMessage, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP};
     use windows::core::w;
     // SAFETY: standard window-class registration, creation and message loop on this thread.
     unsafe {
@@ -647,22 +674,31 @@ fn run_thread(ctx: Box<Ctx>, tx: Sender<Result<isize, String>>) {
         let class = w!("RustyfilesTaskbarHideWatch");
         let wc = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(wndproc), hInstance: hinst.into(), lpszClassName: class, ..Default::default() };
         RegisterClassExW(&wc);
-        let raw = Box::into_raw(ctx);
+        let wanted = AtomicBool::new(ctx.wanted);
+        let mut init: Option<Box<CtxHolder>> = Some(Box::new(CtxHolder { wanted, ctx: std::cell::RefCell::new(*ctx) }));
         // a zero-size pop-up that is never shown: top-level, so that it gets the broadcasts
-        let hwnd = match CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class, w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(hinst.into()), Some(raw as *const _)) {
+        let hwnd = match CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class, w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(hinst.into()), Some((&mut init as *mut Option<Box<CtxHolder>>).cast())) {
             Ok(h) => h,
             Err(e) => {
-                drop(Box::from_raw(raw));
+                // `init` still holds the holder if WM_NCCREATE never ran, or is None if WM_DESTROY already freed it.
+                drop(init);
                 let _ = tx.send(Err(format!("the taskbar watch window: {e}")));
                 return;
             }
         };
-        let _ = tx.send(Ok(hwnd.0 as isize));
         // A record left by a host that crashed or lost power is undone first, whatever the setting says now. On this thread, like
-        // everything else that touches Explorer's windows.
-        (*raw).guarded(|c, w| c.startup(w));
-        // (a restore that could not be finished at once is retried by the timer)
-        sync_timer(hwnd, &*raw);
+        // everything else that touches Explorer's windows, before publishing `hwnd` to callers.
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CtxHolder;
+        if !ptr.is_null() {
+            let holder = &*ptr;
+            if let Ok(mut ctx_guard) = holder.ctx.try_borrow_mut() {
+                ctx_guard.guarded(|c, w| c.startup(w));
+                holder.wanted.store(ctx_guard.wanted, Ordering::Relaxed);
+                // (a restore that could not be finished at once is retried by the timer)
+                sync_timer(hwnd, &ctx_guard);
+            }
+        }
+        let _ = tx.send(Ok(hwnd.0 as isize));
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);

@@ -241,12 +241,32 @@ impl Drop for Sd {
     }
 }
 
+/// How long the single-instance pipe server waits for a connected client to send a request line.
+const READ_LINE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the client waits for a short text reply from the helper.
+const REPLY_LINE_TIMEOUT: Duration = Duration::from_secs(30);
+
 fn read_line(h: HANDLE) -> Option<String> {
+    read_line_timeout(h, REPLY_LINE_TIMEOUT)
+}
+
+fn read_line_timeout(h: HANDLE, timeout: Duration) -> Option<String> {
+    let deadline = Instant::now() + timeout;
     let mut out = Vec::new();
     let mut b = [0u8; 512];
     while out.len() < 65536 {
+        let mut avail = 0u32;
+        unsafe { PeekNamedPipe(h, None, 0, None, Some(&mut avail), None) }.ok()?;
+        if avail == 0 {
+            if Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        let want = (avail as usize).min(b.len()).min(65536 - out.len());
         let mut n = 0u32;
-        unsafe { ReadFile(h, Some(&mut b), Some(&mut n), None) }.ok()?;
+        unsafe { ReadFile(h, Some(&mut b[..want]), Some(&mut n), None) }.ok()?;
         if n == 0 {
             break;
         }
@@ -918,7 +938,7 @@ pub fn serve() -> u32 {
             continue;
         }
         last.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
-        match read_line(pipe).as_deref().and_then(Request::parse) {
+        match read_line_timeout(pipe, READ_LINE_TIMEOUT).as_deref().and_then(Request::parse) {
             Some(Request::Version) => {
                 write_line(pipe, &crate::version_answer(elevated));
             }

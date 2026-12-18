@@ -25,8 +25,9 @@ use windows::Win32::UI::Accessibility::{
     UIA_NamePropertyId, UIA_PATTERN_ID, UIA_PROPERTY_ID, UIA_ValuePatternId, UIA_WindowControlTypeId, UiaAppendRuntimeId,
     UiaDisconnectProvider, UiaHostProviderFromHwnd, UiaRect, UiaReturnRawElementProvider, UiaRootObjectId,
 };
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
-use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, WM_GETOBJECT, WM_NCDESTROY};
+use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, GetWindowThreadProcessId, WM_GETOBJECT, WM_NCDESTROY};
 use windows::core::{BSTR, IUnknown, IUnknownImpl, Interface, PCWSTR, Result, implement};
 
 const SUBCLASS_ID: usize = 0x5246_5549; // "RFUI"
@@ -471,6 +472,7 @@ unsafe extern "system" fn subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
 /// Handle kept by the picker session to sync the name box and keep the UIA subclass alive until the picker closes.
 pub struct PickerUiaHandle {
     hwnd: isize,
+    owner_thread: u32,
     state: Arc<SharedState>,
     root: IRawElementProviderSimple,
     subclass_ptr: usize,
@@ -496,10 +498,17 @@ impl Drop for PickerUiaHandle {
     fn drop(&mut self) {
         self.state.clear_callback();
         if self.hwnd != 0 {
-            if unsafe { RemoveWindowSubclass(HWND(self.hwnd as *mut c_void), Some(subclass_proc), SUBCLASS_ID) }.as_bool() && self.subclass_ptr != 0 {
+            let hwnd = HWND(self.hwnd as *mut c_void);
+            // `RemoveWindowSubclass` is only safe on the window's owning thread; if dropped elsewhere,
+            // leave removal and `SubclassData` teardown to `WM_NCDESTROY` on the owning thread.
+            let on_owner_thread = self.owner_thread != 0 && unsafe { GetCurrentThreadId() } == self.owner_thread;
+            if on_owner_thread && unsafe { RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID) }.as_bool() && self.subclass_ptr != 0 {
                 let data = unsafe { Box::from_raw(self.subclass_ptr as *mut SubclassData) };
                 let _ = unsafe { UiaDisconnectProvider(&data.root) };
             } else {
+                if !on_owner_thread {
+                    log::debug!("picker uia: handle dropped off owning thread; deferring subclass removal to WM_NCDESTROY");
+                }
                 let _ = unsafe { UiaDisconnectProvider(&self.root) };
             }
         }
@@ -510,6 +519,10 @@ impl Drop for PickerUiaHandle {
 /// the file name or invokes Accept / Cancel, so the caller can push into an async channel without polling.
 pub fn attach(hwnd: isize, cfg: PickerUiaConfig, on_cmd: impl Fn(PickerUiaCmd) + Send + Sync + 'static) -> Option<PickerUiaHandle> {
     if hwnd == 0 {
+        return None;
+    }
+    let owner_thread = unsafe { GetWindowThreadProcessId(HWND(hwnd as *mut c_void), None) };
+    if owner_thread == 0 || unsafe { GetCurrentThreadId() } != owner_thread {
         return None;
     }
     let state = Arc::new(SharedState {
@@ -530,7 +543,7 @@ pub fn attach(hwnd: isize, cfg: PickerUiaConfig, on_cmd: impl Fn(PickerUiaCmd) +
         unsafe { drop(Box::from_raw(ptr as *mut SubclassData)) };
         return None;
     }
-    Some(PickerUiaHandle { hwnd, state, root, subclass_ptr: ptr })
+    Some(PickerUiaHandle { hwnd, owner_thread, state, root, subclass_ptr: ptr })
 }
 
 #[cfg(test)]

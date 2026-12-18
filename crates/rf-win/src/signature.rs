@@ -191,9 +191,15 @@ unsafe fn parse_signer(msg: *const c_void, store: HCERTSTORE) -> Option<(Signatu
     unsafe {
         let mut len = 0u32;
         CryptMsgGetParam(msg, CMSG_SIGNER_INFO_PARAM, 0, None, &mut len).ok()?;
+        if (len as usize) < std::mem::size_of::<CMSG_SIGNER_INFO>() {
+            return None;
+        }
         // u64 words so the CMSG_SIGNER_INFO inside is properly aligned
         let mut buf = vec![0u64; (len as usize).div_ceil(8)];
         CryptMsgGetParam(msg, CMSG_SIGNER_INFO_PARAM, 0, Some(buf.as_mut_ptr().cast()), &mut len).ok()?;
+        if (len as usize) < std::mem::size_of::<CMSG_SIGNER_INFO>() {
+            return None;
+        }
         let info = &*(buf.as_ptr() as *const CMSG_SIGNER_INFO);
 
         let mut sig = Signature { digest: digest_name(&oid_text(info.HashAlgorithm.pszObjId.0)), ..Default::default() };
