@@ -713,6 +713,14 @@ mod linux_tests {
     #[test]
     fn a_delete_that_fails_is_reported_and_the_item_stays_listed() {
         use std::os::unix::fs::PermissionsExt;
+        // root ignores the permission bits this test relies on, so it cannot
+        // make the delete fail; the test still runs for everyone else
+        let uid = fs::read_to_string("/proc/self/status").ok().and_then(|s| {
+            s.lines().find(|l| l.starts_with("Uid:")).and_then(|l| l.split_whitespace().nth(1)).and_then(|n| n.parse::<u32>().ok())
+        });
+        if uid == Some(0) {
+            return;
+        }
         let (trash, root) = test_trash("delete-fails");
         let file = root.join("stuck.txt");
         write_file(&file, "stuck");
