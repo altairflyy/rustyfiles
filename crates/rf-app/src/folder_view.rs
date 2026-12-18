@@ -4277,8 +4277,11 @@ impl FolderView {
                             self.error = Some(t!("SFTP server is waiting for an answer").to_string());
                             cx.emit(FolderEvent::SftpQuestion(q));
                         } else if e != "İptal edildi" {
+                            let no_media = rf_win::ListError::is_no_media_text(&e);
                             self.error = Some(e);
-                            self.offer_bitlocker_unlock(cx);
+                            if !no_media {
+                                self.offer_bitlocker_unlock(cx);
+                            }
                         }
                     }
                 }
@@ -10282,7 +10285,21 @@ impl FolderView {
         // Details and Grid get a scrollbar over the list (Columns has one list per column).
         let mut list_body = false;
         let body: AnyElement = if let Some(err) = &self.error {
-            empty_state(p, L::TriangleAlert, crate::i18n::td(err), t!("Klasör açılamadı")).into_any_element()
+            if rf_win::ListError::is_no_media_text(err) {
+                let is_optical = self.location().path().and_then(|path| path.to_str()).and_then(|s| {
+                    let s = s.strip_prefix(r"\\?\").unwrap_or(s);
+                    let mut chars = s.chars();
+                    let l = chars.next()?;
+                    (chars.next() == Some(':')).then_some(l)
+                }).is_some_and(|l| {
+                    self.places.read(cx).drives.iter().any(|d| d.kind == rf_win::DriveKind::Optical && d.letter.eq_ignore_ascii_case(&l))
+                });
+                let icon = if is_optical { L::Disc3 } else { L::Usb };
+                let sub = if is_optical { t!("Bir disk takın") } else { t!("Bir disk veya bellek kartı takın") };
+                empty_state(p, icon, crate::i18n::td(err), sub).into_any_element()
+            } else {
+                empty_state(p, L::TriangleAlert, crate::i18n::td(err), t!("Klasör açılamadı")).into_any_element()
+            }
         } else if shown == 0 && self.loading && self.load_started.elapsed() >= SLOW_LOAD {
             let text = self.search_stage.map_or_else(|| t!("Yükleniyor…").to_string(), |s| s.text().to_string());
             empty_state(p, L::LoaderCircle, text, "").into_any_element()

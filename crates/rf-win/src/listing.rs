@@ -24,6 +24,8 @@ pub enum ListError {
     InvalidName,
     #[error("Sürücü hazır değil")]
     NotReady,
+    #[error("Sürücüde medya yok")]
+    NoMedia,
     #[error("Ağ yolu bulunamadı")]
     NetworkPath,
     /// The share's server did not answer the quick question of [`crate::netprobe`] (asleep, off or gone).
@@ -33,6 +35,13 @@ pub enum ListError {
     Os(u32),
     #[error("İptal edildi")]
     Cancelled,
+}
+
+impl ListError {
+    /// Whether `text` is the display string of [`ListError::NoMedia`] (avoids allocating per frame).
+    pub fn is_no_media_text(text: &str) -> bool {
+        text == "Sürücüde medya yok"
+    }
 }
 
 /// Enumerates `dir` with the fastest Win32 path (basic info, large fetch) and streams entries
@@ -111,14 +120,14 @@ fn list_dir_here(
             // parameter" for a root that does hold files: the roots of E: and F: on a Windows 10 PC opened as "Listing error code
             // 18" while their folders opened by path (issue 3729). Asked once more the plain way before anything is concluded.
             if !asks_again_plainly(err.0) {
-                return find_failure(err.0, is_drive_root(dir));
+                return classify_find_failure(dir, err.0);
             }
             let again = unsafe { FindFirstFileExW(PCWSTR(pattern.as_ptr()), FindExInfoStandard, &mut data as *mut _ as *mut _, FindExSearchNameMatch, None, FIND_FIRST_EX_FLAGS(0)) };
             match again {
                 Ok(h) => h,
                 Err(_) => {
                     let err = unsafe { GetLastError() };
-                    return find_failure(err.0, is_drive_root(dir));
+                    return classify_find_failure(dir, err.0);
                 }
             }
         }
@@ -259,8 +268,23 @@ fn asks_again_plainly(code: u32) -> bool {
     matches!(code, 18 | 87 | 50 | 1)
 }
 
+/// Classifies a failed `FindFirstFileExW` on `dir`, checking whether an optical or removable drive
+/// has no media loaded only for the error codes that can mean empty media.
+fn classify_find_failure(dir: &Path, code: u32) -> Result<usize, ListError> {
+    let drive_root = is_drive_root(dir);
+    let no_media = match code {
+        21 => drive_letter(dir).is_some_and(|l| matches!(crate::drives::kind_of(l), crate::drives::DriveKind::Optical | crate::drives::DriveKind::Removable)),
+        87 if drive_root => drive_letter(dir).is_some_and(|l| {
+            matches!(crate::drives::kind_of(l), crate::drives::DriveKind::Optical | crate::drives::DriveKind::Removable)
+                && crate::drives::has_no_media(l)
+        }),
+        _ => false,
+    };
+    find_failure(code, drive_root, no_media)
+}
+
 /// What a failed `FindFirstFileExW` on `dir` means for the listing: an empty folder (`Ok(0)`) or an error.
-fn find_failure(code: u32, drive_root: bool) -> Result<usize, ListError> {
+fn find_failure(code: u32, drive_root: bool, no_media: bool) -> Result<usize, ListError> {
     Err(match code {
         // ERROR_FILE_NOT_FOUND: an empty root. ERROR_NO_MORE_FILES: the same said another way (some volumes, issue 3729); it is
         // the end of a listing, never a failure.
@@ -272,12 +296,25 @@ fn find_failure(code: u32, drive_root: bool) -> Result<usize, ListError> {
         5 => ListError::AccessDenied,  // ERROR_ACCESS_DENIED
         // ERROR_INVALID_NAME / ERROR_DIRECTORY / ERROR_BAD_PATHNAME
         123 | 267 | 161 => ListError::InvalidName,
-        // ERROR_NOT_READY (empty card reader, ejected disc) / ERROR_DEV_NOT_EXIST
+        // Empty CD/DVD drive, USB floppy, or empty card-reader slot: ERROR_NO_MEDIA_IN_DRIVE (1112),
+        // ERROR_NOT_READY (21), or ERROR_INVALID_PARAMETER (87) on the root of an optical/removable drive with no media
+        1112 => ListError::NoMedia,
+        21 if no_media => ListError::NoMedia,
+        87 if drive_root && no_media => ListError::NoMedia,
+        // ERROR_NOT_READY (non-removable device not ready) / ERROR_DEV_NOT_EXIST
         21 | 55 => ListError::NotReady,
         // ERROR_BAD_NETPATH / ERROR_BAD_NET_NAME / ERROR_NETWORK_UNREACHABLE / ERROR_LOGON_FAILURE…
         53 | 67 | 1231 | 1222 | 64 => ListError::NetworkPath,
         e => ListError::Os(e),
     })
+}
+
+/// The drive letter of a local path (`D:\`, `D:\sub`, `\\?\D:\`), if it has one.
+fn drive_letter(dir: &Path) -> Option<char> {
+    let s = dir.to_string_lossy();
+    let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    let b = s.as_bytes();
+    (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':').then(|| (b[0] as char).to_ascii_uppercase())
 }
 
 /// `C:\` (also `\\?\C:\`): the top of a drive.
@@ -310,19 +347,40 @@ mod tests {
     /// elsewhere is a real error.
     #[test]
     fn a_blank_disc_is_an_empty_drive() {
-        assert_eq!(find_failure(1, true).ok(), Some(0));
-        assert_eq!(find_failure(1005, true).ok(), Some(0));
-        assert!(matches!(find_failure(1, false), Err(ListError::Os(1))));
-        assert!(matches!(find_failure(21, true), Err(ListError::NotReady)));
-        assert_eq!(find_failure(2, false).ok(), Some(0));
+        assert_eq!(find_failure(1, true, false).ok(), Some(0));
+        assert_eq!(find_failure(1005, true, false).ok(), Some(0));
+        assert!(matches!(find_failure(1, false, false), Err(ListError::Os(1))));
+        assert!(matches!(find_failure(21, true, false), Err(ListError::NotReady)));
+        assert_eq!(find_failure(2, false, false).ok(), Some(0));
         // issue 3729: "no more files" at the first look is an empty folder, on a root or anywhere, never "Listing error code 18";
         // and it, like a file system that does not know the quick form of the call, is asked once more the plain way first
-        assert_eq!(find_failure(18, true).ok(), Some(0));
-        assert_eq!(find_failure(18, false).ok(), Some(0));
+        assert_eq!(find_failure(18, true, false).ok(), Some(0));
+        assert_eq!(find_failure(18, false, false).ok(), Some(0));
         assert!(super::asks_again_plainly(18) && super::asks_again_plainly(87) && super::asks_again_plainly(50) && super::asks_again_plainly(1));
         assert!(!super::asks_again_plainly(5) && !super::asks_again_plainly(3) && !super::asks_again_plainly(2));
         assert!(is_drive_root(Path::new("E:")) && is_drive_root(Path::new(r"E:\")) && is_drive_root(Path::new(r"\\?\E:\")));
         assert!(!is_drive_root(Path::new(r"E:\a")) && !is_drive_root(Path::new(r"\\server\share")));
+    }
+
+    /// Optical drives, USB floppies and empty card-reader slots with no media report `NoMedia`
+    /// instead of a raw `Listing error (code 87)` or a generic `NotReady`; non-removable drives
+    /// and non-root code 87 errors keep their original classification.
+    #[test]
+    fn an_empty_removable_or_optical_drive_reports_no_media() {
+        assert!(matches!(find_failure(1112, true, false), Err(ListError::NoMedia)));
+        assert!(matches!(find_failure(1112, false, false), Err(ListError::NoMedia)));
+        assert!(matches!(find_failure(21, true, true), Err(ListError::NoMedia)));
+        assert!(matches!(find_failure(21, false, true), Err(ListError::NoMedia)));
+        assert!(matches!(find_failure(87, true, true), Err(ListError::NoMedia)));
+        assert!(matches!(find_failure(87, false, true), Err(ListError::Os(87))));
+        assert!(matches!(find_failure(87, true, false), Err(ListError::Os(87))));
+        assert!(matches!(find_failure(21, true, false), Err(ListError::NotReady)));
+        assert!(ListError::is_no_media_text(&ListError::NoMedia.to_string()));
+        assert!(!ListError::is_no_media_text(&ListError::NotReady.to_string()));
+        assert_eq!(drive_letter(Path::new("d:")), Some('D'));
+        assert_eq!(drive_letter(Path::new(r"D:\")), Some('D'));
+        assert_eq!(drive_letter(Path::new(r"\\?\d:\sub")), Some('D'));
+        assert_eq!(drive_letter(Path::new(r"\\server\share")), None);
     }
 
     /// Issue 1719: Huawei Family Storage marks its folders only with a Cloud Files tag (`0x9000601a`, attributes 0x410), with none

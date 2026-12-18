@@ -1346,7 +1346,16 @@ pub fn main() {
         } else {
             // a network server root (\\nas) isn't a "directory" to Rust, but we browse its shares
             // (an FTP address is browsed here too: it went to Explorer)
-            let server = rf_win::network::server_root(std::path::Path::new(&arg)).is_some() || rf_win::ftp::is_remote(std::path::Path::new(&arg));
+            // an empty optical or removable drive root (e.g. D:\) also answers is_dir() == false: keep
+            // it here so we show the no-media view instead of handing it to Explorer's "Insert disk" box
+            let present_drive_root = {
+                let s = arg.strip_prefix(r"\\?\").unwrap_or(&arg);
+                let b = s.trim_end_matches(['\\', '/']).as_bytes();
+                b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && rf_win::drives::letter_present(b[0] as char)
+            };
+            let server = rf_win::network::server_root(std::path::Path::new(&arg)).is_some()
+                || rf_win::ftp::is_remote(std::path::Path::new(&arg))
+                || present_drive_root;
             let is_dir = if shell_namespace {
                 Some(false)
             } else if server {

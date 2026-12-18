@@ -451,6 +451,9 @@ pub const EN: &[(&str, &str)] = &[
     ("Dosya adı şu karakterleri içeremez: \\ / : * ? \" < > | ve nokta ile bitemez.", "A file name can't contain any of these characters: \\ / : * ? \" < > | and can't end with a period."),
     ("Geçersiz klasör adı", "Invalid folder name"),
     ("Sürücü hazır değil", "The drive is not ready"),
+    ("Sürücüde medya yok", "No media in drive"),
+    ("Bir disk takın", "Insert a disc"),
+    ("Bir disk veya bellek kartı takın", "Insert a disc or memory card"),
     ("Listeleme hatası", "Listing error"),
     ("kod", "code"),
     // FTP's reasons (rf_win::ftp::wininet_message), shown after the step that failed: "InternetConnect: zaman aşımı" (issue 376)

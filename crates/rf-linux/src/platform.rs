@@ -3426,10 +3426,17 @@ pub mod listing {
         AccessDenied,
         InvalidName,
         NotReady,
+        NoMedia,
         NetworkPath,
         ServerSilent,
         Os(u32),
         Cancelled,
+    }
+
+    impl ListError {
+        pub fn is_no_media_text(text: &str) -> bool {
+            text == "no media in drive"
+        }
     }
 
     impl std::fmt::Display for ListError {
@@ -3439,6 +3446,7 @@ pub mod listing {
                 Self::AccessDenied => f.write_str("access denied"),
                 Self::InvalidName => f.write_str("invalid name"),
                 Self::NotReady => f.write_str("not ready"),
+                Self::NoMedia => f.write_str("no media in drive"),
                 Self::NetworkPath => f.write_str("network path"),
                 Self::ServerSilent => f.write_str("server did not answer"),
                 Self::Os(code) => write!(f, "OS error {code}"),
