@@ -3554,6 +3554,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Aygıt yeniden bağlanamadı", "The device could not be reconnected"),
     // USB stop hotkey (#3065 follow-up): Settings cards on the HyperSearch page
     ("USB sürücüsünü zorla durdur / yeniden bağla", "Force-stop the USB drive / reconnect it"),
+    ("HyperSearch kısayolu", "HyperSearch shortcut"),
+    ("USB sürücüsünü durdurma kısayolu", "Shortcut to stop the USB drive"),
     ("Kısayol ilk çıkarılabilir USB sürücüsünü zorla durdurur; durdurulmuş bir sürücü varsa onu yeniden bağlar. Zorla durdurma yönetici yardımcısını ister", "The shortcut force-stops the first removable USB drive; if a drive is stopped it reconnects it instead. Force-stopping needs the administrator helper"),
     ("Kısayol seçin", "Choose a shortcut"),
     // Restart and shut down without asking first (issue 3196)
