@@ -1851,6 +1851,8 @@ pub struct FolderView {
     home_groups: Vec<HomeGroup>,
     /// Where the arrow keys left `home_selected` (group, tile): the same folder can be on Home twice (pinned and recent).
     home_at: Option<(usize, usize)>,
+    /// Home's scrolling page, tracked so that the scrollbar can show and follow where it is.
+    home_scroll: ScrollHandle,
     /// Home's Recent filters: created within (any / a day / a week / a month) and size bucket.
     recent_when: RecentWhen,
     recent_size: RecentSize,
@@ -2312,6 +2314,7 @@ impl FolderView {
             home_selected: None,
             home_groups: Vec::new(),
             home_at: None,
+            home_scroll: ScrollHandle::new(),
             recent_when: RecentWhen::Any,
             recent_size: RecentSize::Any,
             recent_sort: RecentSort::Opened,
@@ -11648,11 +11651,18 @@ impl FolderView {
         )
         .absolute()
         .size_full();
+        // The page scrolls inside a box of its own so that the scrollbar can lie over it (the page used to have none: `overflow_y_scroll`
+        // draws nothing by itself, and the bar was attached to the lists and the Settings page only). Always drawn while the page is
+        // taller than the window, as on the Settings page (issue 3175): like it, Home is a page that is a wheel turn away from more,
+        // not a list, and a bar that shows only while scrolling says nothing of that. Not when Settings → "Show scrollbar" is off.
+        let scrollbar = cx.global::<crate::settings::Settings>().show_scrollbar.then(|| Scrollbar::vertical(&self.home_scroll).id("home-scrollbar").mode(ScrollbarMode::Always));
+        div().id("home-page").size_full().relative().child(
         div()
             .id("home")
             .size_full()
             .relative()
             .overflow_y_scroll()
+            .track_scroll(&self.home_scroll)
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
@@ -11775,8 +11785,10 @@ impl FolderView {
                             })
                             .when(has_recent, |d| d.child(recent_list))
                     }),
-            )
-            .into_any_element()
+            ),
+        )
+        .children(scrollbar)
+        .into_any_element()
     }
 }
 
