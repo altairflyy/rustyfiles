@@ -9340,6 +9340,8 @@ impl FolderView {
         // the marks of a compared split tab (Shift+F2)
         let compare_marks = self.compare_marks(cx);
         let mut shown: Option<(usize, usize)> = None;
+        let this_pc_windows_icons = cx.global::<crate::settings::Settings>().windows_file_explorer_theme
+            && matches!(self.location(), Location::Shell { parsing, .. } if parsing.eq_ignore_ascii_case(rf_win::shellfolder::THIS_PC));
         let mut out = Vec::with_capacity(range.len());
         for r in range {
             let vi = if grouped {
@@ -9407,7 +9409,19 @@ impl FolderView {
             // (hidden, a cloud file not on this PC, or cut: issue 201)
             let dim = e.is_hidden() || e.is_cloud_placeholder() || (crate::cut_marks::any() && self.path_of(ei).is_some_and(|p| crate::cut_marks::is_cut(&p)));
             let name: SharedString = crate::rtl::display_text(&self.row_label(e, ext, renamed.as_ref())).into();
-            let shell_icon = parent.and_then(|d| self.images.update(cx, |c, cx| c.icon(&d, e, cx)));
+            // A drive root has no parent; use the same cached icon request as its sidebar row.
+            let drive_icon = this_pc_windows_icons
+                .then(|| self.shell_items.get(ei as usize))
+                .flatten()
+                .filter(|item| item.is_folder)
+                .and_then(|item| {
+                    this_pc_drive_icon_name(item.fs_path.as_deref()?, &self.places.read(cx).drives).map(str::to_owned)
+                });
+            let shell_icon = if let Some(root) = drive_icon {
+                self.images.update(cx, |c, cx| c.shell_icon_ui(&root, 16, cx))
+            } else {
+                parent.and_then(|d| self.images.update(cx, |c, cx| c.icon(&d, e, cx)))
+            };
             let overlay = self.overlay_of(ei, px(16.), cx);
             let e = &self.entries[ei as usize];
             let git_state = self.git.as_ref().and_then(|g| rf_win::git::state_for_child(g, self.parent_of(ei)?, &e.name));
@@ -12210,6 +12224,18 @@ fn same_root(root: &Path, path: &Path) -> bool {
     let norm = |p: &Path| p.to_string_lossy().trim_end_matches('\\').to_ascii_uppercase();
     let r = norm(root);
     r.len() == 2 && r.ends_with(':') && r == norm(path)
+}
+
+/// The cached drive to use for a This PC row, spelled as in the sidebar so both share the icon request.
+fn this_pc_drive_icon_name<'a>(path: &Path, listed: &'a [rf_win::drives::Drive]) -> Option<&'a str> {
+    let name = path.to_str()?;
+    let name = name.strip_prefix(r"\\?\").unwrap_or(name);
+    let [letter, b':', b'\\'] = name.as_bytes() else { return None };
+    if !letter.is_ascii_alphabetic() {
+        return None;
+    }
+    listed.iter().filter(|drive| !drive.no_media).filter_map(|drive| drive.root.to_str())
+        .find(|root| root.eq_ignore_ascii_case(name))
 }
 
 fn empty_state(p: &Palette, icon: L, title: String, sub: &'static str) -> impl IntoElement {
