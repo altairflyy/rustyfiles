@@ -300,6 +300,19 @@ pub fn hand_foreground(owner: isize) -> (isize, bool) {
     }
 }
 
+/// Whether a WM_CLOSE for `hwnd` is waiting in its thread's queue (the window is about to go). Only the thread that owns the window
+/// can look into its queue: call it from the UI thread.
+pub fn close_pending(hwnd: isize) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{MSG, PM_NOREMOVE, PeekMessageW, WM_CLOSE};
+    if hwnd == 0 {
+        return false;
+    }
+    let mut msg = MSG::default();
+    // SAFETY: a look into the queue of a window of this thread; nothing is removed.
+    unsafe { PeekMessageW(&mut msg, Some(HWND(hwnd as *mut _)), WM_CLOSE, WM_CLOSE, PM_NOREMOVE) }.as_bool()
+}
+
 pub fn reveal_workspace(hwnd: isize) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SW_SHOW, ShowWindowAsync};

@@ -78,6 +78,14 @@ pub(crate) fn settle(cx: &mut App, switcher_preview: bool) {
     if let Some(took) = crate::workspace::close_took().filter(|t| t.as_millis() >= 300) {
         log::warn!("close: the last window was gone {} ms after it was asked to close", took.as_millis());
     }
+    // The window that was shown for a request from another process has gone within moments: that was the close the request raced
+    // with (see `workspace::take_recent_request`), not the user's. The request gets a window of its own.
+    if !switcher_preview && !crate::background::one_shot() && !crate::background::quitting() && crate::workspace::take_recent_request() {
+        log::info!("last window: the window that served a request closed at once; opening another one for it");
+        if crate::open_main_window_in_front_with_start(crate::workspace::WindowStart::Default, None, cx).is_some() {
+            return;
+        }
+    }
     crate::hover_tip::shutdown(cx);
     // menus / flyouts left behind go too
     for w in cx.windows() {
