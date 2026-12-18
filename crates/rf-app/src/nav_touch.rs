@@ -329,6 +329,18 @@ mod tests {
         assert!(offenders("match rf_win::localized::label_if_known(&acc) {").is_empty());
     }
 
+    /// Opening a file on a slow share must not touch the disk before or after the background archive probe.
+    #[test]
+    fn opening_a_file_checks_its_archive_path_off_the_ui_thread() {
+        let body = body_of(include_str!("folder_view.rs"), "pub(crate) fn open_in_background_sorted(");
+        let (before, tail) = body.split_once("cx.background_executor().spawn(").expect("archive probe must run in the background");
+        let (probe, after) = tail.split_once("}).await").expect("find the end of the archive probe");
+        assert!(offenders(probe).contains(&".exists()"));
+        assert!(offenders(probe).contains(&"archive_view::split("));
+        let bad = offenders(&format!("{before}{after}"));
+        assert!(bad.is_empty(), "opening a file asks the disk on the UI thread with {bad:?}");
+    }
+
     /// The functions a click on a place walks through before the first frame of the new folder, and the ones that draw that
     /// frame, are read as text: none of them may ask the disk by itself, nor call a helper that does (the listing, the git status,
     /// the watcher's handle and the localized names are made on other threads, and come back as an update).

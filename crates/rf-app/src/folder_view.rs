@@ -12777,12 +12777,27 @@ pub(crate) fn open_in_background(path: PathBuf, cx: &mut App) {
 
 /// [`open_in_background`] for a file of a list sorted this way: an app that walks the file's folder (Photos) walks it in this order.
 pub(crate) fn open_in_background_sorted(path: PathBuf, key: SortKey, ascending: bool, cx: &mut App) {
-    // (the name test first: it costs nothing, and `exists` on a place that has to wake up holds the UI thread)
-    if !rf_win::ftp::is_remote(&path) && crate::nav_touch::may_hold_archive(&path) && !path.exists() && crate::archive_view::split(&path).is_some() {
-        // an item inside an archive: extract just it (Status Center), open the real file
-        crate::archive_view::open_items(cx, vec![path]);
+    // Even a real folder can be named like an archive. On a slow share, finding out whether the selected item
+    // exists or needs extracting must not hold the UI thread.
+    if !rf_win::ftp::is_remote(&path) && crate::nav_touch::may_hold_archive(&path) {
+        cx.spawn(async move |cx| {
+            let (path, in_archive) = cx.background_executor().spawn(async move {
+                let in_archive = !path.exists() && crate::archive_view::split(&path).is_some();
+                (path, in_archive)
+            }).await;
+            if in_archive {
+                // an item inside an archive: extract just it (Status Center), open the real file
+                let _ = cx.update(|cx| crate::archive_view::open_items(cx, vec![path]));
+            } else {
+                open_regular_file_in_background(path, key, ascending);
+            }
+        }).detach();
         return;
     }
+    open_regular_file_in_background(path, key, ascending);
+}
+
+fn open_regular_file_in_background(path: PathBuf, key: SortKey, ascending: bool) {
     std::thread::spawn(move || {
         // FTP: download to a temp copy, then open that
         let own = !rf_win::ftp::is_remote(&path);
