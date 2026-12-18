@@ -1832,6 +1832,17 @@ pub(crate) fn can_restore_win_e_session(prefs: &crate::settings::Settings) -> bo
     prefs.run_in_background && prefs.startup == crate::settings::StartupPref::Continue && !prefs.session_tabs.is_empty()
 }
 
+/// Only Win+E should inherit the explicit new-tab folder. Keep Explorer's
+/// Home/This PC choice as the fallback, and leave explicit shell paths alone.
+pub(crate) fn win_e_folder(msg: &str, prefs: &crate::settings::Settings) -> Option<Location> {
+    if msg.trim() != WIN_E_ARG { return None; }
+    startup_folder(prefs).map(Location::Path)
+}
+
+fn forwarded_launch(msg: &str, prefs: &crate::settings::Settings) -> (Location, Option<String>) {
+    win_e_folder(msg, prefs).map_or_else(|| parse_launch(msg), |folder| (folder, None))
+}
+
 pub(crate) fn startup_folder(prefs: &crate::settings::Settings) -> Option<PathBuf> {
     if prefs.startup != crate::settings::StartupPref::NewTab
         || prefs.new_tab_opens != crate::settings::NewTabOpens::Folder
@@ -1968,7 +1979,7 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
     let (loc, select) = if msg.trim().is_empty() {
         (untargeted_launch_tab(cx.global::<crate::settings::Settings>()), None)
     } else {
-        parse_launch(&msg)
+        forwarded_launch(&msg, cx.global::<crate::settings::Settings>())
     };
     // the folder is read while its window or tab is made: the view takes the reading over (launch_prefetch)
     if let Location::Path(p) = &loc {
@@ -2367,9 +2378,9 @@ impl Workspace {
             cx.spawn_in(window, async move |this, cx| {
                 use futures::StreamExt;
                 while let Some(msg) = rx.next().await {
-                    let (loc, select) = parse_launch(&msg);
                     let ok = this
                         .update_in(cx, |ws, window, cx| {
+                            let (loc, select) = forwarded_launch(&msg, cx.global::<crate::settings::Settings>());
                             ws.open_tab_selecting(loc, select, window, cx);
                             window.activate_window();
                         })
@@ -12894,6 +12905,9 @@ mod launch_tests {
         prefs.new_tab_opens = NewTabOpens::Folder;
         prefs.new_tab_folder = dir.to_string_lossy().into_owned();
         assert_eq!(startup_folder(&prefs), Some(dir.clone()));
+        assert_eq!(super::forwarded_launch(WIN_E_ARG, &prefs), (Location::Path(dir.clone()), None));
+        assert_eq!(super::win_e_folder(WIN_E_PLACE, &prefs), None);
+        assert_eq!(super::win_e_folder(r"C:\Docs", &prefs), None);
 
         let home_clsid = "shell:::{f874310e-b6b7-47dc-bc84-b9e6b38f5903}";
         assert_eq!(launch_window_start("", false, Location::Home, &prefs), WindowStart::Default);
@@ -12913,13 +12927,16 @@ mod launch_tests {
 
         prefs.new_tab_folder = r"\\nonexistent-server\share".into();
         assert_eq!(startup_folder(&prefs), None);
+        assert_eq!(super::win_e_folder(WIN_E_ARG, &prefs), None);
 
         prefs.new_tab_folder = dir.join("does-not-exist").to_string_lossy().into_owned();
         assert_eq!(startup_folder(&prefs), None);
+        assert_eq!(super::win_e_folder(WIN_E_ARG, &prefs), None);
 
         prefs.new_tab_folder = dir.to_string_lossy().into_owned();
         prefs.startup = StartupPref::Continue;
         assert_eq!(startup_folder(&prefs), None);
+        assert_eq!(super::win_e_folder(WIN_E_ARG, &prefs), None);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

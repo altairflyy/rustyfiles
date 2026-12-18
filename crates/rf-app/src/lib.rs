@@ -1733,7 +1733,9 @@ pub fn main() {
                 installer::count_start(cx);
                 donate::refresh();
                 start_mark("opening the window");
-                let start = if explicit_this_pc {
+                let start = if win_e {
+                    workspace::win_e_folder(workspace::WIN_E_ARG, cx.global::<settings::Settings>()).or(start)
+                } else if explicit_this_pc {
                     start
                 } else {
                     start.filter(|l| !(*l == Location::Home && workspace::startup_folder(cx.global::<settings::Settings>()).is_some()))
