@@ -4725,6 +4725,9 @@ impl FolderView {
 
     pub fn set_group(&mut self, g: GroupBy, cx: &mut Context<Self>) {
         self.props_drop_group();
+        if let Some((_, waiting)) = &mut self.pending_layout_properties {
+            *waiting = None; // an explicit Group by choice supersedes the saved one
+        }
         self.group = g;
         self.collapsed.clear();
         if g == GroupBy::Tag {
@@ -4853,7 +4856,10 @@ impl FolderView {
     /// Per-folder memory: the user changed the view, sort or grouping of this folder.
     fn remember_layout(&mut self, cx: &mut Context<Self>) {
         self.adaptive_pending = false;
-        self.pending_layout_properties = None;
+        // A size or view change can arrive while the saved property group is waiting for its rows.
+        // Keep it available both for this write and for restore_layout_properties.
+        self.pending_layout_properties = self.pending_layout_properties.take()
+            .and_then(|(_, group)| group.map(|name| (None, Some(name))));
         // "the same layout in all folders": one layout, kept for every new tab and the next start (Threads report: the size went back
         // to the second step after a restart; nothing was saved at all)
         if cx.global::<crate::settings::Settings>().sync_layout {
