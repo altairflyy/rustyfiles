@@ -13,7 +13,7 @@ VER="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
 # RPM orders a pre-release before the final release with '~' (1.3.0~beta.1 < 1.3.0).
 RPMVER="${VER/-/\~}"
 
-cargo build --release -p rf-app --bin rustyfiles --bin directlook
+cargo build --release --locked -p rf-app --bin rustyfiles --bin directlook
 
 TOP="$ROOT/target/linux-rpm/rpmbuild"
 rm -rf "$TOP"

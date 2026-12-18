@@ -11,7 +11,7 @@ VER="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
 # Debian versions order a pre-release before the final release with '~' (1.3.0~beta.1 < 1.3.0).
 DEBVER="${VER/-/\~}"
 
-cargo build --release -p rf-app --bin rustyfiles --bin directlook
+cargo build --release --locked -p rf-app --bin rustyfiles --bin directlook
 
 OUT_DIR="$ROOT/target/linux-deb"
 STAGE="$OUT_DIR/rustyfiles_${DEBVER}_amd64"
@@ -45,8 +45,6 @@ Homepage: https://github.com/gelenmedya/rustyfiles
 Description: A file manager that never waits on the disk
   Tabs, dual panes, archives that open like folders and a preview on Space.
   Written from scratch in Rust, for Windows and macOS; Linux port in progress.
-  .
-  This package was built locally from the upstream main branch.
 EOF
 
 dpkg-deb --root-owner-group --build "$STAGE" "$OUT_DIR/rustyfiles_${DEBVER}_amd64.deb"

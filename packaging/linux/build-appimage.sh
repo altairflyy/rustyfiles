@@ -24,7 +24,7 @@ if [ ! -f "$RUNTIME" ]; then
   curl -fsSL -o "$RUNTIME" "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64"
 fi
 
-cargo build --release -p rf-app --bin rustyfiles --bin directlook
+cargo build --release --locked -p rf-app --bin rustyfiles --bin directlook
 
 OUT_DIR="$ROOT/target/linux-appimage"
 APPDIR="$OUT_DIR/RustyFiles.AppDir"
