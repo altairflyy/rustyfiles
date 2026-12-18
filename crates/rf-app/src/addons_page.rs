@@ -935,7 +935,11 @@ fn addon_row(info: &AddonInfo, p: &Palette, cx: &mut App) -> AnyElement {
                         .child(div().flex_shrink_0().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(info.name.clone()))
                         .child(badges),
                 )
-                .child(div().text_xs().text_color(p.text_secondary).truncate().child(summary(info))),
+                // (one line with an ellipsis while the row is closed; opened, the whole sentence, on as many lines as it takes: issue 3643)
+                .child({
+                    let line = div().text_xs().text_color(p.text_secondary);
+                    if open { line } else { line.truncate() }.child(summary(info))
+                }),
         )
         .on_click(toggle);
 
