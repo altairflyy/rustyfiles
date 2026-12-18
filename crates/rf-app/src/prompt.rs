@@ -622,23 +622,36 @@ impl DialogView {
         }
     }
 
-    /// Moves the keyboard to the next (`step` 1) or the previous (-1) button, round. From the text box it goes to the first or the
-    /// last button, and the box gives up the keyboard. With a [`Body`] the round goes through its fields too.
-    fn step(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Keep Tab and Shift+Tab in a cycle through the fields and buttons. Arrows on the buttons
+    /// keep their existing movement, and arrows in a text box still belong to the text box.
+    fn step(&mut self, step: isize, via_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
         let n = self.buttons.len();
         if n == 0 {
             return;
         }
-        if let (Some(body), Some(ix)) = (self.body.as_ref(), self.keyed)
-            && ((step > 0 && ix + 1 == n) || (step < 0 && ix == 0))
-        {
-            let enter = body.enter.clone();
-            self.keyed = None;
-            enter(step > 0, window, cx);
-            cx.notify();
-            return;
+        // A user may have clicked in the field after navigating to a button.
+        let in_text = via_tab && (self.input.as_ref().is_some_and(|i| i.read(cx).focus_handle(cx).is_focused(window))
+            || self.textarea.as_ref().is_some_and(|t| t.read(cx).focus_handle(cx).is_focused(window)));
+        let from = self.keyed.filter(|_| !in_text);
+        if from.is_some_and(|ix| (step > 0 && ix + 1 == n) || (step < 0 && ix == 0)) {
+            if let Some(enter) = self.body.as_ref().map(|b| b.enter.clone()) {
+                self.keyed = None;
+                enter(step > 0, window, cx);
+                cx.notify();
+                return;
+            }
+            if via_tab && (self.input.is_some() || self.textarea.is_some()) {
+                self.keyed = None;
+                if let Some(t) = &self.textarea {
+                    t.update(cx, |s, cx| s.focus(window, cx));
+                } else if let Some(i) = &self.input {
+                    i.update(cx, |s, cx| s.focus(window, cx));
+                }
+                cx.notify();
+                return;
+            }
         }
-        self.keyed = Some(next_button(self.keyed, step, n));
+        self.keyed = Some(next_button(from, step, n));
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -793,8 +806,8 @@ impl Render for DialogView {
             .when_some(top, |d, t| d.items_start().pt(px(t)))
             .track_focus(&self.focus)
             .key_context(crate::actions::DIALOG_CTX)
-            .on_action(cx.listener(|this, _: &crate::actions::DialogNext, window, cx| this.step(1, window, cx)))
-            .on_action(cx.listener(|this, _: &crate::actions::DialogPrev, window, cx| this.step(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::DialogNext, window, cx| this.step(1, true, window, cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::DialogPrev, window, cx| this.step(-1, true, window, cx)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 // (the text box keeps its own keys while it has the keyboard, and so do a body's fields)
@@ -807,11 +820,11 @@ impl Render for DialogView {
                         cx.stop_propagation();
                     }
                     "left" | "up" if !in_box => {
-                        this.step(-1, window, cx);
+                        this.step(-1, false, window, cx);
                         cx.stop_propagation();
                     }
                     "right" | "down" if !in_box => {
-                        this.step(1, window, cx);
+                        this.step(1, false, window, cx);
                         cx.stop_propagation();
                     }
                     // (not a HELD Enter: the press that asked the question, still down, must not answer it)
