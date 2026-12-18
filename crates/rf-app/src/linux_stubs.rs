@@ -348,6 +348,14 @@ pub mod installer {
     pub const IMPORTANT_MARK: &str = "<!-- rustyfiles: important -->";
     pub fn window_app_id() -> &'static str { APP_ID }
 
+    pub const FORK_RELEASES_URL: &str = "https://github.com/altairflyy/rustyfiles/releases";
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum RepoOrigin {
+        Official,
+        Fork,
+    }
+
     #[derive(Debug, Clone, PartialEq, Eq, Default)]
     pub enum State {
         #[default]
@@ -359,6 +367,7 @@ pub mod installer {
         UpToDate,
         Available(String),
         Downloading(String, u8),
+        Preparing(String),
         Ready(String),
         Failed(String),
     }
@@ -367,7 +376,9 @@ pub mod installer {
     pub fn version() -> String { env!("CARGO_PKG_VERSION").to_string() }
     pub fn version_full() -> String { format!("{}-linux", env!("CARGO_PKG_VERSION")) }
     pub fn state() -> State { State::NotInstalled }
+    pub fn state_origin() -> Option<RepoOrigin> { None }
     pub fn set_beta_updates(_on: bool) {}
+    pub fn set_update_source(_pref: crate::settings::UpdateSourcePref) {}
     pub fn is_beta(_version: &str) -> bool { false }
     pub fn takes_betas(_switch_on: bool, _this_version: &str) -> bool { false }
     pub fn is_important(_version: &str) -> bool { false }

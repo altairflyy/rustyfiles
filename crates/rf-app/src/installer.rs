@@ -3,14 +3,22 @@
 //! A copy that wasn't installed by Velopack (a dev build, scripts/install.ps1) runs without
 //! updates.
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use velopack::sources::GithubSource;
-use velopack::{UpdateCheck, UpdateInfo, UpdateManager, VelopackApp};
+use velopack::bundle::Manifest;
+use velopack::sources::{GithubSource, UpdateSource};
+use velopack::{UpdateCheck, UpdateInfo, UpdateManager, VelopackApp, VelopackAsset, VelopackAssetFeed};
+
+use crate::settings::UpdateSourcePref;
 
 pub const REPO: &str = "https://github.com/gelenmedya/rustyfiles";
+pub const FORK_REPO: &str = "https://github.com/altairflyy/rustyfiles";
+pub const FORK_RELEASES_URL: &str = "https://github.com/altairflyy/rustyfiles/releases";
 /// AppUserModelID of the installed app (Velopack names shortcuts "velopack.<pack id>").
 pub const APP_ID: &str = "velopack.rustyfiles";
 
@@ -175,7 +183,28 @@ pub enum State {
     Failed(String),
 }
 
+/// Which repository provided the current update candidate or downloaded package.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepoOrigin {
+    Official,
+    Fork,
+}
+
+impl RepoOrigin {
+    fn repo_url(self) -> &'static str {
+        match self {
+            RepoOrigin::Official => REPO,
+            RepoOrigin::Fork => FORK_REPO,
+        }
+    }
+}
+
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+static STATE_ORIGIN: Mutex<Option<RepoOrigin>> = Mutex::new(None);
+
+pub fn state_origin() -> Option<RepoOrigin> {
+    *STATE_ORIGIN.lock().unwrap_or_else(|p| p.into_inner())
+}
 
 /// The downloaded version, when a release between this one and it is marked important (see [`IMPORTANT_MARK`]).
 static IMPORTANT: Mutex<Option<String>> = Mutex::new(None);
@@ -210,12 +239,16 @@ static IMPORTANCE_LEARNED: Mutex<Option<String>> = Mutex::new(None);
 /// Reads the latest releases' notes from GitHub and remembers whether the update to `target` is an important one. One request, only
 /// when an update was downloaded; on any failure the update is an ordinary one. Blocking. The same waiting version is asked about
 /// once. Every check used to spend one more GitHub call on notes it had already read (issue 3701).
-fn learn_importance(target: &str) {
-    if IMPORTANCE_LEARNED.lock().unwrap_or_else(|p| p.into_inner()).as_deref() == Some(target) {
+fn learn_importance(target: &str, origin: Option<RepoOrigin>) {
+    let resolved_origin = origin.unwrap_or_else(|| {
+        if update_source_pref() == UpdateSourcePref::Fork { RepoOrigin::Fork } else { RepoOrigin::Official }
+    });
+    let cache_key = format!("{resolved_origin:?}:{target}");
+    if IMPORTANCE_LEARNED.lock().unwrap_or_else(|p| p.into_inner()).as_deref() == Some(cache_key.as_str()) {
         return;
     }
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(8))).http_status_as_error(false).build().into();
-    let api = REPO.replace("https://github.com/", "https://api.github.com/repos/") + "/releases?per_page=15";
+    let api = resolved_origin.repo_url().replace("https://github.com/", "https://api.github.com/repos/") + "/releases?per_page=15";
     let answer = agent
         .get(api)
         .header("User-Agent", format!("rustyfiles/{}", version()))
@@ -239,12 +272,18 @@ fn learn_importance(target: &str) {
     }
     *IMPORTANT.lock().unwrap_or_else(|p| p.into_inner()) = important.then(|| target.to_string());
     if learned {
-        *IMPORTANCE_LEARNED.lock().unwrap_or_else(|p| p.into_inner()) = Some(target.to_string());
+        *IMPORTANCE_LEARNED.lock().unwrap_or_else(|p| p.into_inner()) = Some(cache_key);
     }
 }
+struct AvailableUpdate {
+    info: UpdateInfo,
+    um: UpdateManager,
+    origin: Option<RepoOrigin>,
+}
+
 static PENDING: Mutex<Option<UpdateInfo>> = Mutex::new(None);
 /// The update a check found and did not download (`State::Available`), for the About page's Download button.
-static AVAILABLE: Mutex<Option<UpdateInfo>> = Mutex::new(None);
+static AVAILABLE: Mutex<Option<AvailableUpdate>> = Mutex::new(None);
 
 pub fn state() -> State {
     STATE.lock().unwrap().clone().unwrap_or(State::Idle)
@@ -299,10 +338,35 @@ fn fake_download() {
 
 /// The beta switch of the settings (About page), as the update checks read it: they run off the UI thread and cannot ask the
 /// settings themselves. Set at start and before every check.
-static BETAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static BETAS: AtomicBool = AtomicBool::new(false);
+static UPDATE_SOURCE: AtomicU8 = AtomicU8::new(0);
 
 pub fn set_beta_updates(on: bool) {
-    BETAS.store(on, std::sync::atomic::Ordering::Relaxed);
+    BETAS.store(on, Ordering::Relaxed);
+}
+
+fn update_source_pref() -> UpdateSourcePref {
+    match UPDATE_SOURCE.load(Ordering::Relaxed) {
+        1 => UpdateSourcePref::Fork,
+        2 => UpdateSourcePref::Both,
+        _ => UpdateSourcePref::Official,
+    }
+}
+
+pub fn set_update_source(pref: UpdateSourcePref) {
+    let next = match pref {
+        UpdateSourcePref::Official => 0,
+        UpdateSourcePref::Fork => 1,
+        UpdateSourcePref::Both => 2,
+    };
+    let prev = UPDATE_SOURCE.swap(next, Ordering::Relaxed);
+    if prev != next {
+        *AVAILABLE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        if matches!(state(), State::Available(_) | State::UpToDate | State::Failed(_)) {
+            *STATE_ORIGIN.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            set(State::Idle);
+        }
+    }
 }
 
 /// Whether a version is a beta: it has a pre-release part ("0.7.0-beta.1"; build metadata after a plus does not count). Pure.
@@ -318,9 +382,325 @@ pub fn takes_betas(switch_on: bool, this_version: &str) -> bool {
     switch_on || is_beta(this_version)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PreId {
+    Numeric(u64),
+    AlphaNum(String),
+}
+
+impl Ord for PreId {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (PreId::Numeric(a), PreId::Numeric(b)) => a.cmp(b),
+            (PreId::Numeric(_), PreId::AlphaNum(_)) => std::cmp::Ordering::Less,
+            (PreId::AlphaNum(_), PreId::Numeric(_)) => std::cmp::Ordering::Greater,
+            (PreId::AlphaNum(a), PreId::AlphaNum(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PreId {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SemVer {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    pre: Vec<PreId>,
+}
+
+impl Ord for SemVer {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(|| match (self.pre.is_empty(), other.pre.is_empty()) {
+                (true, true) => std::cmp::Ordering::Equal,
+                (true, false) => std::cmp::Ordering::Greater,
+                (false, true) => std::cmp::Ordering::Less,
+                (false, false) => self.pre.cmp(&other.pre),
+            })
+    }
+}
+
+impl PartialOrd for SemVer {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn valid_ident_chars(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn parse_no_leading_zero(s: &str) -> Option<u64> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) || (s.len() > 1 && s.starts_with('0')) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+/// Strict SemVer 2.0.0 parser matching `semver::Version::parse` used by Velopack's `UpdateManager`.
+fn parse_semver(s: &str) -> Option<SemVer> {
+    let without_build = match s.split_once('+') {
+        Some((rest, build)) => {
+            if !build.split('.').all(valid_ident_chars) {
+                return None;
+            }
+            rest
+        }
+        None => s,
+    };
+    let (core, pre_part) = match without_build.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (without_build, None),
+    };
+    let mut parts = core.split('.');
+    let major = parse_no_leading_zero(parts.next()?)?;
+    let minor = parse_no_leading_zero(parts.next()?)?;
+    let patch = parse_no_leading_zero(parts.next()?)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let mut pre = Vec::new();
+    if let Some(p) = pre_part {
+        for id in p.split('.') {
+            if !valid_ident_chars(id) {
+                return None;
+            }
+            if id.bytes().all(|b| b.is_ascii_digit()) {
+                pre.push(PreId::Numeric(parse_no_leading_zero(id)?));
+            } else {
+                pre.push(PreId::AlphaNum(id.to_string()));
+            }
+        }
+    }
+    Some(SemVer { major, minor, patch, pre })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct AssetKey {
+    file_name: String,
+    version: String,
+    asset_type: String,
+    sha256: String,
+    sha1: String,
+    size: u64,
+}
+
+impl AssetKey {
+    fn from_asset(asset: &VelopackAsset) -> Self {
+        Self {
+            file_name: asset.FileName.to_ascii_lowercase(),
+            version: asset.Version.clone(),
+            asset_type: asset.Type.to_ascii_lowercase(),
+            sha256: asset.SHA256.to_ascii_lowercase(),
+            sha1: asset.SHA1.to_ascii_lowercase(),
+            size: asset.Size,
+        }
+    }
+}
+
+#[derive(Default)]
+struct MultiSourceState {
+    origins: HashMap<AssetKey, usize>,
+    winner: Option<RepoOrigin>,
+}
+
+const PER_SOURCE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Velopack `UpdateSource` that queries one or both GitHub repositories (`Official` and/or `Fork`),
+/// picks the winning source by highest valid `Full` SemVer (tie-breaking deterministically by source order),
+/// keeps delta chains isolated to that single winning source, and routes downloads back to the exact origin repo.
+#[derive(Clone)]
+pub struct MultiGithubSource {
+    sources: Vec<(RepoOrigin, Arc<dyn UpdateSource>)>,
+    per_source_timeout: Duration,
+    state: Arc<Mutex<MultiSourceState>>,
+}
+
+impl MultiGithubSource {
+    pub fn new(pref: UpdateSourcePref, betas: bool) -> Self {
+        let official = || Arc::new(GithubSource::new(REPO, None, betas)) as Arc<dyn UpdateSource>;
+        let fork = || Arc::new(GithubSource::new(FORK_REPO, None, betas)) as Arc<dyn UpdateSource>;
+        let sources = match pref {
+            UpdateSourcePref::Official => vec![(RepoOrigin::Official, official())],
+            UpdateSourcePref::Fork => vec![(RepoOrigin::Fork, fork())],
+            // Fork precedes Official so equal SemVer releases deterministically prefer the fork.
+            UpdateSourcePref::Both => vec![(RepoOrigin::Fork, fork()), (RepoOrigin::Official, official())],
+        };
+        Self::with_sources(sources)
+    }
+
+    pub fn with_sources(sources: Vec<(RepoOrigin, Arc<dyn UpdateSource>)>) -> Self {
+        Self {
+            sources,
+            per_source_timeout: PER_SOURCE_TIMEOUT,
+            state: Arc::new(Mutex::new(MultiSourceState::default())),
+        }
+    }
+
+    pub fn winner_origin(&self) -> Option<RepoOrigin> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).winner
+    }
+
+    fn fetch_all(&self, channel: &str, app: &Manifest, staged_user_id: &str) -> Vec<Result<VelopackAssetFeed, velopack::Error>> {
+        if self.sources.is_empty() {
+            return Vec::new();
+        }
+        if self.sources.len() == 1 {
+            return vec![self.sources[0].1.get_release_feed(channel, app, staged_user_id)];
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        for (idx, (_, src)) in self.sources.iter().enumerate() {
+            let src = Arc::clone(src);
+            let tx = tx.clone();
+            let channel = channel.to_string();
+            let app = app.clone();
+            let staged_user_id = staged_user_id.to_string();
+            std::thread::spawn(move || {
+                let res = src.get_release_feed(&channel, &app, &staged_user_id);
+                let _ = tx.send((idx, res));
+            });
+        }
+        drop(tx);
+        let mut results: Vec<Option<Result<VelopackAssetFeed, velopack::Error>>> = (0..self.sources.len()).map(|_| None).collect();
+        let deadline = Instant::now() + self.per_source_timeout;
+        let mut received = 0usize;
+        while received < self.sources.len() {
+            let Some(wait) = deadline.checked_duration_since(Instant::now()) else { break };
+            match rx.recv_timeout(wait) {
+                Ok((idx, res)) => {
+                    if results[idx].is_none() {
+                        results[idx] = Some(res);
+                        received += 1;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        results
+            .into_iter()
+            .enumerate()
+            .map(|(idx, slot)| {
+                slot.unwrap_or_else(|| {
+                    Err(velopack::Error::Other(format!("{:?} feed timed out", self.sources[idx].0)))
+                })
+            })
+            .collect()
+    }
+}
+
+fn is_valid_asset(asset: &VelopackAsset, app: &Manifest) -> bool {
+    if asset.FileName.trim().is_empty() || parse_semver(&asset.Version).is_none() {
+        return false;
+    }
+    if !asset.Type.eq_ignore_ascii_case("Full") && !asset.Type.eq_ignore_ascii_case("Delta") {
+        return false;
+    }
+    asset.PackageId.is_empty() || app.id.is_empty() || asset.PackageId.eq_ignore_ascii_case(&app.id)
+}
+
+fn best_full_version(assets: &[VelopackAsset]) -> Option<SemVer> {
+    assets
+        .iter()
+        .filter(|a| a.Type.eq_ignore_ascii_case("Full"))
+        .filter_map(|a| parse_semver(&a.Version))
+        .max()
+}
+
+impl UpdateSource for MultiGithubSource {
+    fn get_release_feed(&self, channel: &str, app: &Manifest, staged_user_id: &str) -> Result<VelopackAssetFeed, velopack::Error> {
+        let fetched = self.fetch_all(channel, app, staged_user_id);
+        struct Candidate {
+            idx: usize,
+            best_full: SemVer,
+            assets: Vec<VelopackAsset>,
+        }
+        let mut candidates = Vec::new();
+        let mut errors = Vec::new();
+
+        for (idx, res) in fetched.into_iter().enumerate() {
+            let origin = self.sources[idx].0;
+            match res {
+                Ok(feed) => {
+                    let assets: Vec<VelopackAsset> = feed.Assets.into_iter().filter(|a| is_valid_asset(a, app)).collect();
+                    if let Some(best_full) = best_full_version(&assets) {
+                        candidates.push(Candidate { idx, best_full, assets });
+                    } else {
+                        log::info!("update: {origin:?} returned no valid Velopack Full release");
+                    }
+                }
+                Err(e) => {
+                    log::warn!("update: {origin:?} feed check failed: {e}");
+                    errors.push(format!("{origin:?}: {e}"));
+                }
+            }
+        }
+
+        // Higher SemVer wins; on equal SemVer, lower `idx` wins deterministically.
+        let winner = candidates
+            .into_iter()
+            .max_by(|a, b| a.best_full.cmp(&b.best_full).then_with(|| b.idx.cmp(&a.idx)));
+
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.origins.clear();
+        if let Some(win) = winner {
+            for asset in &win.assets {
+                st.origins.insert(AssetKey::from_asset(asset), win.idx);
+            }
+            st.winner = Some(self.sources[win.idx].0);
+            return Ok(VelopackAssetFeed { Assets: win.assets });
+        }
+
+        st.winner = None;
+        if !errors.is_empty() {
+            return Err(velopack::Error::Other(errors.join("; ")));
+        }
+        Ok(VelopackAssetFeed { Assets: Vec::new() })
+    }
+
+    fn download_release_entry(&self, asset: &VelopackAsset, local_file: &Path, progress_sender: Option<Sender<i16>>) -> Result<(), velopack::Error> {
+        let origin_idx = {
+            let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            let exact = AssetKey::from_asset(asset);
+            st.origins
+                .get(&exact)
+                .copied()
+                .or_else(|| {
+                    st.origins
+                        .iter()
+                        .find(|(k, _)| {
+                            k.file_name.eq_ignore_ascii_case(&asset.FileName)
+                                && k.version == asset.Version
+                                && k.asset_type.eq_ignore_ascii_case(&asset.Type)
+                        })
+                        .map(|(_, idx)| *idx)
+                })
+                .or_else(|| (self.sources.len() == 1).then_some(0))
+        };
+        let Some(idx) = origin_idx else {
+            return Err(velopack::Error::Other(format!(
+                "Asset '{}' ({}) has no recorded origin source.",
+                asset.FileName, asset.Version
+            )));
+        };
+        self.sources[idx].1.download_release_entry(asset, local_file, progress_sender)
+    }
+}
+
+fn manager_with_source() -> Option<(UpdateManager, MultiGithubSource)> {
+    let betas = takes_betas(BETAS.load(Ordering::Relaxed), env!("CARGO_PKG_VERSION"));
+    let source = MultiGithubSource::new(update_source_pref(), betas);
+    let um = UpdateManager::new(source.clone(), None, None).ok()?;
+    Some((um, source))
+}
+
 fn manager() -> Option<UpdateManager> {
-    let betas = takes_betas(BETAS.load(std::sync::atomic::Ordering::Relaxed), env!("CARGO_PKG_VERSION"));
-    UpdateManager::new(GithubSource::new(REPO, None, betas), None, None).ok()
+    manager_with_source().map(|(um, _)| um)
 }
 
 /// This build's version (Velopack's when installed, else the crate's). Read once.
@@ -454,7 +834,8 @@ fn check_with(download: bool, quiet: bool) {
         }
         return;
     }
-    let Some(um) = manager() else {
+    let checked_pref = update_source_pref();
+    let Some((um, source)) = manager_with_source() else {
         set(State::NotInstalled);
         return;
     };
@@ -474,18 +855,22 @@ fn check_with(download: bool, quiet: bool) {
     if let Some(left) = rate_limit_left(*RATE_LIMITED_AT.lock().unwrap_or_else(|p| p.into_inner()), std::time::Instant::now()) {
         let minutes = left.as_secs().div_ceil(60);
         if !keep_waiting("the GitHub rate limit wait is still running") {
+            *STATE_ORIGIN.lock().unwrap_or_else(|p| p.into_inner()) = None;
             set(State::Failed(format!("GitHub rate limit reached. Try again in about {minutes} minutes.")));
         }
         return;
     }
     if let Some(ready) = &waiting {
-        learn_importance(&ready.Version);
+        learn_importance(&ready.Version, state_origin());
     }
     if !(quiet && waiting.is_some()) {
         set(State::Checking);
     }
     let asking = um.clone();
     match within(CHECK_TIMEOUT, move || asking.check_for_updates()) {
+        _ if update_source_pref() != checked_pref => {
+            // The user changed update source while the check was in flight; discard stale results.
+        }
         Some(Ok(UpdateCheck::UpdateAvailable(info)))
             if waiting.as_ref().is_some_and(|ready| !newer_than_waiting(&info.TargetFullRelease.Version, &ready.Version)) =>
         {
@@ -493,6 +878,8 @@ fn check_with(download: bool, quiet: bool) {
         }
         Some(Ok(UpdateCheck::UpdateAvailable(mut info))) => {
             *RATE_LIMITED_AT.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            let origin = source.winner_origin();
+            *STATE_ORIGIN.lock().unwrap_or_else(|p| p.into_inner()) = origin;
             let deltas: Vec<u64> = info.DeltasToTarget.iter().map(|a| a.Size).collect();
             if !deltas.is_empty() && !deltas_are_the_smaller_download(&deltas, info.TargetFullRelease.Size) {
                 log::info!("update: {} deltas ({:?} bytes) against a full package of {} bytes: taking the full one", deltas.len(), deltas, info.TargetFullRelease.Size);
@@ -501,15 +888,16 @@ fn check_with(download: bool, quiet: bool) {
             }
             if !download {
                 let v = info.TargetFullRelease.Version.clone();
-                *AVAILABLE.lock().unwrap_or_else(|p| p.into_inner()) = Some(*info);
+                *AVAILABLE.lock().unwrap_or_else(|p| p.into_inner()) = Some(AvailableUpdate { info: *info, um, origin });
                 set(State::Available(v));
                 return;
             }
-            fetch(&um, *info);
+            fetch(&um, *info, origin);
         }
         Some(Ok(_)) => {
             *RATE_LIMITED_AT.lock().unwrap_or_else(|p| p.into_inner()) = None;
             if !keep_waiting("up to date") {
+                *STATE_ORIGIN.lock().unwrap_or_else(|p| p.into_inner()) = None;
                 set(State::UpToDate)
             }
         }
@@ -518,11 +906,13 @@ fn check_with(download: bool, quiet: bool) {
                 *RATE_LIMITED_AT.lock().unwrap_or_else(|p| p.into_inner()) = Some(std::time::Instant::now());
             }
             if !keep_waiting(&format!("the check failed ({e})")) {
+                *STATE_ORIGIN.lock().unwrap_or_else(|p| p.into_inner()) = None;
                 set(State::Failed(e.to_string()))
             }
         }
         None => {
             if !keep_waiting("GitHub did not answer") {
+                *STATE_ORIGIN.lock().unwrap_or_else(|p| p.into_inner()) = None;
                 set(State::Failed("GitHub did not answer within 20 seconds; check the connection".into()))
             }
         }
@@ -536,9 +926,12 @@ pub fn download_available() {
         return fake_download();
     }
     let kept = AVAILABLE.lock().unwrap_or_else(|p| p.into_inner()).take();
-    match (kept, manager()) {
-        (Some(info), Some(um)) => fetch(&um, info),
-        _ => check(true),
+    match kept {
+        Some(avail) => {
+            *STATE_ORIGIN.lock().unwrap_or_else(|p| p.into_inner()) = avail.origin;
+            fetch(&avail.um, avail.info, avail.origin);
+        }
+        None => check(true),
     }
 }
 
@@ -547,7 +940,7 @@ fn progress_state(version: &str, value: i16) -> State {
 }
 
 /// Downloads `info` and makes it the update applied at the next start.
-fn fetch(um: &UpdateManager, info: UpdateInfo) {
+fn fetch(um: &UpdateManager, info: UpdateInfo, origin: Option<RepoOrigin>) {
     let v = info.TargetFullRelease.Version.clone();
     set(State::Downloading(v.clone(), 0));
     // Percentages and the start of the patch step arrive on the same ordered channel.
@@ -563,10 +956,14 @@ fn fetch(um: &UpdateManager, info: UpdateInfo) {
     match result {
         Ok(()) => {
             *PENDING.lock().unwrap() = Some(info);
+            *STATE_ORIGIN.lock().unwrap_or_else(|p| p.into_inner()) = origin;
             set(State::Ready(v.clone()));
-            learn_importance(&v);
+            learn_importance(&v, origin);
         }
-        Err(e) => set(State::Failed(e.to_string())),
+        Err(e) => {
+            *STATE_ORIGIN.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            set(State::Failed(e.to_string()));
+        }
     }
 }
 
@@ -591,11 +988,12 @@ pub fn spawn_checks(cx: &mut gpui_kit::App, changed: impl Fn(&mut gpui_kit::App)
             // a file manager stays open for days: a long gap meant releases waited a day to arrive
             // (GitHub allows 60 unauthenticated calls an hour; this is one call every two hours)
             wait = Duration::from_secs(2 * 3600);
-            let (auto, betas) = cx.update(|cx| {
+            let (auto, betas, source) = cx.update(|cx| {
                 let s = cx.global::<crate::settings::Settings>();
-                (s.auto_update, s.beta_updates)
+                (s.auto_update, s.beta_updates, s.update_source)
             });
             set_beta_updates(betas);
+            set_update_source(source);
             if !auto {
                 continue;
             }
@@ -1010,5 +1408,296 @@ mod waiting_tests {
         // the local packages' names ("-local.N") and a leading v
         assert!(newer_than_waiting("v1.1.6", "1.1.5-local.4"));
         assert!(!newer_than_waiting("1.1.5-local.3", "1.1.5-local.4"));
+    }
+}
+
+#[cfg(test)]
+mod multi_source_tests {
+    use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use velopack::bundle::Manifest;
+    use velopack::sources::UpdateSource;
+    use velopack::{Error, VelopackAsset, VelopackAssetFeed};
+
+    use super::{
+        AVAILABLE, AvailableUpdate, MultiGithubSource, RepoOrigin, STATE, STATE_ORIGIN, State, UPDATE_SOURCE, parse_semver, set,
+        set_update_source, state, state_origin,
+    };
+    use crate::settings::{Settings, UpdateSourcePref};
+    use crate::settings_nav::Sub;
+    use crate::settings_reset::{changed_on, reset_fields};
+
+    struct MockSource {
+        feed: Result<Vec<VelopackAsset>, String>,
+        downloads: Mutex<Vec<String>>,
+        download_count: AtomicUsize,
+    }
+
+    impl MockSource {
+        fn ok(assets: Vec<VelopackAsset>) -> Arc<Self> {
+            Arc::new(Self {
+                feed: Ok(assets),
+                downloads: Mutex::new(Vec::new()),
+                download_count: AtomicUsize::new(0),
+            })
+        }
+
+        fn err(msg: &str) -> Arc<Self> {
+            Arc::new(Self {
+                feed: Err(msg.to_string()),
+                downloads: Mutex::new(Vec::new()),
+                download_count: AtomicUsize::new(0),
+            })
+        }
+
+        fn downloaded(&self) -> Vec<String> {
+            self.downloads.lock().unwrap().clone()
+        }
+
+        fn count(&self) -> usize {
+            self.download_count.load(Ordering::Relaxed)
+        }
+    }
+
+    impl UpdateSource for MockSource {
+        fn get_release_feed(&self, _channel: &str, _app: &Manifest, _staged_user_id: &str) -> Result<VelopackAssetFeed, Error> {
+            match &self.feed {
+                Ok(assets) => Ok(VelopackAssetFeed { Assets: assets.clone() }),
+                Err(msg) => Err(Error::Other(msg.clone())),
+            }
+        }
+
+        fn download_release_entry(
+            &self,
+            asset: &VelopackAsset,
+            _local_file: &Path,
+            _progress_sender: Option<std::sync::mpsc::Sender<i16>>,
+        ) -> Result<(), Error> {
+            self.download_count.fetch_add(1, Ordering::Relaxed);
+            self.downloads.lock().unwrap().push(format!("{}:{}", asset.FileName, asset.SHA256));
+            Ok(())
+        }
+    }
+
+    fn app_manifest() -> Manifest {
+        let mut m = Manifest::default();
+        m.id = "rustyfiles".into();
+        m
+    }
+
+    fn asset(ver: &str, kind: &str, sha: &str) -> VelopackAsset {
+        VelopackAsset {
+            PackageId: "rustyfiles".into(),
+            Version: ver.into(),
+            Type: kind.into(),
+            FileName: format!("rustyfiles-{ver}-{}.nupkg", kind.to_ascii_lowercase()),
+            SHA1: String::new(),
+            SHA256: sha.into(),
+            Size: 1024,
+            NotesMarkdown: String::new(),
+            NotesHtml: String::new(),
+        }
+    }
+
+    #[test]
+    fn semver_orders_releases_and_prereleases_like_semver() {
+        let p = |s| parse_semver(s).unwrap();
+        assert!(p("1.0.0") < p("1.0.1"));
+        assert!(p("1.0.1") < p("1.1.0"));
+        assert!(p("1.9.0") < p("1.10.0"));
+        assert!(p("1.0.0-alpha") < p("1.0.0-alpha.1"));
+        assert!(p("1.0.0-1") < p("1.0.0-alpha"));
+        assert!(p("1.0.0-beta.2") < p("1.0.0-beta.10"));
+        assert!(p("1.0.0-beta.10") < p("1.0.0"));
+        assert_eq!(p("1.0.0+build.1"), p("1.0.0+build.2"));
+        for bad in ["", "1.0", "v1.0.0", "01.0.0", "1.0.0-", "1.0.0+"] {
+            assert!(parse_semver(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn merge_feeds_picks_highest_semver_and_routes_downloads_to_winning_repo() {
+        let fork = MockSource::ok(vec![asset("1.3.0", "Full", "fork-130"), asset("1.3.0", "Delta", "fork-d130")]);
+        let official = MockSource::ok(vec![asset("1.4.0", "Full", "off-140"), asset("1.4.0", "Delta", "off-d140")]);
+
+        let multi = MultiGithubSource::with_sources(vec![
+            (RepoOrigin::Fork, fork.clone()),
+            (RepoOrigin::Official, official.clone()),
+        ]);
+        let feed = multi.get_release_feed("win", &app_manifest(), "").unwrap();
+        assert_eq!(multi.winner_origin(), Some(RepoOrigin::Official));
+        assert_eq!(feed.Assets.len(), 2);
+
+        for a in &feed.Assets {
+            multi.download_release_entry(a, Path::new("unused.nupkg"), None).unwrap();
+        }
+        assert_eq!(fork.count(), 0);
+        assert_eq!(official.downloaded(), vec!["rustyfiles-1.4.0-full.nupkg:off-140", "rustyfiles-1.4.0-delta.nupkg:off-d140"]);
+    }
+
+    #[test]
+    fn equal_semver_deterministically_prefers_first_configured_source() {
+        let fork = MockSource::ok(vec![asset("1.4.0", "Full", "fork-sha")]);
+        let official = MockSource::ok(vec![asset("1.4.0", "Full", "official-sha")]);
+
+        let fork_first = MultiGithubSource::with_sources(vec![
+            (RepoOrigin::Fork, fork.clone()),
+            (RepoOrigin::Official, official.clone()),
+        ]);
+        let feed = fork_first.get_release_feed("win", &app_manifest(), "").unwrap();
+        assert_eq!(fork_first.winner_origin(), Some(RepoOrigin::Fork));
+        fork_first.download_release_entry(&feed.Assets[0], Path::new("unused.nupkg"), None).unwrap();
+        assert_eq!(fork.downloaded(), vec!["rustyfiles-1.4.0-full.nupkg:fork-sha"]);
+        assert_eq!(official.count(), 0);
+
+        let official_first = MultiGithubSource::with_sources(vec![
+            (RepoOrigin::Official, official.clone()),
+            (RepoOrigin::Fork, fork.clone()),
+        ]);
+        let feed2 = official_first.get_release_feed("win", &app_manifest(), "").unwrap();
+        assert_eq!(official_first.winner_origin(), Some(RepoOrigin::Official));
+        official_first.download_release_entry(&feed2.Assets[0], Path::new("unused.nupkg"), None).unwrap();
+        assert_eq!(official.downloaded(), vec!["rustyfiles-1.4.0-full.nupkg:official-sha"]);
+        assert_eq!(fork.count(), 1);
+    }
+
+    #[test]
+    fn partial_error_or_empty_feed_uses_surviving_source_and_fails_when_none_succeed() {
+        let err_fork = MockSource::err("http status: 403: API rate limit exceeded");
+        let ok_official = MockSource::ok(vec![asset("1.3.0", "Full", "off-130")]);
+        let multi = MultiGithubSource::with_sources(vec![
+            (RepoOrigin::Fork, err_fork.clone()),
+            (RepoOrigin::Official, ok_official.clone()),
+        ]);
+        let feed = multi.get_release_feed("win", &app_manifest(), "").unwrap();
+        assert_eq!(multi.winner_origin(), Some(RepoOrigin::Official));
+        assert_eq!(feed.Assets.len(), 1);
+
+        // Empty non-Velopack fork + valid official -> official wins.
+        let empty_fork = MockSource::ok(vec![]);
+        let multi_empty = MultiGithubSource::with_sources(vec![
+            (RepoOrigin::Fork, empty_fork.clone()),
+            (RepoOrigin::Official, ok_official),
+        ]);
+        let feed2 = multi_empty.get_release_feed("win", &app_manifest(), "").unwrap();
+        assert_eq!(multi_empty.winner_origin(), Some(RepoOrigin::Official));
+        assert_eq!(feed2.Assets.len(), 1);
+
+        // Empty fork + errored official -> error is surfaced (not masked as up-to-date).
+        let err_official = MockSource::err("http status: 403: API rate limit exceeded");
+        let multi_err = MultiGithubSource::with_sources(vec![
+            (RepoOrigin::Fork, empty_fork.clone()),
+            (RepoOrigin::Official, err_official.clone()),
+        ]);
+        let err = multi_err.get_release_feed("win", &app_manifest(), "").unwrap_err();
+        assert!(err.to_string().to_ascii_lowercase().contains("rate limit"));
+
+        // Both empty with no errors -> empty feed (RemoteIsEmpty -> UpToDate).
+        let both_empty = MultiGithubSource::with_sources(vec![
+            (RepoOrigin::Fork, empty_fork.clone()),
+            (RepoOrigin::Official, empty_fork),
+        ]);
+        assert!(both_empty.get_release_feed("win", &app_manifest(), "").unwrap().Assets.is_empty());
+
+        // Both errored -> error.
+        let both_err = MultiGithubSource::with_sources(vec![
+            (RepoOrigin::Fork, err_fork),
+            (RepoOrigin::Official, err_official),
+        ]);
+        assert!(both_err.get_release_feed("win", &app_manifest(), "").is_err());
+    }
+
+    #[test]
+    fn delta_chains_stay_isolated_to_winning_source_and_filter_invalid_assets() {
+        let mut bad_ver = asset("not-a-semver", "Full", "bad");
+        bad_ver.Version = "not-a-semver".into();
+        let mut foreign_pkg = asset("9.9.9", "Full", "foreign");
+        foreign_pkg.PackageId = "otherapp".into();
+        let mut empty_name = asset("9.9.9", "Full", "empty");
+        empty_name.FileName = "   ".into();
+
+        let fork = MockSource::ok(vec![
+            bad_ver,
+            foreign_pkg,
+            empty_name,
+            asset("1.3.0", "Delta", "fork-d130"),
+            asset("1.3.0", "Full", "fork-130"),
+        ]);
+        let official = MockSource::ok(vec![
+            asset("1.2.1", "Delta", "off-d121"),
+            asset("1.2.1", "Full", "off-121"),
+            asset("1.2.2", "Delta", "off-d122"),
+            asset("1.2.2", "Full", "off-122"),
+        ]);
+
+        let multi = MultiGithubSource::with_sources(vec![
+            (RepoOrigin::Fork, fork.clone()),
+            (RepoOrigin::Official, official.clone()),
+        ]);
+        let feed = multi.get_release_feed("win", &app_manifest(), "").unwrap();
+        assert_eq!(multi.winner_origin(), Some(RepoOrigin::Fork));
+
+        let versions: Vec<&str> = feed.Assets.iter().map(|a| a.Version.as_str()).collect();
+        assert_eq!(versions, vec!["1.3.0", "1.3.0"], "no deltas from official 1.2.1/1.2.2 and no invalid assets");
+        for a in &feed.Assets {
+            multi.download_release_entry(a, Path::new("unused.nupkg"), None).unwrap();
+        }
+        assert_eq!(official.count(), 0);
+        assert_eq!(fork.count(), 2);
+    }
+
+    #[test]
+    fn update_source_setting_defaults_roundtrips_resets_and_invalidates_stale_available() {
+        assert_eq!(Settings::default().update_source, UpdateSourcePref::Official);
+
+        let mut s = Settings::default();
+        s.update_source = UpdateSourcePref::Both;
+        s.delete_to_bin = false;
+        let toml = toml::to_string_pretty(&s).unwrap();
+        let reloaded = Settings::parse_lenient_pub(&toml).unwrap();
+        assert_eq!(reloaded.update_source, UpdateSourcePref::Both);
+
+        let fork_parsed = Settings::parse_lenient_pub("update_source = \"fork\"\n").unwrap();
+        assert_eq!(fork_parsed.update_source, UpdateSourcePref::Fork);
+
+        assert!(changed_on(&s, Sub::About).contains(&"update_source"));
+        reset_fields(&mut s, Sub::About);
+        assert_eq!(s.update_source, UpdateSourcePref::Official);
+        assert!(!s.delete_to_bin, "other page settings stay untouched");
+        assert!(!changed_on(&s, Sub::About).contains(&"update_source"));
+
+        // Switching update source invalidates stale AVAILABLE and resets State::Available to Idle.
+        UPDATE_SOURCE.store(0, Ordering::Relaxed);
+        let um = velopack::UpdateManager::new(
+            MultiGithubSource::with_sources(vec![]),
+            None,
+            Some(velopack::locator::VelopackLocatorConfig {
+                RootAppDir: std::env::temp_dir(),
+                UpdateExePath: std::env::temp_dir().join("Update.exe"),
+                PackagesDir: std::env::temp_dir(),
+                ManifestPath: std::env::temp_dir().join("sq.version"),
+                CurrentBinaryDir: std::env::temp_dir(),
+                IsPortable: true,
+            }),
+        );
+        if let Ok(um) = um {
+            *AVAILABLE.lock().unwrap() = Some(AvailableUpdate {
+                info: velopack::UpdateInfo::default(),
+                um,
+                origin: Some(RepoOrigin::Official),
+            });
+            *STATE_ORIGIN.lock().unwrap() = Some(RepoOrigin::Official);
+            set(State::Available("1.3.0".into()));
+
+            set_update_source(UpdateSourcePref::Fork);
+            assert!(AVAILABLE.lock().unwrap().is_none());
+            assert_eq!(state(), State::Idle);
+            assert_eq!(state_origin(), None);
+        }
+        *STATE.lock().unwrap() = None;
+        *STATE_ORIGIN.lock().unwrap() = None;
+        UPDATE_SOURCE.store(0, Ordering::Relaxed);
     }
 }

@@ -174,7 +174,7 @@ const FIELD_NAMES: &[&str] = &[
     "session_active", "session_panes", "session_tab_marks", "saved_sessions", "pinned", 
     "folder_aliases", "hidden_drives", "hidden_places", "accent_color", "open_rules", 
     "open_packaged_alone", "run_in_background", "show_perf_info", "notify_long_ops", 
-    "sound_long_ops", "auto_update", "beta_updates", "first_start_ms", "starts", "star_asked", 
+    "sound_long_ops", "auto_update", "beta_updates", "update_source", "first_start_ms", "starts", "star_asked", 
     "donate_next_ms", "donate_never", "donate_seen", "quick_setup_closed", "quick_setup_clicked", 
     "tips_off", "tips_done", "tips_waiting", "tip_answered_ms", "adaptive_offered", 
     "background_offered", "background_notice_due", "show_extensions", "hide_shortcut_extensions", "hide_shortcut_arrows", 
@@ -297,7 +297,7 @@ const FIELDS_ON: &[(Sub, &[&str])] = &[
     (Sub::Developer, &["git_integration", "git_path", "ide_button", "ide_path", "state_api", "terminal_path", "terminal_profile", "terminal_arguments", "text_editor_path"]),
     (Sub::Diagnostics, &[]),
     (Sub::Speed, &[]),
-    (Sub::About, &["auto_update", "beta_updates"]),
+    (Sub::About, &["auto_update", "beta_updates", "update_source"]),
 ];
 
 #[cfg(test)]

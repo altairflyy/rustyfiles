@@ -20,7 +20,7 @@ use crate::select_box::{Choice, select_box};
 use crate::i18n::Lang;
 use crate::settings::{
     self, AnimPref, BackdropPref, ClickPref, DatePref, DefaultView, DeletePref, DialogPlacement, FolderAnimPref, IconThemePref, IdePref, PlaceholderIconsPref,
-    ProgramCommands, RendererPref, Settings, StartupPref, ThemePref,
+    ProgramCommands, RendererPref, Settings, StartupPref, ThemePref, UpdateSourcePref,
 };
 use crate::settings_nav::{self as nav, Cat, Place, Sub};
 use crate::t;
@@ -6707,8 +6707,13 @@ fn open_url(url: &'static str) {
 
 /// Update status and the button that fits it (Settings → About).
 fn update_card(p: &Palette, s: &Settings) -> AnyElement {
-    use crate::installer::State;
+    use crate::installer::{RepoOrigin, State};
     let state = crate::installer::state();
+    let origin_suffix = match crate::installer::state_origin() {
+        Some(RepoOrigin::Official) => format!(" ({})", t!("official")),
+        Some(RepoOrigin::Fork) => format!(" ({})", t!("fork")),
+        None => String::new(),
+    };
     let text = match &state {
         State::NotInstalled => t!("Bu kopya kurulum programıyla kurulmadı: güncellemeleri GitHub'dan indirin.").to_string(),
         State::Store => t!("Güncellemeleri Microsoft Store getirir.").to_string(),
@@ -6716,15 +6721,19 @@ fn update_card(p: &Palette, s: &Settings) -> AnyElement {
         State::Idle => t!("Güncellemeler GitHub'dan gelir.").to_string(),
         State::Checking => t!("Denetleniyor…").to_string(),
         State::UpToDate => t!("rustyfiles güncel.").to_string(),
-        State::Available(v) => format!("{} {v}", t!("Yeni sürüm var:")),
+        State::Available(v) => format!("{} {v}{origin_suffix}", t!("Yeni sürüm var:")),
         // (the percent sign where the language puts it: issue 1114, "%85" in a language that writes "85%")
-        State::Preparing(v) => format!("{} · {v}", t!("Hazırlanıyor…")),
-        State::Downloading(v, pct) => format!("{} {v} · {}", t!("İndiriliyor:"), crate::i18n::pct(*pct as f32)),
-        State::Ready(v) => format!("{} {v}. {}", t!("İndirildi:"), t!("Yeniden başlatınca uygulanır.")),
+        State::Preparing(v) => format!("{} · {v}{origin_suffix}", t!("Hazırlanıyor…")),
+        State::Downloading(v, pct) => format!("{} {v}{origin_suffix} · {}", t!("İndiriliyor:"), crate::i18n::pct(*pct as f32)),
+        State::Ready(v) => format!("{} {v}{origin_suffix}. {}", t!("İndirildi:"), t!("Yeniden başlatınca uygulanır.")),
         State::Failed(e) => format!("{} {e}", t!("Denetlenemedi:")),
     };
+    let releases_url = match s.update_source {
+        UpdateSourcePref::Fork => crate::installer::FORK_RELEASES_URL,
+        _ => RELEASES_URL,
+    };
     let control = match state {
-        State::NotInstalled => button("upd-web", p, t!("Sürümler sayfası"), |_, _| open_url(RELEASES_URL)),
+        State::NotInstalled => button("upd-web", p, t!("Sürümler sayfası"), move |_, _| open_url(releases_url)),
         // (the app's own page in the Store, Store ID 9N240DPGLG00: its updates are offered there)
         State::Store => h_flex()
             .gap_2()
@@ -6833,9 +6842,13 @@ fn glow(c: Hsla, alpha: f32) -> Div {
 pub(crate) const STORE_PAGE: &str = "ms-windows-store://pdp/?ProductId=9N240DPGLG00";
 
 pub(crate) fn check_updates_now(cx: &mut App) {
-    // (the beta switch as it is now: the check itself runs off this thread)
-    crate::installer::set_beta_updates(cx.global::<Settings>().beta_updates);
-    let download = cx.global::<Settings>().auto_update;
+    // (the beta switch and update source as they are now: the check itself runs off this thread)
+    let (betas, source, download) = {
+        let s = cx.global::<Settings>();
+        (s.beta_updates, s.update_source, s.auto_update)
+    };
+    crate::installer::set_beta_updates(betas);
+    crate::installer::set_update_source(source);
     cx.spawn(async move |cx| {
         let run = cx.background_executor().spawn(async move { crate::installer::check(download) });
         crate::installer::redraw_while_busy(cx).await;
@@ -6914,6 +6927,23 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
                 t!("Yayınlanmadan önce denenen sürümler: yenilikler erken gelir, hatalar da olabilir. Kapalıyken yalnızca kararlı sürümler indirilir.")
             }),
             sw("beta-upd", p, s.beta_updates, |s, v| s.beta_updates = v),
+        ),
+        card(
+            p,
+            L::GitBranch,
+            t!("Update source"),
+            Some(t!("Choose whether updates come from the official repository, the fork, or whichever has the newest compatible release.")),
+            dropdown(
+                "update-source",
+                p,
+                s.update_source,
+                vec![
+                    (UpdateSourcePref::Official, t!("Official repository").to_string()),
+                    (UpdateSourcePref::Fork, t!("Fork repository").to_string()),
+                    (UpdateSourcePref::Both, t!("Both (newest compatible)").to_string()),
+                ],
+                |s, v| s.update_source = v,
+            ),
         ),
         ]
     };

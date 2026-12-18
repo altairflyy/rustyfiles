@@ -3557,5 +3557,13 @@ pub const EN: &[(&str, &str)] = &[
     ("Başlat panelinin ya da Dock menüsünün güç menüsünde Yeniden başlat ya da Kapat seçilince onay adımı atlanır", "Skip the confirmation step when choosing Restart or Shut down in the power menu of the Start panel or Dock menu"),
     ("Bulut dosyası öznitelikleri", "Cloud file attributes"),
     ("Windows dosya özniteliği: {state}. Klasör artık eşitlenmese de bu öznitelik kalabilir.", "Windows file attribute: {state}. It can remain even when the folder is no longer syncing."),
+    // Update source selector in Settings -> About (English in both places; Turkish left for the maintainer)
+    ("Update source", "Update source"),
+    ("Choose whether updates come from the official repository, the fork, or whichever has the newest compatible release.", "Choose whether updates come from the official repository, the fork, or whichever has the newest compatible release."),
+    ("Official repository", "Official repository"),
+    ("Fork repository", "Fork repository"),
+    ("Both (newest compatible)", "Both (newest compatible)"),
+    ("official", "official"),
+    ("fork", "fork"),
 ];
 

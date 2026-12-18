@@ -20,6 +20,7 @@ pub const PROGRAM_KEYS: &[&str] = &[
     "git_path",
     "ide_path",
     "terminal_path",
+    "terminal_profile",
     "terminal_arguments",
     "text_editor_path",
     "quicklook_path",
@@ -29,6 +30,7 @@ pub const PROGRAM_KEYS: &[&str] = &[
     "theme_folder",
     "background_image",
     "dock_start_icon",
+    "update_source",
     "ferry_enabled",
     "ferry_visibility",
     "ferry_auto_accept_trusted",
@@ -190,6 +192,7 @@ s.recent_hidden = old.recent_hidden.clone();
                     s.ferry_enabled = old.ferry_enabled;
                     s.ferry_visibility = old.ferry_visibility;
                     s.ferry_auto_accept_trusted = old.ferry_auto_accept_trusted;
+                    s.update_source = old.update_source;
                 }
             });
             true
@@ -285,6 +288,14 @@ show_hidden = true",
         let current = toml::Table::new();
         let imported: toml::Table = toml::from_str(r"quicklook_path = 'C:\Portable\QuickLook\QuickLook.exe'").unwrap();
         assert_eq!(changed_programs(&imported, &current), ["quicklook_path"]);
+    }
+
+    #[test]
+    fn update_source_requires_import_confirmation_and_stays_preserved() {
+        let current = toml::Table::try_from(crate::settings::Settings::default()).unwrap();
+        let imported: toml::Table = toml::from_str("update_source = \"fork\"").unwrap();
+        assert_eq!(changed_programs(&imported, &current), ["update_source"]);
+        assert!(include_str!("settings_transfer.rs").lines().any(|l| l.trim() == "s.update_source = old.update_source;"));
     }
 
     #[test]

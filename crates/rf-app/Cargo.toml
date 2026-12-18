@@ -58,8 +58,8 @@ unicode-width = "0.2"
 [target.'cfg(windows)'.dependencies]
 rf-win.workspace = true
 rf-elevate = { path = "../rf-elevate" }
-# installer and auto-update (GitHub Releases)
-velopack = "=1.2.161"
+# installer and auto-update (GitHub Releases); public-utils exposes bundle::Manifest needed to implement UpdateSource
+velopack = { version = "=1.2.161", features = ["public-utils"] }
 
 # rf-gpui's Windows layer: the program's own entry points into it (drag and drop effects, smooth wheel, frame light/dark)
 gpui_platform_windows = "=0.3.0"

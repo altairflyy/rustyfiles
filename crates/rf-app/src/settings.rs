@@ -109,6 +109,19 @@ impl CopyVerify {
     }
 }
 
+/// Which GitHub repository Velopack checks for updates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateSourcePref {
+    /// Official repository (`gelenmedya/rustyfiles`), the default.
+    #[default]
+    Official,
+    /// Personal fork (`altairflyy/rustyfiles`).
+    Fork,
+    /// Check both repositories and take the newest compatible SemVer release.
+    Both,
+}
+
 /// The format a picture from the clipboard is written in when it is pasted as a file (issue 2795).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -1211,6 +1224,8 @@ pub struct Settings {
     /// that IS a beta takes the next betas whatever this says (`installer::takes_betas`): whoever installed one by hand is in the
     /// beta program until a release arrives, which is newer than its betas.
     pub beta_updates: bool,
+    /// Which GitHub repository updates are checked from: the official repository, the fork, or both (taking the newest compatible SemVer release).
+    pub update_source: UpdateSourcePref,
     /// The downloaded update version the user put off with Later on its card (issue 2076): it waits for the Restart button
     /// instead of being applied by itself at the next start. A newer version is offered again.
     pub dismissed_update: Option<String>,
@@ -2277,6 +2292,7 @@ impl Default for Settings {
             sound_long_ops: false,
             auto_update: true,
             beta_updates: false,
+            update_source: UpdateSourcePref::Official,
             dismissed_update: None,
             first_start_ms: 0,
             starts: 0,
@@ -3235,6 +3251,8 @@ impl Settings {
         rf_win::dock::fullscreen::set_ignored_apps(&self.dock_fullscreen_ignored_apps);
         sync_name_index(self.name_index, &self.index_excluded, self.index_hard_drives, &self.index_drives, &self.index_clouds);
         crate::i18n::set(self.language);
+        crate::installer::set_beta_updates(self.beta_updates);
+        crate::installer::set_update_source(self.update_source);
         crate::aliases::set(self.folder_aliases.clone());
         crate::quick_search::set_file_search_options(self.show_hidden, self.quick_search_file_limit());
         rf_win::openrules::set(self.open_rules.clone());
