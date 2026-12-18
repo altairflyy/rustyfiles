@@ -9,8 +9,10 @@
 //! filled the first line whenever that showed the whole name ("Ultimate Voc" / "al Remover") was taken out again: it read worse.
 //! The second line is what is left. When that does not fit either, its MIDDLE goes: the start and
 //! the end of the line stay and an ellipsis stands between them, because the end of a file name is the part that tells files apart
-//! (the extension, a number, a version). The end kept is the extension and the three characters before it, or the last four
-//! characters of a name without one.
+//! (the extension, a number, a version). The end kept is the extension and the three graphemes before it, or the last four
+//! graphemes of a name without one. Cuts always fall between extended grapheme clusters.
+
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lines {
@@ -30,26 +32,48 @@ fn breaks_after(c: char) -> bool {
     matches!(c, ' ' | '-' | '_' | '.' | '(' | '[' | ',' | '+' | '&')
 }
 
-/// The longest prefix (in bytes, on a character boundary) of `s` that is at most `max_w` wide; at least one character.
-fn longest_prefix(s: &str, max_w: f32, measure: &dyn Fn(&str) -> f32) -> usize {
-    let ends: Vec<usize> = s.char_indices().map(|(i, c)| i + c.len_utf8()).collect();
-    // widths grow with the prefix: binary search on the number of characters
-    let (mut lo, mut hi) = (1usize, ends.len());
-    if hi == 0 {
-        return 0;
+// Do not trim a space out of a cluster that also carries a visible combining mark.
+fn trim_label_start(s: &str) -> &str {
+    if !s.starts_with(char::is_whitespace) {
+        return s;
     }
-    if measure(&s[..ends[0]]) > max_w {
-        return ends[0];
+    let first = s.grapheme_indices(true).find(|(_, g)| !g.chars().all(char::is_whitespace));
+    &s[first.map_or(s.len(), |(i, _)| i)..]
+}
+
+fn trim_label_end(s: &str) -> &str {
+    if !s.ends_with(char::is_whitespace) {
+        return s;
     }
+    let last = s.grapheme_indices(true).rev().find(|(_, g)| !g.chars().all(char::is_whitespace));
+    &s[..last.map_or(0, |(i, g)| i + g.len())]
+}
+
+fn grapheme_ends(s: &str) -> Vec<usize> {
+    std::iter::once(0).chain(s.grapheme_indices(true).map(|(i, g)| i + g.len())).collect()
+}
+
+/// The last candidate that fits; measurements grow with each added grapheme.
+fn last_fit(n: usize, fits: impl Fn(usize) -> bool) -> usize {
+    let (mut lo, mut hi) = (0usize, n);
     while lo < hi {
         let mid = (lo + hi).div_ceil(2);
-        if measure(&s[..ends[mid - 1]]) <= max_w {
+        if fits(mid) {
             lo = mid;
         } else {
             hi = mid - 1;
         }
     }
-    ends[lo - 1]
+    lo
+}
+
+fn trailing_ellipsis(text: &str, max_w: f32, measure: &dyn Fn(&str) -> f32) -> String {
+    if measure("…") > max_w {
+        return String::new();
+    }
+    let ends = grapheme_ends(text);
+    let h = last_fit(ends.len() - 1, |h| measure(&format!("{}{ELLIPSIS}", &text[..ends[h]])) <= max_w);
+    format!("{}{ELLIPSIS}", trim_label_end(&text[..ends[h]]))
 }
 
 /// `text` with its middle replaced by an ellipsis so that it fits `max_w`, keeping the end described at the top of the file.
@@ -57,54 +81,53 @@ pub fn middle_ellipsis(text: &str, max_w: f32, measure: &dyn Fn(&str) -> f32) ->
     if measure(text) <= max_w {
         return text.to_string();
     }
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-    let n = chars.len();
-    let tail_chars = match text.rfind('.') {
-        Some(dot) if dot > 0 && text[dot..].chars().count() <= 9 => text[dot..].chars().count() + 3,
+    let ends = grapheme_ends(text);
+    let n = ends.len() - 1;
+    if n == 0 {
+        return String::new();
+    }
+    let tail_clusters = match text.rfind('.') {
+        Some(dot) if dot > 0 && text[dot..].graphemes(true).count() <= 9 => text[dot..].graphemes(true).count() + 3,
         _ => 4,
     };
-    let mut tail_n = tail_chars.min(n.saturating_sub(1)).max(1);
+    let mut tail_n = tail_clusters.min(n.saturating_sub(1)).max(1);
     loop {
-        let tail = &text[chars[n - tail_n].0..];
-        // the longest head that fits next to the ellipsis and the tail
-        let fits = |head_n: usize| {
-            let head = &text[..if head_n == 0 { 0 } else { chars[head_n - 1].0 + chars[head_n - 1].1.len_utf8() }];
-            measure(&format!("{head}{ELLIPSIS}{tail}")) <= max_w
-        };
-        if fits(1) || tail_n == 1 {
-            let max_head = n - tail_n;
-            let (mut lo, mut hi) = (0usize, max_head);
-            // fits() is monotone: a shorter head always fits if a longer one does
-            while lo < hi {
-                let mid = (lo + hi).div_ceil(2);
-                if fits(mid) {
-                    lo = mid;
-                } else {
-                    hi = mid - 1;
-                }
+        let tail = &text[ends[n - tail_n]..];
+        let fits = |head_n: usize| measure(&format!("{}{ELLIPSIS}{tail}", &text[..ends[head_n]])) <= max_w;
+        if tail_n < n && fits(1) {
+            let len = ends[last_fit(n - tail_n, fits)];
+            return format!("{}{ELLIPSIS}{tail}", trim_label_end(&text[..len]));
+        }
+        if tail_n == 1 {
+            if fits(0) {
+                return format!("{ELLIPSIS}{tail}");
             }
-            let head_end = if lo == 0 { 0 } else { chars[lo - 1].0 + chars[lo - 1].1.len_utf8() };
-            let head = text[..head_end].trim_end();
-            return format!("{head}{ELLIPSIS}{tail}");
+            return trailing_ellipsis(text, max_w, measure);
         }
         tail_n -= 1;
     }
 }
 
 pub fn wrap(text: &str, max_w: f32, measure: &dyn Fn(&str) -> f32) -> Lines {
-    let text = text.trim();
+    let text = trim_label_end(trim_label_start(text));
     if text.is_empty() || measure(text) <= max_w {
         return Lines { first: text.to_string(), second: None };
     }
-    // where the first line ends: the last place where a break is allowed inside what fits (between two characters, when the one
-    // before is a break character or the one after is a space); a break so early that the first line would be a sliver is not taken
-    let fit = longest_prefix(text, max_w, measure);
-    let allowed = |p: usize| {
-        text.is_char_boundary(p) && p > 0 && p < text.len() && (text[..p].chars().next_back().is_some_and(breaks_after) || text[p..].starts_with(' '))
+    let ends = grapheme_ends(text);
+    let fit = last_fit(ends.len() - 1, |h| measure(&text[..ends[h]]) <= max_w);
+    let (cut, first) = if fit == 0 {
+        // Consume a cluster we cannot draw so that any remaining text can still go on the second line.
+        (ends[1], trailing_ellipsis(&text[..ends[1]], max_w, measure))
+    } else {
+        // Take the last allowed break in what fits unless that would leave a sliver of text.
+        let allowed = |p: usize| {
+            p < text.len() && (text[..p].chars().next_back().is_some_and(breaks_after) || text[p..].starts_with(' '))
+        };
+        let cut = ends[1..=fit].iter().copied().rev()
+            .find(|&p| allowed(p)).filter(|&p| measure(trim_label_end(&text[..p])) * 3.0 >= max_w).unwrap_or(ends[fit]);
+        (cut, trim_label_end(&text[..cut]).to_string())
     };
-    let cut = (1..=fit).rev().find(|&p| allowed(p)).filter(|&p| measure(text[..p].trim_end()) * 3.0 >= max_w).unwrap_or(fit);
-    let first = text[..cut].trim_end().to_string();
-    let rest = text[cut..].trim_start();
+    let rest = trim_label_start(&text[cut..]);
     if rest.is_empty() {
         return Lines { first, second: None };
     }
@@ -214,5 +237,39 @@ mod tests {
         let m = middle_ellipsis("abcdefghijklmnopqrstuvwxyz", 9.0, &unit);
         assert_eq!(unit(&m), 9.0);
         assert!(m.ends_with("wxyz"), "{m}");
+    }
+
+    #[test]
+    fn decomposed_letters_do_not_split_across_lines() {
+        let l = wrap("cafe\u{301} ou thé", 4.0, &unit);
+        assert_eq!((l.first.as_str(), l.second.as_deref()), ("caf", Some("e\u{301}…é")));
+    }
+
+    #[test]
+    fn zwj_emoji_remain_whole_at_an_ellipsized_end() {
+        let l = wrap("start abcdefghi👩\u{200d}💻zq", 7.0, &unit);
+        assert_eq!(l.first, "start");
+        let second = l.second.unwrap();
+        assert_eq!(&second, "a…👩\u{200d}💻zq");
+        assert!(unit(&second) <= 7.0, "{second}");
+    }
+
+    #[test]
+    fn an_oversized_cluster_never_overflows_or_leaves_pieces() {
+        for w in [0.0, 1.0, 2.0] {
+            let l = wrap("👩\u{200d}💻", w, &unit);
+            assert_eq!(l.first, if w == 0.0 { "" } else { "…" });
+            assert_eq!(l.second, None);
+            assert!(unit(&l.first) <= w);
+        }
+        let l = wrap("👩\u{200d}💻.txt", 2.0, &unit);
+        assert_eq!((l.first.as_str(), l.second.as_deref()), ("…", Some("…t")));
+    }
+
+    #[test]
+    fn trimming_does_not_remove_the_space_under_a_combining_mark() {
+        let name = " \u{301}a  ";
+        assert_eq!(wrap(name, 10.0, &unit).first, " \u{301}a");
+        assert_eq!(wrap("abc \u{301}z", 3.0, &unit).second.as_deref(), Some(" \u{301}z"));
     }
 }
