@@ -423,7 +423,7 @@ impl Render for CommandPalette {
             ix += 1;
         }
         let visible: Vec<Row> = self.filtered.iter().take(listed(self.mode, self.filtered.len())).cloned().collect();
-        let scrolls = visible.len() > VISIBLE;
+        let scrolls = self.rows() > VISIBLE;
         for r in visible {
             let (icon, label, keys): (L, String, SharedString) = match r {
                 Row::Cmd(ci) => {
