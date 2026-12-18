@@ -1852,8 +1852,11 @@ pub struct FolderView {
     home_groups: Vec<HomeGroup>,
     /// Where the arrow keys left `home_selected` (group, tile): the same folder can be on Home twice (pinned and recent).
     home_at: Option<(usize, usize)>,
-    /// Home's scrolling page, tracked so that the scrollbar can show and follow where it is.
+    /// Home's scrolling page, tracked so the scrollbar can follow it and an arrow key can bring the selected tile into view.
     home_scroll: ScrollHandle,
+    /// An arrow key moved the Home selection and its tile is not yet brought into view: `Some(true)` when the tile is in the first row
+    /// of the first group (then the page goes to its very top, so the section title shows too). `home_reveal_probe` acts on it.
+    home_reveal: Option<bool>,
     /// Home's Recent filters: created within (any / a day / a week / a month) and size bucket.
     recent_when: RecentWhen,
     recent_size: RecentSize,
@@ -2316,6 +2319,7 @@ impl FolderView {
             home_groups: Vec::new(),
             home_at: None,
             home_scroll: ScrollHandle::new(),
+            home_reveal: None,
             recent_when: RecentWhen::Any,
             recent_size: RecentSize::Any,
             recent_sort: RecentSort::Opened,
@@ -10728,6 +10732,7 @@ impl FolderView {
     /// At Home only (issue 3544) the tile opens on one click while folder views stay double click.
     fn home_tile_click(&mut self, path: PathBuf, ev: &ClickEvent, cx: &mut Context<Self>) {
         let single = home_tile_opens_on_single_click(cx.global::<crate::settings::Settings>().single_click);
+        self.home_reveal = None;
         if !self.picking && !single && ev.click_count() < 2 {
             self.home_selected = Some(path);
             cx.notify();
@@ -10751,6 +10756,9 @@ impl FolderView {
         if let Some(next) = home_step(&shape, at, step) {
             self.home_at = Some(next);
             self.home_selected = item(&self.home_groups, next);
+            // The page scrolls to the new tile once it is drawn and its place is known (`home_reveal_probe`).
+            let first = shape.iter().position(|&(_, len)| len > 0);
+            self.home_reveal = Some(first == Some(next.0) && next.1 < shape[next.0].0.max(1));
             cx.notify();
         }
         true
@@ -10888,6 +10896,7 @@ impl FolderView {
             store.defs.iter().map(|d| (d.id, d.name.clone(), d.color, store.paths_with(d.id).len())).collect()
         };
         let home_selected = self.home_selected.clone();
+        let home_probe_view = cx.entity();
         // a tile that a click selected (`home_tile_click`)
         let picked = move |path: &Path| home_selected.as_deref() == Some(path);
         let card = |id: ElementId| {
@@ -10982,7 +10991,7 @@ impl FolderView {
                 card(("pin", i).into())
                     .child(home_icon(picture.or(shell_icon), f.icon, 28., (!windows_file_explorer_theme).then_some(p.accent)))
                     .child(div().text_sm().child(labels[i].clone()))
-                    .when(picked(&path), |d| d.bg(p.selection).border_color(p.accent))
+                    .when(picked(&path), |d| d.bg(p.selection).border_color(p.accent).child(home_reveal_probe(home_probe_view.clone())))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.home_tile_click(path.clone(), ev, cx)))
                     // the sidebar's menu for the folder (Open in a new tab, Remove from the sidebar, …), as the drive tiles have it
                     // (a Discord report: Quick access items had no right-click menu)
@@ -11094,7 +11103,7 @@ impl FolderView {
                                 }))
                                 .child(Icon::new(L::ChartPie).size(px(14.)).text_color(p.text_secondary)),
                         )
-                        .when(picked(&root), |d| d.bg(p.selection).border_color(p.accent))
+                        .when(picked(&root), |d| d.bg(p.selection).border_color(p.accent).child(home_reveal_probe(home_probe_view.clone())))
                         .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.home_tile_click(root.clone(), ev, cx)))
                         .on_mouse_down(
                             MouseButton::Right,
@@ -11177,7 +11186,7 @@ impl FolderView {
                                     .child(Icon::new(L::ChartPie).size(px(16.)).text_color(p.text_secondary)),
                             ),
                     )
-                    .when(picked(&root), |d| d.bg(p.selection).border_color(p.accent))
+                    .when(picked(&root), |d| d.bg(p.selection).border_color(p.accent).child(home_reveal_probe(home_probe_view.clone())))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.home_tile_click(root.clone(), ev, cx)))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -11288,7 +11297,7 @@ impl FolderView {
                                     .child(div().text_xs().text_color(p.text_secondary).overflow_hidden().text_ellipsis().whitespace_nowrap().child(shown_target)),
                             ),
                     )
-                    .when(picked(&target), |d| d.bg(p.selection).border_color(p.accent))
+                    .when(picked(&target), |d| d.bg(p.selection).border_color(p.accent).child(home_reveal_probe(home_probe_view.clone())))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.home_tile_click(target.clone(), ev, cx))),
             );
         }
@@ -11366,6 +11375,7 @@ impl FolderView {
                     .rounded(theme::RADIUS_SM)
                     .text_sm()
                     .when(selected || checked, |d| d.bg(p.selection))
+                    .when(selected, |d| d.child(home_reveal_probe(home_probe_view.clone())))
                     .hover(|s| s.bg(p.hover))
                     .cursor_pointer()
                     .child(
@@ -11831,6 +11841,54 @@ struct HomeGroup {
     items: Vec<(PathBuf, bool)>,
 }
 
+/// How far the page's scroll offset must move so the item `[top, bottom]` lies inside the viewport `[view_top, view_bottom]` with
+/// `margin` to spare, the least that does it: 0 when it already does, positive (content moves down) when the item is above the
+/// view, negative when below. An item taller than the view is lined up by its top.
+fn reveal_shift(view_top: f32, view_bottom: f32, top: f32, bottom: f32, margin: f32) -> f32 {
+    if bottom - top + 2. * margin > view_bottom - view_top || top < view_top + margin {
+        view_top + margin - top
+    } else if bottom > view_bottom - margin {
+        view_bottom - margin - bottom
+    } else {
+        0.
+    }
+}
+
+/// Drawn inside the selected tile of Home: once an arrow key has moved the selection (`home_reveal`) it reads where the tile is
+/// and scrolls the page the least that shows it whole. Home's scroll box is plain `overflow_y_scroll`, which never follows a
+/// selection by itself, so the selection used to run off the window.
+fn home_reveal_probe(view: Entity<FolderView>) -> impl IntoElement {
+    canvas(
+        move |bounds, window, cx| {
+            let moved = view.update(cx, |v, _| {
+                let Some(to_top) = v.home_reveal.take() else { return false };
+                let (offset, area) = (v.home_scroll.offset(), v.home_scroll.bounds());
+                let y = if to_top {
+                    0.
+                } else {
+                    f32::from(offset.y)
+                        + reveal_shift(f32::from(area.top()), f32::from(area.bottom()), f32::from(bounds.top()), f32::from(bounds.bottom()), 8.)
+                };
+                let moved = (y - f32::from(offset.y)).abs() > 0.5;
+                log::debug!(
+                    "home reveal: tile y {:.0}..{:.0}, view y {:.0}..{:.0}, scroll {:.0} -> {:.0}",
+                    f32::from(bounds.top()), f32::from(bounds.bottom()), f32::from(area.top()), f32::from(area.bottom()), f32::from(offset.y), y
+                );
+                if moved {
+                    v.home_scroll.set_offset(point(offset.x, px(y)));
+                }
+                moved
+            });
+            if moved {
+                window.request_animation_frame();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HomeMove {
     Left,
@@ -11870,6 +11928,19 @@ fn home_step(groups: &[(usize, usize)], at: Option<(usize, usize)>, step: HomeMo
 
 #[cfg(test)]
 mod tile_tests {
+    /// An arrow key must bring the selected tile fully into view with the least scrolling.
+    #[test]
+    fn reveal_shift_scrolls_the_least() {
+        use super::reveal_shift as shift;
+        assert_eq!(shift(100., 500., 200., 250., 8.), 0., "already inside: stays");
+        assert_eq!(shift(100., 500., 440., 498., 8.), -6., "below the edge: its bottom comes to the margin");
+        assert_eq!(shift(100., 500., 520., 570., 8.), -78., "below the view");
+        assert_eq!(shift(100., 500., 90., 140., 8.), 18., "above the edge: its top comes to the margin");
+        assert_eq!(shift(100., 500., 20., 70., 8.), 88., "above the view");
+        assert_eq!(shift(100., 500., 108., 160., 8.), 0., "exactly on the margin");
+        assert_eq!(shift(100., 150., 300., 400., 8.), -192., "taller than the view: lined up by its top");
+    }
+
     /// The arrow keys on Home (issue 2072): pinned folders in 3 columns (5 tiles), drives in 2 (3 tiles), the recent list (2 rows).
     #[test]
     fn the_arrow_keys_walk_homes_tiles() {
