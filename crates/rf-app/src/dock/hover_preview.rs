@@ -1,4 +1,4 @@
-//! The dock's hover previews (shell plan increment B8): resting the pointer on a RUNNING app's icon for about 400 ms opens a small glass
+//! The dock's hover previews (shell plan increment B8): resting the pointer on a RUNNING app's icon for about 80 ms opens a small glass
 //! preview above the icon with one card per window of the app: a live picture of the window (DWM, through the switcher's `ThumbApi`,
 //! with this pop-up as the destination), the app's large icon for a minimised window, the title, and on the card under the pointer a
 //! small x. A click on a card brings that window to the front with the switcher's activation sequence; the x asks the window to close,
@@ -22,8 +22,8 @@
 //! runs from there. Closed, nothing runs. There is no easing: DWM draws the pictures at full strength, so a fading card would show its
 //! picture first.
 //!
-//! THE WINDOWS OF THE APP are held as `winops::WinRef` (handle and process), taken when the pointer comes onto the icon: a card is
-//! drawn, activated or closed only while its handle still belongs to the process it was seen in.
+//! THE WINDOWS OF THE APP are held as `winops::WinRef` (handle and process). At opening take the latest dock snapshot of the icon
+//! first hovered. The card can be acted on only while the handle still belongs to its recorded process.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -65,6 +65,9 @@ pub struct IconInfo {
     pub anchor_x: f32,
     /// The middle island's glass (its tone is the preview's).
     pub glass: Rc<RefCell<IslandGlass>>,
+    pub mon: host::MonId,
+    pub origin: WeakEntity<super::middle::MiddleIsland>,
+    pub initial_refs: Vec<WinRef>,
 }
 
 // ---------------------------------------------------------------- the host side
@@ -78,8 +81,8 @@ struct PreviewHost {
     machine: Machine<String>,
     /// The icon the pointer was last on (what an opening is made from).
     info: Option<IconInfo>,
-    /// The windows of that app as seen when the pointer came onto its icon (handle and process; see `winops::WinRef`). The cards, the
-    /// activation and the close request work from these, so a handle that was reused by another program is never acted on.
+    /// The windows captured for an icon or its open preview (handle and process; see `winops::WinRef`).
+    /// A new opening can replace these with the same island's newer task snapshot.
     refs: Vec<WinRef>,
     /// Where the open preview is on the screen (device px).
     rect: Rect,
@@ -215,7 +218,7 @@ fn act(out: Output<String>, cx: &mut App) {
             let started = Instant::now();
             // (a window is made, shown and styled from the message loop, not from the hover event that asked)
             cx.spawn(async move |cx| {
-                cx.update(|cx| show_now(key, started, cx));
+                cx.update(|cx| show_now(key, started, true, cx));
             })
             .detach();
         }
@@ -297,8 +300,17 @@ fn ensure_window(island: &Rc<RefCell<IslandGlass>>, cx: &mut App) -> Option<(Win
     Some((handle, hwnd, true))
 }
 
+/// New cards may join the original app, but changed owners cannot inherit a card, and the original app must still have a window.
+fn opening_refs(entered: &[WinRef], mut alive: Vec<WinRef>) -> Vec<WinRef> {
+    if !entered.iter().any(|w| alive.contains(w)) {
+        return Vec::new();
+    }
+    alive.retain(|w| !entered.iter().any(|old| old.hwnd == w.hwnd && old.pid != w.pid));
+    alive
+}
+
 /// Shows the preview of the app `key` (or swaps to it): its cards, then the window, then the glass and the live pictures.
-fn show_now(key: String, started: Instant, cx: &mut App) {
+fn show_now(key: String, started: Instant, opening: bool, cx: &mut App) {
     let Some(h) = cx.try_global::<PreviewHost>() else { return };
     if h.machine.shown() != Some(&key) {
         // closed or swapped meanwhile
@@ -310,14 +322,59 @@ fn show_now(key: String, started: Instant, cx: &mut App) {
         return;
     }
     let Some((scale, work, glass)) = popup_win::anchor_basis(cx) else { return };
+    // Read the publishing island, not another dock showing this key or a replacement island on this monitor.
+    let origin = |cx: &App| {
+        let source = info.origin.upgrade()?;
+        let current = cx.try_global::<PreviewHost>()?;
+        let hovered = current.info.as_ref()?;
+        (current.machine.shown() == Some(&key)
+            && hovered.app.key == key && hovered.app.launch == info.app.launch && hovered.app.pinned == info.app.pinned
+            && hovered.initial_refs == info.initial_refs && hovered.mon == info.mon
+            && hovered.origin.upgrade().is_some_and(|other| other.entity_id() == source.entity_id())
+            && host::active(cx) == info.mon
+            && host::middle_island_on(info.mon, cx).is_some_and(|middle| middle.entity_id() == source.entity_id())).then_some(source)
+    };
+    let fresh = if opening {
+        let Some(source) = origin(cx) else {
+            dismiss(cx);
+            return;
+        };
+        let fresh = source.read(cx).preview_refs(&info.app);
+        if fresh.is_empty() {
+            dismiss(cx);
+            return;
+        }
+        Some(fresh)
+    } else {
+        None
+    };
     let Some((handle, hwnd, made_now)) = ensure_window(&info.glass, cx) else {
         log::warn!("dock: cannot make the hover preview's window");
         return;
     };
-    let alive: Vec<WinRef> = cx.try_global::<PreviewHost>().map(|h| h.refs.iter().copied().filter(|w| w.is_still()).collect()).unwrap_or_default();
+    // Window creation can run native callbacks. Validate each HWND once, after that call and before reading its title/preview.
+    let mut alive: Vec<WinRef> = if let Some(fresh) = fresh {
+        if origin(cx).is_none() {
+            if cx.try_global::<PreviewHost>().is_some_and(|h| h.machine.shown() == Some(&key)) {
+                dismiss(cx);
+            }
+            return;
+        }
+        opening_refs(&info.initial_refs, fresh.into_iter().filter(|w| w.is_still()).collect())
+    } else {
+        cx.try_global::<PreviewHost>().map(|h| h.refs.iter().copied().filter(|w| w.is_still()).collect()).unwrap_or_default()
+    };
     if alive.is_empty() {
         dismiss(cx);
         return;
+    }
+    if opening {
+        // (the app's list follows which of its windows was in front last; the cards do not)
+        let host = host_g(cx);
+        let now: Vec<isize> = alive.iter().map(|r| r.hwnd).collect();
+        let order = preview::keep_order(host.orders.entry(key.clone()).or_default(), &now);
+        alive.sort_by_key(|r| order.iter().position(|h| *h == r.hwnd).unwrap_or(usize::MAX));
+        host.refs.clone_from(&alive);
     }
     let grid = preview::grid(alive.len(), work.width() as f32 / scale);
     let cards: Vec<Card> = alive.iter().take(grid.shown).map(|&w| Card { win: w, title: winops::window_title(w.hwnd), minimized: winops::is_minimized(w.hwnd) }).collect();
@@ -435,7 +492,7 @@ fn look_once(generation: u64, cx: &mut App) -> bool {
         dismiss(cx);
         return false;
     }
-    show_now(key, Instant::now(), cx);
+    show_now(key, Instant::now(), false, cx);
     false
 }
 

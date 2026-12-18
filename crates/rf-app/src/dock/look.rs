@@ -37,13 +37,13 @@ impl Tint {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
     pub mix: f32,
+    pub(super) plain: bool,
 }
 
 impl Palette {
     /// A palette at rest in the dark look (`true`) or the light one.
-    #[cfg(test)]
     pub fn of(dark: bool) -> Palette {
-        Palette { mix: if dark { 0.0 } else { 1.0 } }
+        Palette { mix: if dark { 0.0 } else { 1.0 }, plain: plain() }
     }
 
     fn pick(self, f: impl Fn(bool) -> Tint) -> Tint {
@@ -51,7 +51,7 @@ impl Palette {
     }
 
     pub fn fallback_fill(self) -> Tint {
-        self.pick(fallback_fill)
+        self.pick(|dark| fallback_fill(dark, self.plain))
     }
 
     pub fn text(self) -> Tint {
@@ -156,6 +156,7 @@ pub fn opacity() -> Option<u8> {
 pub fn set_opacity(v: Option<u8>) {
     let raw = v.map_or(OPACITY_UNSET, |n| n.min(100));
     OPACITY.store(raw, std::sync::atomic::Ordering::Relaxed);
+    rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Dock, 4, u64::from(raw), 0, 0);
 }
 
 const TEXT_UNSET: u32 = u32::MAX;
@@ -216,15 +217,15 @@ fn fallback_fill_for(dark: bool, glass_available: bool, plain: bool, opacity: Op
 
 /// The island's own fill, painted while the glass is not running (starting, failed) or "solid background" is on.
 /// Keeps "solid background" fully opaque unless the user explicitly adjusted the opacity slider.
-pub fn fallback_fill(dark: bool) -> Tint {
+fn fallback_fill(dark: bool, island_plain: bool) -> Tint {
     if follows_app_theme() {
-        let plain = !crate::settings::glass_available() || plain();
+        let plain = !crate::settings::glass_available() || island_plain;
         let p = app_theme(dark);
         let (rgb, _) = solid_bar_rgb(&p);
         let alpha = if plain { opacity().map_or(1.0, |v| f32::from(v.min(100)) / 100.0) } else { 0.82 };
         return Tint::new(rgb, alpha);
     }
-    fallback_fill_for(dark, crate::settings::glass_available(), plain(), opacity())
+    fallback_fill_for(dark, crate::settings::glass_available(), island_plain, opacity())
 }
 
 pub fn text(dark: bool) -> Tint {
@@ -368,8 +369,8 @@ mod tests {
 
     #[test]
     fn the_fallback_fill_is_the_one_the_design_names() {
-        assert_eq!(fallback_fill(true), Tint::new(0x1C1C1E, 0.72));
-        assert_eq!(fallback_fill(false), Tint::new(0xF5F5F7, 0.78));
+        assert_eq!(fallback_fill(true, false), Tint::new(0x1C1C1E, 0.72));
+        assert_eq!(fallback_fill(false, false), Tint::new(0xF5F5F7, 0.78));
     }
 
     #[test]
@@ -445,9 +446,9 @@ mod tests {
     fn a_palette_at_rest_is_the_plain_look_and_between_it_is_a_mix() {
         assert_eq!(Palette::of(true).text(), text(true));
         assert_eq!(Palette::of(false).text(), text(false));
-        assert_eq!(Palette::of(true).fallback_fill(), fallback_fill(true));
+        assert_eq!(Palette::of(true).fallback_fill(), fallback_fill(true, plain()));
         assert_eq!(Palette::of(false).running_dot(true), running_dot(false, true));
-        let mid = Palette { mix: 0.5 }.text();
+        let mid = Palette { mix: 0.5, plain: false }.text();
         let (d, l) = (text(true), text(false));
         assert!(mid.rgb > l.rgb && mid.rgb < d.rgb, "between the dark text colour and the light one: {:06x}", mid.rgb);
         assert!(mid.alpha > l.alpha.min(d.alpha) - 1e-6 && mid.alpha < d.alpha.max(l.alpha) + 1e-6);

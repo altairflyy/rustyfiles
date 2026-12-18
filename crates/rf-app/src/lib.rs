@@ -290,6 +290,7 @@ mod placement_tests {
 pub(crate) fn install_panic_log() {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Panic, u64::from(info.location().map_or(0, |l| l.line())), 0, 0, 0);
         rf_win::handover::trace("panic (see crash.log)");
         if let Some(dir) = crate::settings::app_dir() {
             let _ = std::fs::create_dir_all(&dir);
@@ -686,30 +687,36 @@ mod main_window_min_size_tests {
     }
 }
 
-/// Quits now, or once running copy/move/delete operations finish (closing the window must not
-/// cut a copy in half). A window opened meanwhile (second launch) cancels the quit.
+/// Check the same foreground windows as last-window settlement. None means wait for work,
+/// Some(false) abandons a soft quit, Some(true) is ready to leave.
+fn idle_quit_progress(cx: &App, running: impl FnOnce(&App) -> usize) -> Option<bool> {
+    if last_window::persistent_window_open(cx, background::quitting()) {
+        return Some(false);
+    }
+    (running(cx) == 0).then_some(true)
+}
+
+/// Quits now, or after running work finishes. Reopening a foreground window cancels a soft quit.
 pub(crate) fn quit_when_idle(cx: &mut App) {
     // (an app or file the quick search is still starting counts as running work)
     let running = |cx: &App| cx.try_global::<status_center::OpsGlobal>().map_or(0, |g| g.0.read(cx).running()) + quick_search::launching();
-    if running(cx) == 0 {
-        save_and_quit(cx);
+    if let Some(ready) = idle_quit_progress(cx, running) {
+        if ready {
+            save_and_quit(cx);
+        }
         return;
     }
     cx.spawn(async move |cx| loop {
         cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
         let done = cx.update(|cx| {
-            if workspace::any_main_window(cx) {
-                return Some(false);
+            let Some(ready) = idle_quit_progress(cx, running) else { return false };
+            if ready {
+                save_and_quit(cx);
             }
-            (running(cx) == 0).then_some(true)
+            true
         });
-        match done {
-            Some(true) => {
-                cx.update(save_and_quit);
-                break;
-            }
-            Some(false) => break,
-            None => {}
+        if done {
+            break;
         }
     })
     .detach();
@@ -1192,6 +1199,7 @@ pub fn main() {
         .format_timestamp_millis()
         .init();
     start_mark("logging");
+    if let Some(dir) = settings::app_dir() { rf_win::flight_recorder::start(&dir, env!("RUSTYFILES_COMMIT"), cfg!(feature = "qa-flight-recorder")); }
     // before any desktop of ours runs: Explorer's icons left hidden by a dock that was killed are shown again (issue 2782)
     shell::cover::recover_explorer_icons();
     // `rustyfiles --shell-restart [--log=<filter>|--log=off]`: the running shell host (or dock) ends and starts again, the guard does not

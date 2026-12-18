@@ -643,10 +643,14 @@ impl Render for ImageView {
                     return;
                 }
                 let area = area_of(window);
-                let Some((z, fit, _)) = v.layout(area) else { return };
+                let (Some((z, fit, shown)), Some(dims)) = (v.layout(area), v.dims) else { return };
                 let nz = zoom::step(z, fit, dy);
                 let cursor = (f32::from(ev.position.x), f32::from(ev.position.y));
-                v.offset = zoom::zoom_offset(v.offset, cursor, z, nz);
+                // A second scroll can arrive before the next paint. Anchor it to geometry that
+                // can actually be displayed, not to an offset outside the viewport.
+                let origin = zoom::clamp_offset(v.offset, shown, area);
+                let offset = zoom::zoom_offset(origin, cursor, z, nz);
+                v.offset = zoom::clamp_offset(offset, (dims.0 * nz, dims.1 * nz), area);
                 v.zoom = if (nz - fit).abs() < 1e-6 { None } else { Some(nz) };
                 v.show_label(cx);
                 cx.notify();

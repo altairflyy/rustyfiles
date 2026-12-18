@@ -258,6 +258,11 @@ pub fn encode_picture(picture: Picture<'_>, format: PictureFormat, options: &Pic
 
 /// [`encode_picture`] with the source's EXIF note (made ready by [`prepare_exif`]) for the formats that hold one: JPEG, PNG, WebP.
 pub fn encode_picture_with(picture: Picture<'_>, format: PictureFormat, options: &PictureOptions, exif: Option<&[u8]>) -> anyhow::Result<Vec<u8>> {
+    rf_diagnostics_core::point(110, u64::from(picture.width), u64::from(picture.height), u64::from(exif.is_some()));
+    rf_diagnostics_core::result(111, 0, || encode_picture_inner(picture, format, options, exif))
+}
+
+fn encode_picture_inner(picture: Picture<'_>, format: PictureFormat, options: &PictureOptions, exif: Option<&[u8]>) -> anyhow::Result<Vec<u8>> {
     picture.check()?;
     // the size: what was asked for, inside what the format allows
     let limit = match (options.max_side, format.max_side()) {

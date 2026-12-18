@@ -667,6 +667,7 @@ fn urgent_image(path: &Path, size: u32, kind: Kind) -> Option<Bgra> {
 /// change while the shortcut file does not (its program was updated), so an icon served from the file is made again once the
 /// workers have nothing else to do (`REFRESH`), and the file then holds the new one: a changed icon is late by one start at most.
 fn make_or_read(req: &Request) -> Option<Arc<Bgra>> {
+    let _trace = crate::flight_recorder::span(24, u64::from(req.size));
     let make = || get_image(&req.path, req.size, req.kind).ok().map(|b| Arc::new(fit_to(b, kept_px(req.size, req.fit))));
     let kind = match req.kind {
         Kind::Thumbnail => 1,
@@ -682,6 +683,7 @@ fn make_or_read(req: &Request) -> Option<Arc<Bgra>> {
     let kind = if req.path.is_dir() { 5 } else { kind };
     let Some((store, key)) = crate::thumb_disk::key_for(&req.path, req.size, req.fit.unwrap_or(0), kind) else { return make() };
     if let Some(b) = crate::thumb_disk::get_safe(&store, &key) {
+        crate::flight_recorder::record(crate::flight_recorder::Kind::Preview, 3, crate::flight_recorder::path_token(&req.path), u64::from(req.size), 1);
         if kind == 4 {
             let mut r = REFRESH.lock();
             if r.len() < 1024 {
@@ -696,6 +698,7 @@ fn make_or_read(req: &Request) -> Option<Arc<Bgra>> {
     }
     let started = std::time::Instant::now();
     let made = make();
+    crate::flight_recorder::record(crate::flight_recorder::Kind::Preview, 3, crate::flight_recorder::path_token(&req.path), u64::from(req.size), if made.is_some() { 2 } else { 3 });
     // (a kept icon is written however fast it was made now: it is a cold sign-in, not this moment, that it is kept for)
     if let Some(b) = &made
         && (started.elapsed() >= crate::thumb_disk::MIN_COST || kind == 4)

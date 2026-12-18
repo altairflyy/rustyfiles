@@ -389,7 +389,7 @@ pub fn detail_rows(d: Detail, audio: Option<&AudioSnapshot>, mic: Option<&AudioS
         Detail::Mixer => 0,
         Detail::Wifi => match wifi {
             Some(w) if w.power == Power::On && w.listing == Listing::Denied => 3,
-            Some(w) if w.power == Power::On && !w.networks.is_empty() => w.networks.len() + 1,
+            Some(w) if w.power == Power::On => w.networks.len().max(1) + 2, // networks (or searching), rescan, settings
             _ => 2,
         },
         Detail::Bluetooth => match bt {
@@ -1374,10 +1374,10 @@ mod tests {
         let dev = |id: &str| rf_win::sysstatus::audio::Device { id: id.into(), name: id.into(), default: false };
         let audio = AudioSnapshot { available: true, devices: vec![dev("a"), dev("b"), dev("c")], ..Default::default() };
         assert_eq!(detail_rows(Detail::Outputs, Some(&audio), None, None, None, None), 4, "the devices and the link");
-        // Wi-Fi: a line and the link while there is no list; the networks and the link; the location text, its link and the link
+        // Wi-Fi: the state or networks, the rescan row only while on and allowed, and the settings link.
         assert_eq!(detail_rows(Detail::Wifi, None, None, Some(&wifi(Power::Off, &[])), None, None), 2);
-        assert_eq!(detail_rows(Detail::Wifi, None, None, Some(&wifi(Power::On, &[])), None, None), 2);
-        assert_eq!(detail_rows(Detail::Wifi, None, None, Some(&wifi(Power::On, &[("a", 1, false), ("b", 2, false), ("c", 3, true)])), None, None), 4);
+        assert_eq!(detail_rows(Detail::Wifi, None, None, Some(&wifi(Power::On, &[])), None, None), 3);
+        assert_eq!(detail_rows(Detail::Wifi, None, None, Some(&wifi(Power::On, &[("a", 1, false), ("b", 2, false), ("c", 3, true)])), None, None), 5);
         let denied = WifiSnapshot { listing: Listing::Denied, ..wifi(Power::On, &[]) };
         assert_eq!(detail_rows(Detail::Wifi, None, None, Some(&denied), None, None), 3);
         assert_eq!(detail_rows(Detail::Wifi, None, None, None, None, None), 2);

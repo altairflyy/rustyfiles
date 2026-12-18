@@ -15,7 +15,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 
-use super::unique_path;
+use super::{Cancelled, unique_path};
 
 /// Files up to this size go to the pool (bigger ones are streamed by the caller).
 pub(crate) const SMALL: u64 = 4 << 20;
@@ -45,6 +45,9 @@ struct Shared {
     failed: AtomicBool,
     /// Stop writing queued files (cancelled).
     stop: AtomicBool,
+    /// Optional caller's cancel request; do not start another file after it is observed.
+    cancel: Option<Arc<AtomicBool>>,
+    skipped_for_cancel: AtomicBool,
     queued: Mutex<u64>,
     room: Condvar,
     /// Folders already created.
@@ -100,7 +103,11 @@ pub(crate) fn write_new(wanted: &Path, data: &[u8], mtime: Option<SystemTime>, m
 
 impl ParWriter {
     pub(crate) fn new(threads: usize) -> Self {
-        let sh = Arc::new(Shared::default());
+        Self::with_cancellation(threads, None)
+    }
+
+    pub(crate) fn with_cancellation(threads: usize, cancel: Option<Arc<AtomicBool>>) -> Self {
+        let sh = Arc::new(Shared { cancel, ..Shared::default() });
         let (tx, rx) = sync_channel::<Job>(1024);
         let rx = Arc::new(Mutex::new(rx));
         let threads = (0..threads.max(1))
@@ -154,6 +161,10 @@ impl ParWriter {
         }
         self.check()?;
         let sh = &self.sh;
+        // If all files already finished, a late click is not a cancelled extraction.
+        if sh.skipped_for_cancel.load(Ordering::Relaxed) {
+            return Err(Cancelled.into());
+        }
         Ok((sh.files.load(Ordering::Relaxed), sh.bytes.load(Ordering::Relaxed), sh.renamed.load(Ordering::Relaxed)))
     }
 }
@@ -176,7 +187,9 @@ fn worker(rx: &Mutex<Receiver<Job>>, sh: &Shared) {
             Err(_) => return,
         };
         let n = job.data.len() as u64;
-        if !sh.stop.load(Ordering::Relaxed) && !sh.failed.load(Ordering::Relaxed) {
+        if sh.cancel.as_ref().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+            sh.skipped_for_cancel.store(true, Ordering::Relaxed);
+        } else if !sh.stop.load(Ordering::Relaxed) && !sh.failed.load(Ordering::Relaxed) {
             match write_new(&job.wanted, &job.data, job.mtime, &sh.made) {
                 Ok(renamed) => {
                     sh.files.fetch_add(1, Ordering::Relaxed);
@@ -242,6 +255,18 @@ mod tests {
         let err = pw.finish().unwrap_err();
         assert!(format!("{err:#}").contains("Klasör oluşturulamadı"), "{err:#}");
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn cancelled_pool_drops_queued_file_instead_of_reporting_success() {
+        let d = tmp("cancelled-queue");
+        let cancel = Arc::new(AtomicBool::new(true));
+        let p = ParWriter::with_cancellation(1, Some(cancel));
+        let target = d.join("never-started.txt");
+        p.submit(target.clone(), b"unsaved queue".to_vec(), None).unwrap();
+        assert!(p.finish().unwrap_err().is::<Cancelled>());
+        assert!(!target.exists());
+        let _ = fs::remove_dir_all(d);
     }
 
     #[test]

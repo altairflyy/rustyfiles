@@ -961,6 +961,10 @@ impl MiddleIsland {
         .detach();
     }
 
+    pub(super) fn preview_refs(&self, hovered: &rf_win::dock::DockApp) -> Vec<rf_win::dock::winops::WinRef> {
+        snapshot_preview_refs(&self.items, &self.last_groups, hovered)
+    }
+
     /// The pointer came onto item `ix` (`on`) or left it: a running app's icon is what a preview belongs to.
     fn item_hover(&mut self, ix: usize, on: bool, cx: &mut Context<Self>) {
         // (no preview opens over an icon in the hand)
@@ -975,7 +979,7 @@ impl MiddleIsland {
             self.hover_ix = Some(ix);
             let info = match (self.items.get(ix), self.icon_anchor_x(ix, cx)) {
                 (Some(DockItem::App(a)), Some(anchor_x)) if a.running() => {
-                    Some(hover_preview::IconInfo { app: a.clone(), icon: self.icon_for(ix, 48.0, cx), icon_small: self.icon_for(ix, 16.0, cx), anchor_x, glass: self.glass.clone() })
+                    Some(hover_preview::IconInfo { app: a.clone(), icon: self.icon_for(ix, 48.0, cx), icon_small: self.icon_for(ix, 16.0, cx), anchor_x, glass: self.glass.clone(), mon: self.mon, origin: cx.entity().downgrade(), initial_refs: self.preview_refs(a) })
                 }
                 _ => None,
             };
@@ -1438,6 +1442,23 @@ impl MiddleIsland {
 
 /// The screen x (device px) of the centre of an item that lies at `x`, `w` wide (dock units from the rest island's left edge), given the
 /// rest glass's left edge on the screen (`glass_left`, device px) and the device px per dock unit.
+/// Take ownership from the same task snapshot as the visible dock item, never from a second HWND lookup.
+fn snapshot_preview_refs(items: &[DockItem], groups: &[(String, Vec<Task>)], hovered: &rf_win::dock::DockApp) -> Vec<rf_win::dock::winops::WinRef> {
+    use rf_win::dock::winops::WinRef;
+    let mut apps = items.iter().filter_map(|item| match item {
+        DockItem::App(app) if app.running() && app.key == hovered.key => Some(app),
+        _ => None,
+    });
+    let Some(app) = apps.next() else { return Vec::new() };
+    if apps.next().is_some() || app.launch != hovered.launch || app.pinned != hovered.pinned {
+        return Vec::new();
+    }
+    let Some((_, tasks)) = groups.iter().find(|(key, _)| *key == app.key) else { return Vec::new() };
+    app.windows.iter().filter_map(|&hwnd| {
+        tasks.iter().find(|t| t.hwnd == hwnd && t.pid != 0).map(|t| WinRef { hwnd, pid: t.pid })
+    }).collect()
+}
+
 fn screen_center_x(glass_left: i32, x: f32, w: f32, unit: f32) -> f32 {
     glass_left as f32 + (x + w / 2.0) * unit
 }

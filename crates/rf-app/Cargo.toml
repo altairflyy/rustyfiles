@@ -13,6 +13,9 @@ path = "src/main.rs"
 name = "directlook"
 path = "src/bin/directlook.rs"
 
+[features]
+qa-flight-recorder = []
+
 [dependencies]
 # the speed test asks rustyfiles.com for a short result link (already in the tree through velopack)
 # socks-proxy: a SOCKS5 proxy in ALL_PROXY is used, not refused (issue 1243: the update check failed with "Connection refused"). The
@@ -53,6 +56,7 @@ raw-window-handle.workspace = true
 chrono.workspace = true
 unicode-bidi = "0.3"
 unicode-segmentation = "1"
+unicode-width = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 rf-win.workspace = true

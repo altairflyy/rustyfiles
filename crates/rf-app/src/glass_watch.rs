@@ -286,7 +286,11 @@ impl PopupGlass {
             // (a popup never waits for a retry: it has given up above, for good)
             Act::Retry | Act::Nothing => {}
         }
-        before != self.machine.fallback()
+        let after = self.machine.fallback();
+        if before != after {
+            rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Glass, 12, self.hwnd as u64, u64::from(after), 0);
+        }
+        before != after
     }
 
     fn release_glass(&mut self) {

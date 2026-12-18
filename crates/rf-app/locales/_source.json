@@ -20977,5 +20977,29 @@
   "key": "Başlat panelinin ya da Dock menüsünün güç menüsünde Yeniden başlat ya da Kapat seçilince onay adımı atlanır",
   "tr": "Başlat panelinin ya da Dock menüsünün güç menüsünde Yeniden başlat ya da Kapat seçilince onay adımı atlanır",
   "en": "Skip the confirmation step when choosing Restart or Shut down in the power menu of the Start panel or Dock menu"
+ },
+ {
+  "id": "623e5fc4",
+  "key": "Bulut dosyası öznitelikleri",
+  "tr": "Bulut dosyası öznitelikleri",
+  "en": "Cloud file attributes"
+ },
+ {
+  "id": "4b8954e9",
+  "key": "Windows dosya özniteliği: {state}. Klasör artık eşitlenmese de bu öznitelik kalabilir.",
+  "tr": "Windows dosya özniteliği: {state}. Klasör artık eşitlenmese de bu öznitelik kalabilir.",
+  "en": "Windows file attribute: {state}. It can remain even when the folder is no longer syncing."
+ },
+ {
+  "id": "3b41ea07",
+  "key": "en:Cancellation in progress…",
+  "tr": "İptal ediliyor…",
+  "en": "Cancellation in progress…"
+ },
+ {
+  "id": "2c765c43",
+  "key": "en:Finalizing…",
+  "tr": "Sonlandırılıyor…",
+  "en": "Finalizing…"
  }
 ]

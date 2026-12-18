@@ -106,6 +106,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 pub use reveal::{RevealGuard, reveal_for_capture};
 
+// Keep this independent crate free of rf-win dependencies. The optional sink accepts only numbers.
+pub type DiagnosticSink = fn(u8, [u64; 4]);
+static DIAGNOSTIC_SINK: std::sync::OnceLock<DiagnosticSink> = std::sync::OnceLock::new();
+pub fn set_diagnostic_sink(sink: DiagnosticSink) { let _ = DIAGNOSTIC_SINK.set(sink); }
+pub(crate) fn diagnostic(kind: u8, data: [u64; 4]) {
+    if let Some(sink) = DIAGNOSTIC_SINK.get() { sink(kind, data); }
+}
+fn diagnostic_options(hwnd: isize, opts: &GlassOptions) {
+    diagnostic(0, [4, hwnd as u64, u64::from(opts.dark) | (u64::from(opts.cut_corners) << 1) | (u64::from(opts.shape.is_some()) << 2) | (u64::from(opts.shadow.is_some()) << 3), opts.radius_px.map_or(u64::MAX, |r| u64::from(r.to_bits()))]);
+}
+
 /// What a window's glass is doing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GlassState {
@@ -284,6 +295,7 @@ pub fn capture_mode() -> CaptureMode {
 
 /// Engine side: records the choice.
 pub(crate) fn set_mode(m: CaptureMode) {
+    diagnostic(0, [1, m as u64, 0, 0]);
     MODE.store(
         match m {
             CaptureMode::Off => 0,
@@ -477,6 +489,9 @@ pub(crate) fn bump_present_seq(hwnd: isize) {
     let mut seqs = present_seqs();
     let seq = seqs.entry(hwnd).or_insert(0);
     *seq = seq.wrapping_add(1);
+    if *seq == 1 || *seq % 60 == 0 {
+        diagnostic(2, [hwnd as u64, *seq, 0, 0]);
+    }
 }
 
 fn engine() -> std::sync::MutexGuard<'static, Option<Sender<Cmd>>> {
@@ -598,6 +613,10 @@ fn send_if_running(cmd: Cmd) -> bool {
 /// Engine side: the window now has glass (only if the app has not detached it in the meantime).
 pub(crate) fn set_state(hwnd: isize, st: GlassState) {
     if let Some(s) = states().get_mut(&hwnd) {
+        if *s != st {
+            let code = match &st { GlassState::Off => 0, GlassState::Starting => 1, GlassState::Running => 2, GlassState::Failed(_) => 3 };
+            diagnostic(0, [2, hwnd as u64, code, 0]);
+        }
         *s = st;
     }
 }
@@ -673,7 +692,13 @@ pub fn attach(hwnd: isize, dark: bool) -> bool {
 /// the glass cut its corners. Attaching a window that already has glass changes its options like [`set_options`] does.
 pub fn attach_with(hwnd: isize, opts: GlassOptions) -> bool {
     let opts = opts.sanitized();
+    diagnostic_options(hwnd, &opts);
+    if DIAGNOSTIC_SINK.get().is_some() {
+        let p = look();
+        diagnostic(1, [u64::from(p.frost.to_bits()), u64::from(p.tint.to_bits()), u64::from(p.refraction.to_bits()), u64::from(p.saturation.to_bits())]);
+    }
     let fail_now = |why: String| {
+        diagnostic(0, [2, hwnd as u64, 3, 1]);
         log::warn!("glass: window {hwnd:#x} cannot be attached: {why}");
         states().insert(hwnd, GlassState::Failed(why));
         false
@@ -700,6 +725,7 @@ pub fn attach_with(hwnd: isize, opts: GlassOptions) -> bool {
     lumas().remove(&hwnd);
     present_seqs().remove(&hwnd);
     states().insert(hwnd, GlassState::Starting);
+    diagnostic(0, [2, hwnd as u64, 1, 0]);
     // the other processes of ours find this window by the mark and leave it out of their pictures when it is above one of theirs
     crossproc::mark(hwnd, true);
     if !send(Cmd::Attach { hwnd, opts }) {
@@ -717,6 +743,7 @@ pub fn attach_with(hwnd: isize, opts: GlassOptions) -> bool {
 
 /// Changes the tint of a window that has glass (its radius and corner cutting stay as they are). Ignored for other windows.
 pub fn set_dark(hwnd: isize, dark: bool) {
+    diagnostic(0, [5, hwnd as u64, u64::from(dark), 0]);
     if matches!(states().get(&hwnd), Some(GlassState::Starting | GlassState::Running)) {
         send_if_running(Cmd::SetDark { hwnd, dark });
     }
@@ -742,6 +769,7 @@ pub fn set_effects(hwnd: isize, effects: GlassEffects) {
 /// any number of times.
 pub fn detach(hwnd: isize) {
     let had = states().remove(&hwnd).is_some();
+    if had { diagnostic(0, [2, hwnd as u64, 0, 0]); }
     lumas().remove(&hwnd);
     present_seqs().remove(&hwnd);
     crossproc::mark(hwnd, false);
@@ -798,6 +826,7 @@ pub fn set_look(params: LookParams) {
         }
         *cur = params;
     }
+    diagnostic(1, [u64::from(params.frost.to_bits()), u64::from(params.tint.to_bits()), u64::from(params.refraction.to_bits()), u64::from(params.saturation.to_bits())]);
     // without a running engine nothing is drawn; the thread that starts later reads the value itself
     send_if_running(Cmd::LookChanged);
 }
@@ -821,6 +850,29 @@ pub fn look() -> LookParams {
     *look_guard()
 }
 
+/// Best-effort diagnostic baseline. No waits on engine locks, no pixels or window text.
+pub fn diagnostic_checkpoint() {
+    diagnostic(0, [1, capture_mode() as u64, 0, 0]);
+    if let Ok(p) = LOOK.try_lock() {
+        diagnostic(1, [u64::from(p.frost.to_bits()), u64::from(p.tint.to_bits()), u64::from(p.refraction.to_bits()), u64::from(p.saturation.to_bits())]);
+    }
+    if let Ok(p) = TINT_OPACITY_OVERRIDE.try_lock() {
+        diagnostic(0, [6, p.map_or(u64::MAX, |v| u64::from(v.to_bits())), 0, 0]);
+    }
+    if let Ok(states) = STATES.try_lock() {
+        for (&hwnd, state) in states.iter() {
+            let code = match state { GlassState::Off => 0, GlassState::Starting => 1, GlassState::Running => 2, GlassState::Failed(_) => 3 };
+            diagnostic(0, [13, hwnd as u64, code, 0]);
+        }
+    }
+    if let Ok(lumas) = LUMAS.try_lock() {
+        for (&hwnd, &luma) in lumas.iter() { diagnostic(0, [14, hwnd as u64, u64::from(luma.to_bits()), 0]); }
+    }
+    if let Ok(seqs) = PRESENT_SEQS.try_lock() {
+        for (&hwnd, &seq) in seqs.iter() { diagnostic(2, [hwnd as u64, seq, 1, 0]); }
+    }
+}
+
 /// Overrides the glass tint density (`0.0..=1.0`) for this process (used by the Dock process so Dock opacity works independently of global `hg_tint`).
 pub fn set_tint_opacity_override(opacity: Option<f32>) {
     let next = opacity.filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 1.0));
@@ -831,6 +883,7 @@ pub fn set_tint_opacity_override(opacity: Option<f32>) {
         }
         *cur = next;
     }
+    diagnostic(0, [6, next.map_or(u64::MAX, |v| u64::from(v.to_bits())), 0, 0]);
     send_if_running(Cmd::LookChanged);
 }
 
@@ -845,6 +898,7 @@ pub(crate) fn tint_opacity_override() -> Option<f32> {
 /// does nothing.
 pub fn set_freeze_when_behind(on: bool) {
     if FREEZE_BEHIND.swap(on, Ordering::AcqRel) != on {
+        diagnostic(0, [7, u64::from(on), 0, 0]);
         send_if_running(Cmd::CareChanged);
     }
 }

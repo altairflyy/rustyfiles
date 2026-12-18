@@ -65,6 +65,10 @@ pub struct KeyLayer {
     seq: u16,
     /// The switcher could not be opened: Alt+Tab passes until Alt is released.
     given_up: bool,
+    /// An actual Alt+Tab passed to the OS in this hold; do not take its later Tabs.
+    native_alt_tab: bool,
+    /// Physical Alt keys only: an injected release cannot end that hold.
+    physical_alt: u8,
     held: Held,
     // Mouse Without Borders injects both keys. Keep these separate from physical presses and Start taps.
     remote_win: [bool; 2],
@@ -90,6 +94,8 @@ impl KeyLayer {
             chord: Chord::new(),
             seq: 0,
             given_up: false,
+            native_alt_tab: false,
+            physical_alt: 0,
             held: Held { lwin: win_left, rwin: win_right, ..Held::default() },
             remote_win: [false; 2],
             remote_keys: [None; 2],
@@ -105,6 +111,7 @@ impl KeyLayer {
     pub fn with_alt_held(mut self, alt_left: bool, alt_right: bool) -> KeyLayer {
         self.held.lalt = alt_left;
         self.held.ralt = alt_right;
+        self.physical_alt = u8::from(alt_left) | (u8::from(alt_right) << 1);
         self
     }
 
@@ -121,6 +128,7 @@ impl KeyLayer {
             self.held.lalt = false;
             self.held.ralt = false;
         }
+        self.observe_native_alt_hold(k);
         // the switcher closed by itself, or could not be opened: the chord of that opening is over
         if let Some(r) = self.shared.take_reset()
             && r.seq == self.seq
@@ -281,10 +289,34 @@ impl KeyLayer {
         }
 
         // ---- Alt+Tab
+        let before_open = self.chord.is_open();
+        let was_given_up = self.given_up;
         let swallow = self.chord_step(k, stand_down, log_only);
         let swallow = swallow && !log_only;
+        // Claim nothing once Windows has actually seen a physical Alt+Tab in this hold.
+        if !log_only
+            && !swallow
+            && !self.chord.is_open()
+            && !k.injected()
+            && !k.late
+            && k.down
+            && k.vk == crate::switcher::hook::VK_TAB
+            && k.flags & LLKHF_ALTDOWN != 0
+        {
+            self.native_alt_tab = true;
+        }
         self.note(k, swallow);
         self.shared.set_chord_held(self.chord.is_open_held());
+        // Only Alt and Alt+Tab decisions: no ordinary typing is recorded.
+        if crate::flight_recorder::enabled() && (matches!(k.vk, VK_LMENU | VK_RMENU | VK_MENU)
+            || (k.vk == crate::switcher::hook::VK_TAB && (k.flags & LLKHF_ALTDOWN != 0 || before_open))) {
+            let bits = u64::from(k.down) | (u64::from(k.flags & LLKHF_ALTDOWN != 0) << 1)
+                | (u64::from(swallow) << 2) | (u64::from(stale) << 3) | (u64::from(stand_down) << 4)
+                | (u64::from(log_only) << 5) | (u64::from(was_given_up) << 6) | (u64::from(before_open) << 7)
+                | (u64::from(self.chord.is_open()) << 8) | (u64::from(self.shared.alt_on()) << 9)
+                | (u64::from(k.late) << 10) | (u64::from(k.mods.ctrl()) << 11) | (u64::from(k.injected()) << 12);
+            crate::flight_recorder::record(crate::flight_recorder::Kind::HookDecision, u64::from(k.vk), bits, u64::from(self.seq), 0);
+        }
         swallow
     }
 
@@ -328,6 +360,31 @@ impl KeyLayer {
         Some(!log_only)
     }
 
+    fn observe_native_alt_hold(&mut self, k: &RawKey) {
+        if k.injected() {
+            return;
+        }
+        let bit = match k.vk {
+            VK_LMENU | VK_MENU => 1,
+            VK_RMENU => 2,
+            _ => 0,
+        };
+        if bit != 0 {
+            if k.down {
+                self.physical_alt |= bit;
+            } else {
+                self.physical_alt &= !bit;
+                if self.physical_alt == 0 {
+                    self.native_alt_tab = false;
+                }
+            }
+        } else if k.down && !k.late && k.flags & LLKHF_ALTDOWN == 0 {
+            // Recover an unobserved release on the next physical event that has no Alt context.
+            self.physical_alt = 0;
+            self.native_alt_tab = false;
+        }
+    }
+
     fn chord_step(&mut self, k: &RawKey, stand_down: bool, log_only: bool) -> bool {
         let input = translate(k.vk, k.scan, k.flags, k.down, k.mods);
         if !k.down {
@@ -344,7 +401,7 @@ impl KeyLayer {
             }
             return r.swallow;
         }
-        if self.shared.alt_on() && !stand_down && !self.given_up {
+        if self.shared.alt_on() && !stand_down && !self.given_up && !self.native_alt_tab {
             let r = self.chord.feed(input);
             if let Some(e) = r.effect {
                 if matches!(e, Effect::Open { .. }) {
@@ -779,7 +836,11 @@ mod tests {
         assert!(!r.tab_down());
         r.tab_up();
         r.shared.beat(false);
-        assert!(r.tab_down(), "Alt+Tab is ours again");
+        assert!(!r.tab_down(), "the native selector keeps the hold it started");
+        assert!(!r.tab_up());
+        assert!(!r.alt_up());
+        assert!(!r.alt_down());
+        assert!(r.tab_down(), "the next Alt hold can use ours again");
     }
 
     #[test]
@@ -1598,7 +1659,6 @@ mod tests {
         assert!(!stale.feed.push_raw(VK_R, SCAN_R, 0, false));
         assert_eq!(stale.posted(), vec![]);
     }
-
     #[test]
     fn injected_win_space_switches_once_per_press_only_as_the_shell() {
         use crate::winkey::Combo;
@@ -1616,6 +1676,37 @@ mod tests {
             assert!(!r.feed.push_raw(VK_SPACE, 0x39, LLKHF_INJECTED, true));
             assert!(!r.feed.push_raw(VK_SPACE, 0x39, LLKHF_INJECTED, false));
             assert!(r.posted().is_empty());
+        }
+    }
+
+    #[test]
+    fn stale_then_fresh_does_not_take_tab_repeats_or_presses_from_the_same_native_hold() {
+        for repeat in [false, true] {
+            let mut r = rig();
+            r.clock.set(10_000 + STALE_AFTER_MS + 1);
+            assert!(!r.alt_down());
+            assert!(!r.tab_down());
+            if !repeat {
+                assert!(!r.tab_up());
+            }
+            r.shared.beat(false);
+            assert!(!r.tab_down(), "still the same physical Alt hold after native first Tab");
+            assert!(!r.tab_up());
+            assert!(!r.alt_up());
+            assert!(r.posted().is_empty(), "native hold: no Open, Step, Choose or Lost");
+            assert_eq!(r.mask.sent(), 0);
+            assert!(!r.alt_down());
+            assert!(r.tab_down(), "a fresh hold can open ours");
+            assert!(r.tab_up());
+            assert!(!r.alt_up());
+            assert_eq!(
+                r.posted(),
+                [
+                    Posted::Chord { effect: Effect::Open { scope: Scope::AllWindows, backwards: false }, seq: 1 },
+                    Posted::Chord { effect: Effect::Choose, seq: 1 },
+                ]
+            );
+            assert_eq!(r.mask.sent(), 1);
         }
     }
 
@@ -1953,5 +2044,96 @@ mod tests {
         r.feed.push_raw(VK_V, 0x2F, 0, false);
         r.win_up(VK_LWIN);
         assert_eq!(r.posted(), vec![Posted::WinCombo(Combo::InputPanel(View::Clipboard))]);
+    }
+
+    #[test]
+    fn fullscreen_drop_does_not_steal_tab_or_shift_tab_from_windows() {
+        let mut r = rig();
+        r.shared.beat(true);
+        assert!(!r.alt_down());
+        assert!(!r.tab_down());
+        assert!(!r.tab_up());
+        r.shared.beat(false);
+        assert!(!r.key(VK_LSHIFT, 0x2A, true, true));
+        assert!(!r.tab_down(), "foreground left fullscreen, but the hold did not change");
+        assert!(!r.tab_up());
+        assert!(!r.key(VK_LSHIFT, 0x2A, false, true));
+        assert!(!r.alt_up());
+        assert!(r.posted().is_empty());
+        assert_eq!(r.mask.sent(), 0);
+    }
+
+    #[test]
+    fn just_alt_stale_before_tab_does_not_mark_a_native_hold() {
+        let mut r = rig();
+        r.clock.set(10_000 + STALE_AFTER_MS + 1);
+        assert!(!r.alt_down());
+        r.shared.beat(false);
+        assert!(r.tab_down(), "no first Tab was passed to Windows, so RustyFiles can own this hold");
+    }
+
+    #[test]
+    fn injected_release_does_not_end_the_native_hold() {
+        let mut r = rig();
+        r.shared.beat(true);
+        assert!(!r.alt_down());
+        assert!(!r.tab_down());
+        assert!(!r.tab_up());
+        r.shared.beat(false);
+        assert!(!r.feed.push_raw(VK_LMENU, SCAN_ALT, LLKHF_INJECTED, false));
+        assert!(!r.tab_down());
+        assert!(!r.tab_up());
+        assert!(!r.alt_up());
+        assert!(r.posted().is_empty());
+    }
+
+    #[test]
+    fn native_hold_is_not_released_by_releasing_only_one_of_two_alt_keys() {
+        let mut r = rig();
+        r.shared.beat(true);
+        assert!(!r.alt_down());
+        assert!(!r.key(VK_RMENU, SCAN_ALT, true, true));
+        assert!(!r.tab_down());
+        assert!(!r.tab_up());
+        r.shared.beat(false);
+        assert!(!r.alt_up());
+        assert!(!r.tab_down());
+        assert!(!r.tab_up());
+        assert!(!r.key(VK_RMENU, SCAN_ALT, false, false));
+        assert!(r.posted().is_empty());
+        assert!(!r.alt_down());
+        assert!(r.tab_down());
+    }
+
+    #[test]
+    fn native_hold_can_be_forgotten_by_a_later_unmodified_physical_press() {
+        let mut r = rig();
+        r.shared.beat(true);
+        assert!(!r.alt_down());
+        assert!(!r.tab_down());
+        assert!(!r.tab_up());
+        // A release missed while the hook is unreachable: a normal key event with Alt clear
+        // is enough for the native ownership latch to release, without a new Win32 query.
+        r.shared.beat(false);
+        assert!(!r.key(A, 0x1E, true, false));
+        assert!(!r.key(A, 0x1E, false, false));
+        assert!(!r.alt_down());
+        assert!(r.tab_down());
+    }
+
+    #[test]
+    fn a_late_but_delivered_alt_release_allows_a_fresh_hold() {
+        let mut r = rig();
+        r.shared.beat(true);
+        assert!(!r.alt_down());
+        assert!(!r.tab_down());
+        assert!(!r.tab_up());
+        r.feed.push_raw_late(VK_LMENU, SCAN_ALT, 0, false);
+        r.shared.beat(false);
+        assert!(!r.alt_down());
+        assert!(r.tab_down());
+        assert!(r.tab_up());
+        assert!(!r.alt_up());
+        assert_eq!(r.mask.sent(), 1);
     }
 }

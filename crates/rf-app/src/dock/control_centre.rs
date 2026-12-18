@@ -1633,8 +1633,12 @@ impl CcView {
                 }
             })
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+                let modifiers = ev.keystroke.modifiers;
+                if !slider_accepts_modifiers(modifiers) {
+                    return;
+                }
                 let Some((frac, parts)) = this.slider_state(which, cx) else { return };
-                if let Some(f) = cc_model::slider_key(frac, ev.keystroke.key.as_str(), ev.keystroke.modifiers.shift, parts) {
+                if let Some(f) = cc_model::slider_key(frac, ev.keystroke.key.as_str(), modifiers.shift, parts) {
                     if this.drag_to(which, f, cx) && which == SL_VOLUME {
                         this.play_volume_chime_step(cx);
                     }
@@ -2450,6 +2454,11 @@ impl Render for CcView {
     }
 }
 
+/// A slider owns plain keys and Shift steps, not system or app shortcuts.
+fn slider_accepts_modifiers(modifiers: Modifiers) -> bool {
+    !modifiers.control && !modifiers.alt && !modifiers.platform
+}
+
 /// Settings › Dock › "Play a sound when the volume changes" (off: Windows 11's own slider is silent; PR 1435).
 fn volume_preview_wanted(cx: &App) -> bool {
     cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_volume_preview_sound)
@@ -2457,7 +2466,18 @@ fn volume_preview_wanted(cx: &App) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{MIXER_MIN_SLIDER_W, MIXER_SLIDER_W, cc_model, mixer_slider_width};
+    use super::{MIXER_MIN_SLIDER_W, MIXER_SLIDER_W, cc_model, mixer_slider_width, slider_accepts_modifiers};
+    use gpui_kit::Modifiers;
+
+    #[test]
+    fn slider_shortcuts_are_plain_or_shift_not_system_or_app_chords() {
+        assert!(slider_accepts_modifiers(Modifiers::default()));
+        assert!(slider_accepts_modifiers(Modifiers { shift: true, ..Modifiers::default() }));
+        assert!(!slider_accepts_modifiers(Modifiers { control: true, ..Modifiers::default() }));
+        assert!(!slider_accepts_modifiers(Modifiers { alt: true, ..Modifiers::default() }));
+        assert!(!slider_accepts_modifiers(Modifiers { platform: true, shift: true, ..Modifiers::default() }));
+        assert!(!slider_accepts_modifiers(Modifiers { alt: true, control: true, ..Modifiers::default() }));
+    }
 
     #[test]
     fn mixer_slider_width_tracks_the_current_panel_width_between_icon_and_value() {

@@ -389,25 +389,34 @@ fn search_words(title: &str) -> &'static str {
     SEARCH_WORDS.iter().find(|(t, _)| *t == title || crate::i18n::t(t) == title).map_or("", |(_, w)| w)
 }
 
-/// The settings whose title, description or [`SEARCH_WORDS`] have every word of `query` (case-insensitive). The name and blurb of
-/// the sub-page a setting lives on count too (issue 3448): "HyperMouse" and "hyper mouse" find that page's settings although
-/// neither setting spells the page's name, and "Scrolling and mouse" finds the one setting on that page.
+/// Full matches keep their previous page order. If no setting has every word, allow one
+/// unmatched term in a multi-word query (#3546). A match on a later copy of the same row
+/// must still count: deduplicate only after choosing the exact or fallback results.
 fn matching(all: Vec<Found>, query: &str) -> Vec<Found> {
-    let words: Vec<String> = query.split_whitespace().map(rf_core::entry::fold_case).collect();
+    let mut words: Vec<String> = query.split_whitespace().map(rf_core::entry::fold_case).filter(|w| !w.is_empty()).collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    words.sort_unstable();
+    words.dedup();
+    let (mut exact, mut fallback) = (Vec::new(), Vec::new());
+    for f in all {
+        // (the English name too, in any other language: issue 381, a setting known from an English issue or changelog)
+        let desc = f.desc.as_deref().unwrap_or("");
+        let info = nav::info(f.sub);
+        let page = [info.name, info.shown_name(), crate::i18n::t(info.shown_name()), info.blurb, crate::i18n::t(info.blurb)];
+        let english = [crate::i18n::english_of(&f.title), crate::i18n::english_of(desc), crate::i18n::english_of(info.name), crate::i18n::english_of(info.shown_name()), crate::i18n::english_of(info.blurb)];
+        let text = rf_core::entry::fold_case(&format!("{} {} {} {} {}", f.title, desc, page.join(" "), english.iter().flatten().copied().collect::<Vec<_>>().join(" "), search_words(&f.title)));
+        let mut missing = words.iter().filter(|w| !text.contains(w.as_str()));
+        if missing.next().is_none() {
+            exact.push(f);
+        } else if exact.is_empty() && words.len() > 1 && missing.next().is_none() {
+            fallback.push(f);
+        }
+    }
+    let best = if exact.is_empty() { fallback } else { exact };
     let mut seen = HashSet::new();
-    all.into_iter()
-        .filter(|f| {
-            // (the English name too, in any other language: issue 381, a setting known from an English issue or changelog)
-            let desc = f.desc.as_deref().unwrap_or("");
-            let info = nav::info(f.sub);
-            let page = [info.name, info.shown_name(), crate::i18n::t(info.shown_name()), info.blurb, crate::i18n::t(info.blurb)];
-            let english = [crate::i18n::english_of(&f.title), crate::i18n::english_of(desc), crate::i18n::english_of(info.name), crate::i18n::english_of(info.shown_name()), crate::i18n::english_of(info.blurb)];
-            let text = rf_core::entry::fold_case(&format!("{} {} {} {} {}", f.title, desc, page.join(" "), english.iter().flatten().copied().collect::<Vec<_>>().join(" "), search_words(&f.title)));
-            !words.is_empty() && words.iter().all(|w| text.contains(w.as_str()))
-        })
-        // (a setting drawn twice on a page is one result)
-        .filter(|f| seen.insert((f.title.clone(), f.sub)))
-        .collect()
+    best.into_iter().filter(|f| seen.insert((f.title.clone(), f.sub))).collect()
 }
 
 /// Every setting of every page: the pages are built once with the builders noting their texts.
@@ -3807,7 +3816,6 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         cx,
     )));
     // the theme folder: colours and icons of the user's own (issues 93 and 94)
-    let themes = crate::themes::list();
     let cur_theme = s.theme_folder.clone();
     let none = t!("Yok").to_string();
     let shown_theme = if cur_theme.is_empty() { none.clone() } else { cur_theme.clone() };
@@ -3818,7 +3826,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Ayar klasöründeki themes içinden bir klasör: theme.toml renkleri, icons klasörü simgeleri değiştirir. Biçimi GitHub'da docs/themes.md'de.")),
         select_box("theme-folder", p, shown_theme, move |_| {
             std::iter::once(String::new())
-                .chain(themes.iter().cloned())
+                .chain(crate::themes::list())
                 .map(|name| {
                     let label = if name.is_empty() { none.clone() } else { name.clone() };
                     Choice::new(label, name == cur_theme, move |_, cx| {
@@ -4629,7 +4637,7 @@ fn layout(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                 (t!("Boyut"), c.size, |s, v| s.columns.size = v),
                 (t!("Dosya etiketi"), c.tags, |s, v| s.columns.tags = v),
                 (t!("Git durumu"), c.git, |s, v| s.columns.git = v),
-                (t!("Eşitleme durumu"), c.sync, |s, v| s.columns.sync = v),
+                (t!("Bulut dosyası öznitelikleri"), c.sync, |s, v| s.columns.sync = v),
                 (t!("Son commit mesajı"), c.git_message, |s, v| s.columns.git_message = v),
                 (t!("Commit yazarı"), c.git_author, |s, v| s.columns.git_author = v),
                 (t!("Commit tarihi"), c.git_date, |s, v| s.columns.git_date = v),
@@ -6710,6 +6718,7 @@ fn update_card(p: &Palette, s: &Settings) -> AnyElement {
         State::UpToDate => t!("rustyfiles güncel.").to_string(),
         State::Available(v) => format!("{} {v}", t!("Yeni sürüm var:")),
         // (the percent sign where the language puts it: issue 1114, "%85" in a language that writes "85%")
+        State::Preparing(v) => format!("{} · {v}", t!("Hazırlanıyor…")),
         State::Downloading(v, pct) => format!("{} {v} · {}", t!("İndiriliyor:"), crate::i18n::pct(*pct as f32)),
         State::Ready(v) => format!("{} {v}. {}", t!("İndirildi:"), t!("Yeniden başlatınca uygulanır.")),
         State::Failed(e) => format!("{} {e}", t!("Denetlenemedi:")),
@@ -6751,7 +6760,7 @@ fn update_card(p: &Palette, s: &Settings) -> AnyElement {
                 window.refresh();
             }))
             .into_any_element(),
-        State::Checking | State::Downloading(..) => div().into_any_element(),
+        State::Checking | State::Downloading(..) | State::Preparing(_) => div().into_any_element(),
         _ => button("upd-check", p, t!("Güncellemeleri denetle"), |window, cx| {
             check_updates_now(cx);
             window.refresh();
@@ -6759,7 +6768,7 @@ fn update_card(p: &Palette, s: &Settings) -> AnyElement {
     };
     let _ = s;
     let icon = match state {
-        State::Available(_) | State::Downloading(..) => L::Download,
+        State::Available(_) | State::Downloading(..) | State::Preparing(_) => L::Download,
         State::Ready(_) => L::CircleCheck,
         _ => L::RefreshCw,
     };
@@ -6768,7 +6777,7 @@ fn update_card(p: &Palette, s: &Settings) -> AnyElement {
     let layer = match state {
         // The sweep runs at the display's rate: drawn at the slow redraw's pace it stuttered at about 5 frames a second (user,
         // 2026-12-04). It asks for frames only while the card is on screen.
-        State::Checking => Some(
+        State::Checking | State::Preparing(_) => Some(
             glow(tint, 0.22)
                 .w(relative(0.3))
                 .with_animation(
@@ -6878,6 +6887,74 @@ fn about_wordmark(p: &Palette) -> AnyElement {
         .into_any_element()
 }
 
+#[cfg(feature = "qa-flight-recorder")]
+fn qa_recorder_rows(p: &Palette) -> Vec<AnyElement> {
+    use rf_win::flight_recorder::{self as recorder, policy};
+    use policy::Decision;
+
+    fn text(tr: &'static str, en: &'static str, it: &'static str) -> &'static str {
+        if crate::i18n::active().code().starts_with("it") { it } else { crate::i18n::tx(tr,en) }
+    }
+    let Some(config) = settings::app_dir() else { return Vec::new(); };
+    let requested = policy::from_config(&config,true);
+    let current = recorder::mode();
+    let disable = requested != Decision::Disabled;
+    let title = text("Yerel QA tanılaması","Local QA diagnostics","Diagnostica locale QA");
+    let state = match current {
+        Decision::Settings => text("Ayar olayları yerel kaydediliyor.","Recording settings events locally.","Registro gli eventi delle impostazioni solo in locale."),
+        Decision::Full => text("Genişletilmiş kayıt yerel olarak açık.","Extended recording is on locally.","Registrazione locale estesa attiva."),
+        Decision::Disabled => text("Bu işlemde kayıt kapalı.","Recording is off in this process.","Registrazione disattivata in questo processo."),
+    };
+    let notice = text(
+        "Sonraki açılış için ayar değiştirildi. RustyFiles, Dock ve açıksa DirectLook'u yeniden başlatın.",
+        "Setting changed for the next start. Restart RustyFiles, the Dock, and DirectLook if it is open.",
+        "Preferenza salvata per il prossimo avvio. Riavvia RustyFiles, il Dock e DirectLook se aperto.",
+    );
+    let bad = text("Tanılama ayarı yazılamadı.","Could not save the diagnostics preference.","Non sono riuscito a salvare la preferenza di diagnostica.");
+    let toggle = if disable {
+        text("Kapat","Turn off","Disattiva")
+    } else {
+        text("Sonraki açılışta aç","Enable on next start","Attiva al prossimo avvio")
+    };
+    let status = if current == requested { state.to_string() } else { format!("{state} {notice}") };
+    let flag_dir = config.clone();
+    vec![
+        card(p, L::Info, title, Some(&status), button("qa-recorder-toggle",p,toggle, move |window,cx| {
+            if !disable && std::env::var_os(policy::ENV).as_deref() == Some(std::ffi::OsStr::new("0")) {
+                crate::prompt::notice(title.to_string(), text(
+                    "Ortam değişkeni kaydı kapatıyor.",
+                    "The environment variable RUSTYFILES_FLIGHT_RECORDER=0 keeps recording off.",
+                    "La variabile RUSTYFILES_FLIGHT_RECORDER=0 mantiene disattivata la registrazione.",
+                ).to_string(), window,cx);
+                return;
+            }
+            match policy::set_qa_disabled(&flag_dir,disable) {
+                Ok(()) => {
+                    if disable { recorder::stop_current(); }
+                    cx.refresh_windows();
+                    crate::prompt::notice(title.to_string(),notice.to_string(),window,cx);
+                }
+                Err(_) => crate::prompt::notice(title.to_string(),bad.to_string(),window,cx),
+            }
+        })),
+        link_row(p, "qa-recorder-folder", L::FolderOpen,
+            text("Tanılama klasörünü aç","Open diagnostics folder","Apri cartella diagnostica"),
+            Some(text("Kayıtlar bu bilgisayarda kalır.","Reports stay on this computer.","I report restano su questo computer.")),
+            move |window,cx| {
+                let dir=config.join("diagnostics");
+                if dir.is_dir() {
+                    crate::open_main_window_in_front(Some(rf_core::history::Location::Path(dir)),cx);
+                } else {
+                    crate::prompt::notice(title.to_string(),text(
+                        "Henüz tanılama kaydı yok.","No diagnostics report yet.","Non c’è ancora un report di diagnostica.",
+                    ).to_string(),window,cx);
+                }
+            }
+        ),
+    ]
+}
+
+
 fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     let ver = crate::installer::version_full();
     let version = format!("{} {ver}", t!("Sürüm:"));
@@ -6977,6 +7054,8 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     ];
     // (after the update card: the wordmark, the version, the update card)
     v.splice(3..3, own_updates);
+    #[cfg(feature = "qa-flight-recorder")]
+    v.splice(3..3, qa_recorder_rows(p));
     v
 }
 
@@ -7439,6 +7518,34 @@ mod search_tests {
     use crate::theme::Palette;
 
     #[test]
+    fn one_unknown_setting_search_term_does_not_empty_the_results() {
+        let f = |title: &str, desc: &str, sub: Sub| Found { title: title.into(), desc: Some(desc.into()), sub, expander: None };
+        let all = vec![
+            f("Dimensione cartelle", "dimensione sulla barra", Sub::AppearanceTheme),
+            f("Anteprima elementi", "piccole miniature", Sub::FilesPreview),
+        ];
+        let titles = |q: &str| matching(all.clone(), q).into_iter().map(|f| f.title).collect::<Vec<_>>();
+        assert_eq!(titles("CARTELLE dimensione zkvoid"), vec!["Dimensione cartelle"]);
+        assert_eq!(titles("CARTELLE dimensione dimensione zkvoid"), vec!["Dimensione cartelle"]);
+        assert!(titles("cartelle zkvoid zkmissing").is_empty());
+        assert!(titles("zkvoid").is_empty());
+        assert!(titles("   ").is_empty());
+    }
+
+    #[test]
+    fn a_later_duplicate_can_win_an_exact_setting_search() {
+        let f = |title: &str, desc: &str, expander| Found { title: title.into(), desc: Some(desc.into()), sub: Sub::AppearanceTheme, expander };
+        let all = vec![
+            f("Visual hint", "marker direction", Some("earlier-partial")),
+            f("File cue", "marker direction saturation", Some("first-exact")),
+            f("Visual hint", "marker direction saturation", Some("second-exact")),
+            f("Visual hint", "marker direction saturation", Some("third-exact-duplicate")),
+        ];
+        let hits: Vec<_> = matching(all, "marker direction saturation").into_iter().map(|f| f.expander.unwrap()).collect();
+        assert_eq!(hits, vec!["first-exact", "second-exact"]);
+    }
+
+    #[test]
     fn settings_are_found_by_every_word_of_the_query() {
         let f = |title: &str, desc: Option<&str>, sub: Sub| Found { title: title.into(), desc: desc.map(str::to_string), sub, expander: None };
         let all = vec![
@@ -7451,7 +7558,7 @@ mod search_tests {
         assert_eq!(titles("arşiv"), vec!["Arşivleri klasör gibi aç"]);
         // a word of the description; every word must be there
         assert_eq!(titles("zip klasör"), vec!["Arşivleri klasör gibi aç"]);
-        assert!(titles("zip panel").is_empty());
+        assert_eq!(titles("zip panel"), vec!["Arşivleri klasör gibi aç", "Önizleme paneli"]);
         // the same setting drawn twice is one result; the Turkish İ folds
         assert_eq!(titles("ÖNİZLEME"), vec!["Önizleme paneli"]);
         assert_eq!(titles("ilerleme"), vec!["İlerleme çubuğu"]);

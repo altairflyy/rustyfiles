@@ -543,6 +543,7 @@ impl StartView {
 
     /// The panel is about to be shown: start from a clean state and begin easing in.
     pub fn on_open(&mut self, _dark: bool, window: &mut Window, cx: &mut Context<Self>) {
+        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Detail, 5, 1, 0, 0);
         self.shown = true;
         self.closing = false;
         self.notice = None;
@@ -634,6 +635,7 @@ impl StartView {
 
     /// The panel is being put away: ease out, stop what was running for it.
     pub fn on_close(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Detail, 5, 2, 0, 0);
         // (a drag in the window is put back; one that is in the system's loop goes on: it is the system's, and its end closes the panel)
         self.cancel_drag(cx);
         self.closing = true;
@@ -899,6 +901,7 @@ impl StartView {
 
     /// The main app answered.
     pub fn files_arrived(&mut self, reply: Reply, cx: &mut Context<Self>) {
+        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Detail, 5, 3, reply.id, reply.hits.len() as u64);
         if reply.id != self.files_req || !self.shown {
             return;
         }

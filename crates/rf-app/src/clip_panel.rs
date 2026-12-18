@@ -533,7 +533,7 @@ impl Render for ClipPanel {
             return div().size_full().into_any_element();
         }
         let dark = crate::settings::effective_dark();
-        let pal = Palette { mix: if dark { 0.0 } else { 1.0 } };
+        let pal = Palette::of(dark);
         let fill = glass_watch::dock_panel_fill(dark, self.popup.as_ref().is_none_or(|g| g.fallback()));
         let (text, secondary) = (pal.text().hsla(), pal.text_secondary().hsla());
         let (hover, pressed, field) = (pal.hover_fill().hsla(), pal.press_plate().hsla(), pal.field_fill().hsla());

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use gpui_kit::component::v_flex;
 use gpui_kit::*;
 use rf_core::Entry;
 use rf_win::dock::island;
@@ -289,12 +290,18 @@ pub fn hover_leave(key: ItemTipKey, cx: &mut App) {
     }
 }
 
-pub fn update_media(path: &PathBuf, media: Vec<(&'static str, String)>, cx: &mut App) {
+/// A result belongs to the listing's version of the file, not just its name: the
+/// same path can be occupied by a different picture when the worker returns (#3413).
+fn media_result_matches(path: Option<&PathBuf>, entry: &Entry, result_path: &PathBuf, stamp: (i64, u64)) -> bool {
+    path == Some(result_path) && (entry.modified_ms, entry.size) == stamp
+}
+
+pub fn update_media(path: &PathBuf, stamp: (i64, u64), media: Vec<(&'static str, String)>, cx: &mut App) {
     if !cx.has_global::<HoverTipHost>() {
         return;
     }
     if let Some((_, ref mut d)) = cx.global_mut::<HoverTipHost>().anchor
-        && d.path.as_ref() == Some(path)
+        && media_result_matches(d.path.as_ref(), &d.entry, path, stamp)
     {
         d.media = media.clone();
     }
@@ -302,7 +309,7 @@ pub fn update_media(path: &PathBuf, media: Vec<(&'static str, String)>, cx: &mut
     if !h.shown {
         return;
     }
-    let Some(mut data) = h.shown_data.clone().filter(|d| d.path.as_ref() == Some(path)) else {
+    let Some(mut data) = h.shown_data.as_ref().filter(|d| media_result_matches(d.path.as_ref(), &d.entry, path, stamp)).cloned() else {
         return;
     };
     data.media = media;
@@ -635,13 +642,109 @@ impl HoverTipView {
     }
 }
 
+/// The layout engine can return a wrapped RTL paragraph with its last row first (#3462).
+/// Split in reading order first and keep each row unwrapped. Every row gets the original
+/// paragraph's direction, including a continuation that starts with digits or Latin text.
+fn hover_title_lines(name: &str, width: f32, measure: impl Fn(&str) -> f32) -> Option<Vec<String>> {
+    if !crate::rtl::has_rtl(name) || measure(name) <= width {
+        return None;
+    }
+    let start = if crate::rtl::first_strong_is_rtl(name) { '\u{2067}' } else { '\u{2066}' };
+    let rows = crate::look::viewers::rtl_markdown::cut_rows(name, width, |r| measure(&name[r]));
+    (rows.len() > 1).then(|| rows.into_iter().map(|r| format!("{start}{}\u{2069}", &name[r])).collect())
+}
+
+/// One stable accessibility node per tooltip view, with the complete original name.
+fn tip_title_node(body: Div, name: &str) -> Stateful<Div> {
+    // Like GPUI's Text, use the label's value: Windows UI Automation reads that as its name.
+    body.id("hover-tip-title").role(Role::Label).aria_value(name.to_owned())
+}
+
+fn tip_title_row(line: String) -> Div {
+    // Visible fragments have no accessibility nodes of their own.
+    div().w_full().whitespace_nowrap().overflow_hidden().text_ellipsis().child(line)
+}
+
+fn tip_title(name: &str, content_w: Pixels, window: &Window) -> AnyElement {
+    let rem = window.rem_size();
+    // Same dot and .gap_2() as item_tip_card, same text_sm and semibold font as its title.
+    let width = f32::from(content_w - px(8.) - rems(0.5).to_pixels(rem)).max(0.);
+    let size = rems(0.875).to_pixels(rem);
+    let style = window.text_style();
+    let rtl = crate::rtl::first_strong_is_rtl(name);
+    let measure = |line: &str| {
+        let isolate = if rtl { '\u{2067}' } else { '\u{2066}' };
+        let drawn: SharedString = format!("{isolate}{line}\u{2069}").into();
+        let mut run = style.to_run(drawn.len());
+        run.font.weight = FontWeight::SEMIBOLD;
+        f32::from(window.text_system().shape_line(drawn, size, &[run], None).width)
+    };
+    match hover_title_lines(name, width, measure) {
+        None => tip_title_node(div(), name).child(crate::rtl::display_text(name)).into_any_element(),
+        Some(lines) => tip_title_node(v_flex().w_full(), name).children(lines.into_iter().map(tip_title_row)).into_any_element(),
+    }
+}
+
+#[cfg(test)]
+mod rtl_title_tests {
+    use super::hover_title_lines;
+    use unicode_segmentation::UnicodeSegmentation;
+
+    fn measure(s: &str) -> f32 { s.graphemes(true).count() as f32 }
+
+    #[test]
+    fn tooltip_title_registers_one_accessible_label_with_its_full_original_name() {
+        use gpui_kit::{Element, ElementId, IntoElement, Role, component::v_flex, div};
+        let name = "ملف طويل 👩‍💻 Report.mkv";
+        for body in [div(), v_flex()] {
+            let title = super::tip_title_node(body, name);
+            assert_eq!(Element::id(&title), Some(ElementId::from("hover-tip-title")));
+            assert_eq!(title.a11y_role(), Some(Role::Label));
+            let mut node = Default::default();
+            title.write_a11y_info(&mut node);
+            assert_eq!(node.value(), Some(name));
+        }
+        let fragment = "\u{2067}ملف طويل\u{2069}".to_string();
+        let row = super::tip_title_row(fragment.clone());
+        assert!(Element::id(&row).is_none() && row.a11y_role().is_none());
+        let text = fragment.into_element();
+        assert!(Element::id(&text).is_none() && text.a11y_role().is_none());
+    }
+
+    #[test]
+    fn no_prebreak_for_ltr_or_short_rtl() {
+        assert!(hover_title_lines("Long English filename and more.mkv", 2., measure).is_none());
+        assert!(hover_title_lines("مرحبا", 20., measure).is_none());
+    }
+
+    #[test]
+    fn wrapping_keeps_the_arabic_title_in_reading_order_and_preserves_mixed_parts() {
+        assert_eq!(hover_title_lines("ملف طويل abc.mkv", 7., measure).unwrap(),
+            ["\u{2067}ملف\u{2069}", "\u{2067}طويل\u{2069}", "\u{2067}abc.mkv\u{2069}"]);
+        let ltr = hover_title_lines("abc ملف طويل.mkv", 7., measure).unwrap();
+        assert!(ltr.iter().all(|line| line.starts_with('\u{2066}') && line.ends_with('\u{2069}')));
+        assert!(ltr[0].starts_with("\u{2066}abc"));
+    }
+
+    #[test]
+    fn unicode_graphemes_are_not_split_even_when_a_word_must_wrap() {
+        for cluster in ["م\u{651}", "👩‍💻", "🇮🇹"] {
+            let name = format!("م{cluster}ف");
+            assert_eq!(hover_title_lines(&name, 1., measure).unwrap(),
+                ["\u{2067}م\u{2069}".to_string(), format!("\u{2067}{cluster}\u{2069}"), "\u{2067}ف\u{2069}".to_string()]);
+        }
+    }
+}
+
 impl Render for HoverTipView {
     fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let Some(d) = &self.data else {
             return div().size_full().into_any_element();
         };
         let p = Palette::for_window(window);
-        let card = crate::folder_view::item_tip_card(&d.entry, d.path.as_ref(), d.folder_size.clone(), &d.media, d.git, &p, window, self.tip_w);
+        let content_w = px(self.tip_w - 22.);
+        let name = tip_title(d.entry.shown(), content_w, window);
+        let card = crate::folder_view::item_tip_card(&d.entry, d.path.as_ref(), d.folder_size.clone(), &d.media, d.git, &p, name);
         let probe = self.probe.clone();
         let generation = self.generation;
         // The fixed width (window width minus padding and border) makes the measured height the one the final window gets,
@@ -660,7 +763,7 @@ impl Render for HoverTipView {
             .child(
                 div()
                     .relative()
-                    .w(px(self.tip_w - 22.))
+                    .w(content_w)
                     .flex_shrink_0()
                     .child(
                         canvas(
@@ -716,6 +819,18 @@ mod tests {
         assert_eq!(m.tick(D - 1), TipOutput::Nothing);
         assert_eq!(m.tick(D), TipOutput::Show(1));
         assert_eq!(m.shown(), Some(&1));
+    }
+
+    #[test]
+    fn late_media_does_not_match_a_replaced_picture_of_the_same_name() {
+        use rf_core::{Entry, EntryKind};
+        let path = std::path::PathBuf::from("same-name.png");
+        let other = std::path::PathBuf::from("other.png");
+        let picture = Entry::new("same-name.png", EntryKind::File, 400, 1234, 0, 0);
+        assert!(super::media_result_matches(Some(&path), &picture, &path, (1234, 400)));
+        assert!(!super::media_result_matches(Some(&path), &picture, &path, (1233, 400)));
+        assert!(!super::media_result_matches(Some(&path), &picture, &path, (1234, 200)));
+        assert!(!super::media_result_matches(Some(&other), &picture, &path, (1234, 400)));
     }
 
     #[test]

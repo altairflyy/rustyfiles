@@ -349,42 +349,13 @@ pub(crate) fn item_tip_card(
     media: &[(&'static str, String)],
     git: Option<rf_win::git::FileState>,
     p: &Palette,
-    window: &Window,
-    card_w: f32,
+    name: AnyElement,
 ) -> AnyElement {
-    // the name uses the same right to left display helper as the rows so a Persian name keeps its extension on the right (issue 3528)
-    // A long right-to-left name is split into lines here, as a grid tile does: wrapped by GPUI, its lines came out in the
-    // wrong order, the end of the name on the first row (issue 3462). The card gives the title at most three lines
-    // (`estimate_card_size`), so the split takes three too, measured at the title's own text size.
-    let name = entry.shown();
-    let title_text = if crate::rtl::has_rtl(name) {
-        let style = window.text_style();
-        let width = |s: &str| {
-            let text: SharedString = s.to_string().into();
-            let run = style.to_run(text.len());
-            window.text_system().shape_line(text, px(14.), &[run], None).width
-        };
-        // the card's content is the window width less padding and border (22 px, see the caller), then the dot and its gap
-        let lines = rtl_lines(name, px(card_w - 38.), 3, &width);
-        div()
-            .flex_1()
-            .min_w_0()
-            .text_sm()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(p.text)
-            .text_right()
-            .children(lines.into_iter().map(|line| {
-                div().w_full().whitespace_nowrap().overflow_hidden().text_ellipsis().child(crate::rtl::display_text(&line))
-            }))
-            .into_any_element()
-    } else {
-        div().flex_1().min_w_0().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(crate::rtl::display_text(name)).into_any_element()
-    };
     let title = h_flex()
         .items_start()
         .gap_2()
         .child(div().mt(px(6.)).size(px(8.)).flex_shrink_0().rounded_full().bg(theme::kind_color(icons::category(entry), p.dark)))
-        .child(title_text);
+        .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(name));
     let Some(path) = path else {
         return title.into_any_element();
     };
@@ -563,6 +534,8 @@ struct GridCellCtx {
     heat_now: Option<i64>,
     /// A screen reader is connected: only then do the cells make what it announces after the name (see `a11y_item_description`).
     a11y: bool,
+    /// The pane directly owns keyboard focus in the active window, not the address or another pane.
+    pane_accepts_keys: bool,
 }
 
 /// The shaded box behind every other line of the List with Settings → "Alternating row colors", as high as the tiles of the line.
@@ -900,6 +873,42 @@ fn a11y_item_description(e: &rf_core::Entry, dir_size: Option<&str>) -> String {
 /// The parts that are there and not empty, joined with commas.
 fn join_description(parts: &[Option<String>]) -> String {
     parts.iter().flatten().filter(|s| !s.is_empty()).map(String::as_str).collect::<Vec<_>>().join(", ")
+}
+
+/// The stored Windows attribute, not a claim that a cloud provider is connected (#3437).
+/// Use the exact rank used for primary and secondary sort, including mixed search hits.
+fn cloud_attr(rank: u8) -> Option<(L, &'static str)> {
+    use rf_core::sortkeys::{SYNC_ALWAYS_HERE, SYNC_AVAILABLE, SYNC_ONLINE_ONLY};
+    match rank {
+        SYNC_ONLINE_ONLY => Some((L::Cloud, t!("Yalnızca çevrimiçi"))),
+        SYNC_AVAILABLE => Some((L::HardDrive, t!("Bu cihazda kullanılabilir"))),
+        SYNC_ALWAYS_HERE => Some((L::Pin, t!("Her zaman bu cihazda"))),
+        _ => None,
+    }
+}
+
+fn cloud_attr_tip(label: &str) -> String {
+    t!("Windows dosya özniteliği: {state}. Klasör artık eşitlenmese de bu öznitelik kalabilir.").replace("{state}", label)
+}
+
+#[cfg(test)]
+mod cloud_attr_tests {
+    use super::{L, cloud_attr, cloud_attr_tip};
+    use rf_core::sortkeys::{SYNC_ALWAYS_HERE, SYNC_AVAILABLE, SYNC_NONE, SYNC_ONLINE_ONLY};
+
+    #[test]
+    fn header_order_and_badges_read_the_same_stored_attribute() {
+        assert!(matches!(cloud_attr(SYNC_ONLINE_ONLY), Some((L::Cloud, _))));
+        assert!(matches!(cloud_attr(SYNC_AVAILABLE), Some((L::HardDrive, _))));
+        assert!(matches!(cloud_attr(SYNC_ALWAYS_HERE), Some((L::Pin, _))));
+        assert!(cloud_attr(SYNC_NONE).is_none());
+    }
+
+    #[test]
+    fn the_explanation_retains_the_specific_attribute() {
+        let tip = cloud_attr_tip("ATTR");
+        assert!(tip.contains("ATTR") && tip.len() > "ATTR".len() && !tip.contains("{state}"));
+    }
 }
 
 /// Details columns shown right now (see `FolderView::visible_cols`).
@@ -1588,6 +1597,27 @@ fn filter_enter_target(visible: &[u32], selected: &HashSet<u32>, arrow_used: boo
     Some(if opens_on_single_click(first) { FilterEnter::OpenFirst(first) } else { FilterEnter::SelectFirst })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TileFocus {
+    Outline,
+    Inset,
+}
+
+/// A selected tile must still show where Ctrl+arrows moved the cursor.
+/// Only the active pane gets the extra inset; the unselected outline keeps its original behavior.
+fn tile_focus(is_cursor: bool, walking: bool, selected: bool, renaming: bool, photos: bool, pane_accepts_keys: bool) -> Option<TileFocus> {
+    if !is_cursor || !walking {
+        return None;
+    }
+    if !selected {
+        Some(TileFocus::Outline)
+    } else if !photos && !renaming && pane_accepts_keys {
+        Some(TileFocus::Inset)
+    } else {
+        None
+    }
+}
+
 /// Issue 2180: the hand shows only where one click opens the item. Home only (issue 3544) is
 /// double click in folder views, so no hand there.
 fn hand_cursor(pref: crate::settings::ClickPref, is_dir: bool) -> bool {
@@ -2105,9 +2135,14 @@ impl FolderView {
             let s = cx.global::<crate::settings::Settings>();
             (s.folders_first, !s.folders_first && s.files_first)
         };
+        let mut sync_layout = cx.global::<crate::settings::Settings>().sync_layout;
         cx.observe_global::<crate::settings::Settings>(move |this, cx| {
             let s = cx.global::<crate::settings::Settings>();
+            let shared = s.sync_layout;
             let sizes = (s.default_row_size, s.default_grid_size);
+            if std::mem::replace(&mut sync_layout, shared) != shared {
+                this.reload_column_prefs(shared, cx);
+            }
             let before = std::mem::replace(&mut default_sizes, sizes);
             if sizes != before {
                 this.default_sizes_changed(before, sizes, cx);
@@ -2514,6 +2549,10 @@ impl FolderView {
     pub fn navigate(&mut self, to: Location, cx: &mut Context<Self>) {
         // Settings → "This PC opens Home": the drives are on Home too (and This PC is never put in the history)
         let to = if this_pc_to_home(cx.global::<crate::settings::Settings>().this_pc_opens_home, &to) { Location::Home } else { to };
+        if rf_win::flight_recorder::enabled() {
+            use rf_win::flight_recorder::{Kind, record, path_token};
+            record(Kind::Navigation, 1, self.location().path().map_or(0, |p| path_token(p)), to.path().map_or(0, |p| path_token(p)), u64::from(self.location() == &to));
+        }
         // the subfolders of a compared tab: the other pane opens the same folder (`compare::compare_follow`), once this one is done
         if let Some((other, there)) = self.compare_follow(&to, cx) {
             cx.defer(move |cx| {
@@ -2976,19 +3015,15 @@ impl FolderView {
             let handle = self.col_scrolls.entry(nd.clone()).or_insert_with(UniformListScrollHandle::new).clone();
             strip = strip.child(static_column("col-next".into(), nd, list, None, Some(handle), p, entity));
         }
-        // the columns pass the window's width with no bar to scroll through them (issue 3572). Hover reveals it as well as scrolling:
-        // clicking a file in the last column keeps the same columns and offset, so no scroll shows the bar again, and after it faded
-        // there was nothing to drag back to the parent columns (reported on 1.3.1-beta.1).
+        // The horizontal bar overlays the viewport, not the contents it scrolls (issue 3572). Hover reveals it as well as scrolling.
         div()
-            .relative()
             .size_full()
+            .relative()
             .child(strip)
-            .child(
-                Scrollbar::horizontal(&self.col_scroll).id("columns-hscrollbar").mode(match scrollbar_mode() {
-                    ScrollbarMode::Always => ScrollbarMode::Always,
-                    _ => ScrollbarMode::Hover,
-                }),
-            )
+            .when(cx.global::<crate::settings::Settings>().show_scrollbar, |d| {
+                let mode = if scrollbar_mode() == ScrollbarMode::Always { ScrollbarMode::Always } else { ScrollbarMode::Hover };
+                d.child(Scrollbar::horizontal(&self.col_scroll).id("columns-hscrollbar").mode(mode))
+            })
             .into_any_element()
     }
 
@@ -3067,6 +3102,7 @@ impl FolderView {
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Navigation, 2, self.location().path().map_or(0, |p| rf_win::flight_recorder::path_token(p)), 0, 0);
         // (a customised folder's icon may have changed without its time or attributes: ask for those again)
         crate::image_cache::refresh_folder_icons();
         self.invalidate_columns();
@@ -3289,10 +3325,15 @@ impl FolderView {
         if this_pc_to_home(cx.global::<crate::settings::Settings>().this_pc_opens_home, self.location()) {
             self.history.replace_current(Location::Home);
         }
+        // The Downloads page owns its poll. Leaving it must not keep asking the add-on.
+        if !matches!(self.location(), Location::Downloads) {
+            self.downloads = None;
+        }
         // (another listing: a click made before it is not the first click of a double click in it)
         self.load_serial += 1;
         // (the ".." row of the folder that goes does not keep the keyboard in the next one)
         self.parent_focus = false;
+        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Navigation, 3, self.location().path().map_or(0, |p| rf_win::flight_recorder::path_token(p)), self.load_serial as u64, 0);
         // the letters typed to select an item belong to the folder that goes: kept for their 900 ms, "s" (Enter) "d" looked for "sd" in
         // the new folder and found nothing, so keyboard users going down three folders by first letters lost a key at each step
         // (issue 1753)
@@ -3624,8 +3665,7 @@ impl FolderView {
             self.shell_trail.clear();
             self.search_stage = None;
             self.visible.clear();
-            // (issue 3669: the grouped rows belong to the old listing. Keeping them lets Photos read
-            // visible indices that are already gone while the next folder loads)
+            // Group rows index `visible`; neither they nor a cached photo layout belong to the next folder (issue 3669).
             self.rows.clear();
             self.row_of_vi.clear();
             self.photo_layout = None;
@@ -4487,15 +4527,8 @@ impl FolderView {
         }
         self.entries = new_entries;
         self.entries_gen += 1;
-        self.refresh_overlays_soon(cx);
-        if let Some(s) = sorted {
-            self.sorted_cache = Some((self.sort, self.entries_gen, Arc::new(s)));
-        }
-        if !self.try_install_view(view) {
-            self.rebuild_visible();
-        }
-        // measured folder sizes go back into the fresh entries (before the cursor is placed)
-        self.resort_for_sizes(cx);
+        // Remap to the new entries first. Installing the view can then drop selections that
+        // a filter, a hidden attribute or a folded group no longer shows.
         self.selected = match patched {
             // (no name of the whole list is hashed: the old items are followed by their index, only the new ones are looked up by name)
             Some((remap, kept)) => old_selected
@@ -4511,6 +4544,15 @@ impl FolderView {
                 .map(|(i, _)| i as u32)
                 .collect(),
         };
+        self.refresh_overlays_soon(cx);
+        if let Some(s) = sorted {
+            self.sorted_cache = Some((self.sort, self.entries_gen, Arc::new(s)));
+        }
+        if !self.try_install_view(view) {
+            self.rebuild_visible();
+        }
+        // measured folder sizes go back into the fresh entries (before the cursor is placed)
+        self.resort_for_sizes(cx);
         self.focus_walk = false;
         if trace_live() {
             log::info!(
@@ -4801,6 +4843,9 @@ impl FolderView {
 
     pub fn set_group(&mut self, g: GroupBy, cx: &mut Context<Self>) {
         self.props_drop_group();
+        if let Some((_, waiting)) = &mut self.pending_layout_properties {
+            *waiting = None; // an explicit Group by choice supersedes the saved one
+        }
         self.group = g;
         self.collapsed.clear();
         if g == GroupBy::Tag {
@@ -4929,7 +4974,10 @@ impl FolderView {
     /// Per-folder memory: the user changed the view, sort or grouping of this folder.
     fn remember_layout(&mut self, cx: &mut Context<Self>) {
         self.adaptive_pending = false;
-        self.pending_layout_properties = None;
+        // A size or view change can arrive while the saved property group is waiting for its rows.
+        // Keep it available both for this write and for restore_layout_properties.
+        self.pending_layout_properties = self.pending_layout_properties.take()
+            .and_then(|(_, group)| group.map(|name| (None, Some(name))));
         // "the same layout in all folders": one layout, kept for every new tab and the next start (Threads report: the size went back
         // to the second step after a restart; nothing was saved at all)
         if cx.global::<crate::settings::Settings>().sync_layout {
@@ -4983,12 +5031,8 @@ impl FolderView {
 
     fn apply_folder_layout_inner(&mut self, cx: &mut Context<Self>) {
         self.pending_layout_properties = None;
-        // the folder's own Details columns, when it keeps its own layout (issues 755, 1084)
-        self.own_cols = (!cx.global::<crate::settings::Settings>().sync_layout)
-            .then(|| own_layout_key(self.location()))
-            .flatten()
-            .and_then(|p| crate::layouts::columns(&p, cx));
         let s = cx.global::<crate::settings::Settings>().clone();
+        self.reload_column_prefs(s.sync_layout, cx);
         let first = !std::mem::replace(&mut self.layout_seeded, true);
         if s.sync_layout {
             // the tab keeps its own from folder to folder; a new tab (and every tab at a start) begins with the shared one
@@ -5878,6 +5922,7 @@ impl FolderView {
             compare_marks: self.compare_marks(cx),
             heat_now: cx.global::<crate::settings::Settings>().heatmap.then(now_ms),
             a11y: window.is_a11y_active(),
+            pane_accepts_keys: window.is_window_active() && self.focus.is_focused(window),
         };
         // Settings → "Alternating row colors": every other line across all the columns, under them, from the left padding to the
         // last column's end or the view's right edge
@@ -5936,10 +5981,12 @@ impl FolderView {
             return vec![f32::from(self.grid_tile_w()); cols];
         }
         let font_px = crate::settings::list_text_px(window);
+        // Widths are measured with this font, not just this size (issue 797).
+        let style = window.text_style();
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (self.entries_gen, rows, ext, f32::from(font_px).to_bits(), chrome.to_bits(), &self.visible).hash(&mut h);
+            (self.entries_gen, rows, ext, style.font(), f32::from(font_px).to_bits(), chrome.to_bits(), &self.visible).hash(&mut h);
             self.renamed.as_ref().map(|(a, b)| (a.to_string(), b.to_string())).hash(&mut h);
             h.finish()
         };
@@ -5948,7 +5995,6 @@ impl FolderView {
         {
             return w.clone();
         }
-        let style = window.text_style();
         let mut widths = Vec::with_capacity(cols);
         for c in 0..cols {
             let mut most = 0f32;
@@ -5982,10 +6028,12 @@ impl FolderView {
             return LIST_COL_MAX;
         }
         let font_px = crate::settings::list_text_px(window);
+        // Widths are measured with this font, not just this size (issue 797).
+        let style = window.text_style();
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (self.entries_gen, ext, f32::from(font_px).to_bits(), chrome.to_bits(), &self.visible).hash(&mut h);
+            (self.entries_gen, ext, style.font(), f32::from(font_px).to_bits(), chrome.to_bits(), &self.visible).hash(&mut h);
             self.renamed.as_ref().map(|(a, b)| (a.to_string(), b.to_string())).hash(&mut h);
             h.finish()
         };
@@ -5994,7 +6042,6 @@ impl FolderView {
         {
             return w;
         }
-        let style = window.text_style();
         let mut most = 0f32;
         for &ei in &self.visible {
             let name = self.row_label(&self.entries[ei as usize], ext, self.renamed.as_ref());
@@ -6124,6 +6171,7 @@ impl FolderView {
             compare_marks: self.compare_marks(cx),
             heat_now: cx.global::<crate::settings::Settings>().heatmap.then(now_ms),
             a11y: window.is_a11y_active(),
+            pane_accepts_keys: false, // Photos keeps its original outline and selection ring.
         };
         for u in range {
             if u >= layout.total {
@@ -6191,7 +6239,7 @@ impl FolderView {
         let units = self.grid_grouped().then(|| self.grid_units_now());
         let (_, slice_h) = self.grid_slices();
         let compare_marks = self.compare_marks(cx);
-        let mut g = GridCellCtx { hover_select, p, tile_w, row_h, thumb_px, style, visual_px, ext, renamed, hover: p.hover, compare_marks, heat_now: cx.global::<crate::settings::Settings>().heatmap.then(now_ms), a11y: window.is_a11y_active() };
+        let mut g = GridCellCtx { hover_select, p, tile_w, row_h, thumb_px, style, visual_px, ext, renamed, hover: p.hover, compare_marks, heat_now: cx.global::<crate::settings::Settings>().heatmap.then(now_ms), a11y: window.is_a11y_active(), pane_accepts_keys: window.is_window_active() && self.focus.is_focused(window) };
         // the row of tiles (by its first tile) that the lines above have drawn already
         let mut drawn = None;
         for row in range {
@@ -6727,6 +6775,7 @@ impl FolderView {
         let e = &self.entries[ei as usize];
         let selected = self.selected.contains(&ei);
         let is_cursor = self.cursor == Some(vi);
+        let focus = tile_focus(is_cursor, self.focus_walk, selected, renaming_here, g.style == GridStyle::Photos, g.pane_accepts_keys);
         // the mark of a compared split tab (Shift+F2) on a Photos picture: in the top right corner, as the checkbox is in the top left
         // one (the picture is the whole cell; the other tiles have it beside the name)
         let compare_mark = mark_in_corner.then(|| g.compare_marks.as_ref().and_then(|m| self.compare_mark_of(m, ei)).map(|m| compare::badge(m, vi))).flatten();
@@ -6750,8 +6799,14 @@ impl FolderView {
             .when(selected && !renaming_here, |d| d.bg(p.selection).border_1().border_color(p.selection_border))
             .when(selected && renaming_here, |d| d.bg(p.selection).border_1().border_color(transparent_black()))
             .when(!selected, |d| d.border_1().border_color(transparent_black()))
-            // the keyboard focus walked off the selection (Ctrl+arrows): the outline alone
-            .when(is_cursor && !selected && self.focus_walk, |d| d.border_1().border_color(p.selection_border))
+            // Draw inside a selected tile: no sizing change and no second copy of its outer selection border.
+            .when(focus == Some(TileFocus::Outline), |d| d.border_1().border_color(p.selection_border))
+            .when(focus == Some(TileFocus::Inset), |d| {
+                d.relative().child(
+                    div().absolute().top(px(2.)).bottom(px(2.)).left(px(2.)).right(px(2.))
+                        .rounded(theme::RADIUS - px(2.)).border_2().border_color(p.text),
+                )
+            })
             // the "Recent changes heatmap" (Sort and group menu): the tile's whole box, under the hover
             .when_some(g.heat_now.filter(|_| !selected).and_then(|now| entry_heat(e, now, p.dark)), |d, h| d.bg(h))
             .when(!selected && part.is_none(), |d| d.hover(|s| s.bg(hover)))
@@ -7067,7 +7122,7 @@ impl FolderView {
             }
             hover_media_pending().lock().remove(&path);
             let _ = this.update(cx, |view, cx| {
-                crate::hover_tip::update_media(&path, media_for_tip, cx);
+                crate::hover_tip::update_media(&path, stamp, media_for_tip, cx);
                 if view.hover_detail_target.as_ref().is_some_and(|(target, current)| target == &path && *current == serial) {
                     cx.notify();
                 }
@@ -9337,7 +9392,7 @@ impl FolderView {
                     cells.push((ColKey::Git, plain("h-git", t!("Git durumu"), w[5]).child(handle(5, cx))));
                 }
                 if show_sync {
-                    cells.push((ColKey::Sync, self.sortx_header("h-sync", t!("Eşitleme durumu"), w[6], SortKey::Sync, p, cx).child(handle(6, cx))));
+                    cells.push((ColKey::Sync, self.sortx_header("h-sync", t!("Bulut dosyası öznitelikleri"), w[6], SortKey::Sync, p, cx).child(handle(6, cx))));
                 }
                 for (i, (id, label)) in [("h-gmsg", t!("Son commit mesajı")), ("h-gauth", t!("Commit yazarı")), ("h-gdate", t!("Commit tarihi")), ("h-ghash", t!("Commit hash"))].into_iter().enumerate() {
                     if vis.commit[i] {
@@ -9379,6 +9434,14 @@ impl FolderView {
             .children(self.props_header_cells(p, cx))))
             // (the room left over, once the Name column has a width of its own)
             .when(self.name_fixed(cx).is_some(), |d| d.child(div().flex_1()))
+    }
+
+    /// Refresh the cached Details columns on folder entry or when Settings changes their scope.
+    fn reload_column_prefs(&mut self, shared: bool, cx: &mut App) {
+        self.own_cols = (!shared)
+            .then(|| own_layout_key(self.location()))
+            .flatten()
+            .and_then(|p| crate::layouts::columns(&p, cx));
     }
 
     /// A header dropped on another: the dragged column takes that one's place, and the order is kept in Settings.
@@ -9641,6 +9704,8 @@ impl FolderView {
         // the marks of a compared split tab (Shift+F2)
         let compare_marks = self.compare_marks(cx);
         let mut shown: Option<(usize, usize)> = None;
+        let this_pc_windows_icons = cx.global::<crate::settings::Settings>().windows_file_explorer_theme
+            && matches!(self.location(), Location::Shell { parsing, .. } if parsing.eq_ignore_ascii_case(rf_win::shellfolder::THIS_PC));
         let mut out = Vec::with_capacity(range.len());
         for r in range {
             let vi = if grouped {
@@ -9708,9 +9773,21 @@ impl FolderView {
             // (hidden, a cloud file not on this PC, or cut: issue 201)
             let dim = e.is_hidden() || e.is_cloud_placeholder() || (crate::cut_marks::any() && self.path_of(ei).is_some_and(|p| crate::cut_marks::is_cut(&p)));
             let name: SharedString = crate::rtl::display_text(&self.row_label(e, ext, renamed.as_ref())).into();
-            // a folder's row shows what is in it (Settings › "Show thumbnails"), a file's its icon
+            // A drive root has no parent; use the same cached icon request as its sidebar row.
+            // A folder's row shows what is in it (Settings › "Show thumbnails"), a file's its icon.
             let previews = cx.global::<crate::settings::Settings>().show_thumbnails;
-            let shell_icon = parent.and_then(|d| self.images.update(cx, |c, cx| c.row_picture(&d, e, previews, cx)));
+            let drive_icon = this_pc_windows_icons
+                .then(|| self.shell_items.get(ei as usize))
+                .flatten()
+                .filter(|item| item.is_folder)
+                .and_then(|item| {
+                    this_pc_drive_icon_name(item.fs_path.as_deref()?, &self.places.read(cx).drives).map(str::to_owned)
+                });
+            let shell_icon = if let Some(root) = drive_icon {
+                self.images.update(cx, |c, cx| c.shell_icon_ui(&root, 16, cx))
+            } else {
+                parent.and_then(|d| self.images.update(cx, |c, cx| c.row_picture(&d, e, previews, cx)))
+            };
             let overlay = self.overlay_of(ei, px(16.), cx);
             let e = &self.entries[ei as usize];
             let git_state = self.git.as_ref().and_then(|g| rf_win::git::state_for_child(g, self.parent_of(ei)?, &e.name));
@@ -9796,21 +9873,13 @@ impl FolderView {
                     row
                 })
             });
-            // OneDrive & co. (Files' sync status): online-only = cloud, always kept here = check.
-            // A plain local item beside a sync folder has no sync state and the cell stays blank
-            // (issue 2613). Only an item the listing marked with the Cloud Files tag counts as
-            // available here (issue 1719).
+            // Availability attributes can survive a disconnected account. Show what Windows marked
+            // without a green "synced" check. Resolve the explanatory text only on hover.
+            let rank = rf_core::sortkeys::sync_rank(e);
+            let attr = cloud_attr(rank);
             let sync_cell = col_sync.then(|| {
-                // (the same states as the sort by this column: the pinned attribute counts only on an item with the Cloud Files tag,
-                // issue 3437)
-                use rf_core::sortkeys::{SYNC_ALWAYS_HERE, SYNC_AVAILABLE, SYNC_ONLINE_ONLY, sync_rank};
-                let state = match sync_rank(e) {
-                    SYNC_ONLINE_ONLY => Some((L::Cloud, p.accent, t!("Yalnızca çevrimiçi"))),
-                    SYNC_ALWAYS_HERE => Some((L::CircleCheck, gpui_kit::rgb(0x2EA043).into(), t!("Her zaman bu cihazda"))),
-                    SYNC_AVAILABLE => Some((L::CircleCheck, p.text_tertiary, t!("Bu cihazda kullanılabilir"))),
-                    _ => None,
-                };
                 h_flex()
+                    .id(("cloud-attr", vi))
                     .w(px(cw[6]))
                     .flex_shrink_0()
                     .px_2()
@@ -9818,23 +9887,21 @@ impl FolderView {
                     .items_center()
                     .overflow_hidden()
                     .text_color(p.text_secondary)
-                    .children(state.map(|(ic, color, _)| Icon::new(ic).size(px(14.)).text_color(color)))
-                    .children(state.map(|(_, _, label)| Self::held_text(label, cx)))
+                    .children(attr.map(|(ic, _)| Icon::new(ic).size(px(14.))))
+                    .children(attr.map(|(_, label)| Self::held_text(label, cx)))
+                    .when_some(attr, |cell, (_, label)| cell.tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(cloud_attr_tip(label)).build(w, cx)
+                    }))
             });
-            let cloud_badge = if col_sync { None } else {
-                use rf_core::sortkeys::{SYNC_ALWAYS_HERE, SYNC_ONLINE_ONLY, sync_rank};
-                let (icon, color, tip) = match sync_rank(e) {
-                    SYNC_ONLINE_ONLY => (Some(L::Cloud), p.accent, t!("Yalnızca çevrimiçi")),
-                    SYNC_ALWAYS_HERE => (Some(L::CircleCheck), gpui_kit::rgb(0x2EA043).into(), t!("Her zaman bu cihazda")),
-                    _ => (None, p.text, ""),
-                };
-                icon.map(|ic| {
+            // As before, only online-only and explicitly pinned items have an inline badge.
+            let cloud_badge = if col_sync || rank == rf_core::sortkeys::SYNC_AVAILABLE { None } else {
+                attr.map(|(ic, label)| {
                     div()
                         .id(("cloud", vi))
                         .flex_shrink_0()
                         .px_1()
-                        .child(Icon::new(ic).size(px(14.)).text_color(color))
-                        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(w, cx))
+                        .child(Icon::new(ic).size(px(14.)).text_color(p.text_secondary))
+                        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(cloud_attr_tip(label)).build(w, cx))
                 })
             };
             let rename_input = self.renaming.as_ref().filter(|(i, _)| *i == ei).map(|(_, inp)| inp.clone());
@@ -12588,6 +12655,18 @@ fn same_root(root: &Path, path: &Path) -> bool {
     r.len() == 2 && r.ends_with(':') && r == norm(path)
 }
 
+/// The cached drive to use for a This PC row, spelled as in the sidebar so both share the icon request.
+fn this_pc_drive_icon_name<'a>(path: &Path, listed: &'a [rf_win::drives::Drive]) -> Option<&'a str> {
+    let name = path.to_str()?;
+    let name = name.strip_prefix(r"\\?\").unwrap_or(name);
+    let [letter, b':', b'\\'] = name.as_bytes() else { return None };
+    if !letter.is_ascii_alphabetic() {
+        return None;
+    }
+    listed.iter().filter(|drive| !drive.no_media).filter_map(|drive| drive.root.to_str())
+        .find(|root| root.eq_ignore_ascii_case(name))
+}
+
 fn empty_state(p: &Palette, icon: L, title: String, sub: &'static str) -> impl IntoElement {
     v_flex()
         .flex_1()
@@ -13444,6 +13523,47 @@ mod row_press_tests {
         }
         // (a tile has empty space around it: a press on the tile always takes the item)
         assert_eq!(row_press_band(ViewMode::Grid, false, false, true, true), None);
+    }
+}
+
+#[cfg(test)]
+mod tile_focus_tests {
+    use super::{TileFocus, tile_focus};
+
+    #[test]
+    fn walking_keeps_selected_cursor_visible_without_reusing_the_selection_border() {
+        assert_eq!(tile_focus(true, true, true, false, false, true), Some(TileFocus::Inset));
+        assert_eq!(tile_focus(true, true, false, false, false, true), Some(TileFocus::Outline));
+    }
+
+    #[test]
+    fn only_the_focused_pane_keeps_the_inset_when_both_have_walked() {
+        let ring = |pane, focused, active| tile_focus(true, true, true, false, false, active && focused == Some(pane));
+        assert_eq!([ring(0, Some(0), true), ring(1, Some(0), true)], [Some(TileFocus::Inset), None]);
+        assert_eq!([ring(0, Some(1), true), ring(1, Some(1), true)], [None, Some(TileFocus::Inset)]);
+        assert_eq!([ring(0, None, true), ring(1, None, true)], [None, None], "address or no list focus");
+        assert_eq!([ring(0, Some(0), false), ring(1, Some(0), false)], [None, None], "inactive window");
+    }
+
+    #[test]
+    fn permanent_selection_rename_and_photos_do_not_gain_the_inset() {
+        assert_eq!(tile_focus(false, true, true, false, false, true), None);
+        assert_eq!(tile_focus(true, false, true, false, false, true), None);
+        assert_eq!(tile_focus(true, true, true, true, false, true), None, "F2");
+        assert_eq!(tile_focus(true, true, true, false, true, true), None);
+    }
+
+    #[test]
+    fn the_unselected_outline_still_depends_only_on_cursor_and_walk() {
+        for focused in [false, true] {
+            for renaming in [false, true] {
+                for photos in [false, true] {
+                    assert_eq!(tile_focus(true, true, false, renaming, photos, focused), Some(TileFocus::Outline));
+                }
+            }
+        }
+        assert_eq!(tile_focus(true, false, false, false, false, true), None);
+        assert_eq!(tile_focus(false, true, false, false, false, true), None);
     }
 }
 

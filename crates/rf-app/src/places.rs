@@ -983,8 +983,13 @@ impl Places {
             let (pinned, user_folders, mut drives, libraries, network) = work.await;
             // the names of the pinned folders and of the folders above them (the breadcrumb of a click on a pin), read off the UI
             // thread and not in the piece the sidebar waits for
-            let pin_paths: Vec<PathBuf> = pinned.iter().chain(user_folders.iter().map(|(_, f)| f)).flat_map(|p| crate::nav_touch::label_paths(&p.path)).collect();
-            let pin_names = cx.background_spawn(async move { rf_win::localized::warm(pin_paths) });
+            // Snapshot only cache misses before publishing the raw names. If another refresh's
+            // worker fills one meanwhile, it still counts as a name this view needs to repaint.
+            let pin_paths: Vec<PathBuf> = pinned.iter().chain(user_folders.iter().map(|(_, f)| f))
+                .flat_map(|p| crate::nav_touch::label_paths(&p.path)).filter(|p| !rf_win::localized::is_known(p)).collect();
+            let pin_names = cx.background_spawn(async move {
+                pin_paths.into_iter().filter(|p| rf_win::localized::folder_label(p, None).is_some()).count()
+            });
             let gone = this.update(cx, |p, cx| {
                 // Demo hook (#3065): with RUSTYFILES_EJECT_FAKE=1 a made-up removable Z: drive is listed until it is force-stopped,
                 // and comes back once it is reconnected (the same switch the Dock's eject panel uses).
@@ -1039,26 +1044,34 @@ impl Places {
                     }
                 });
             }
-            let (recent, cloud) = extras.await;
-            let _ = this.update(cx, |p, cx| {
-                // (the cloud entries can take seconds: the watch may have read the recent items again meanwhile)
-                if let Some((recent, tracking)) = recent
-                    && p.recent_read.is_none_or(|at| at <= began)
-                {
-                    p.recent = recent;
-                    p.recent_off = !tracking;
-                    p.recent_read = Some(began);
+            // Poll both publishers within this refresh: neither waits on the other or leaves
+            // a queued child callback behind when a newer refresh cancels this one (#3553).
+            let mut labels_cx = cx.clone();
+            let labels_view = this.clone();
+            let labels = async move {
+                if pin_names.await > 0 {
+                    let _ = labels_view.update(&mut labels_cx, |_, cx| cx.notify());
                 }
-                p.cloud = cloud;
-                p.cloud_done = true;
-                p.extras_loaded = p.recent_read.is_some();
-                p.remember_read();
-                cx.notify();
-            });
-            if pin_names.await > 0 {
-                // a pinned folder has a localized name: the views that show it are drawn again
-                let _ = this.update(cx, |_, cx| cx.notify());
-            }
+            };
+            let extras = async move {
+                let (recent, cloud) = extras.await;
+                let _ = this.update(cx, |p, cx| {
+                    // (the cloud entries can take seconds: the watch may have read the recent items again meanwhile)
+                    if let Some((recent, tracking)) = recent
+                        && p.recent_read.is_none_or(|at| at <= began)
+                    {
+                        p.recent = recent;
+                        p.recent_off = !tracking;
+                        p.recent_read = Some(began);
+                    }
+                    p.cloud = cloud;
+                    p.cloud_done = true;
+                    p.extras_loaded = p.recent_read.is_some();
+                    p.remember_read();
+                    cx.notify();
+                });
+            };
+            futures::future::join(labels, extras).await;
         }));
     }
 }

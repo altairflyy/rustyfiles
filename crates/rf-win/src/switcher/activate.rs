@@ -82,12 +82,24 @@ fn in_front(ops: &mut dyn ActivateOps, hwnd: isize) -> bool {
 
 /// Brings `hwnd` to the front.
 pub fn activate(ops: &mut dyn ActivateOps, hwnd: isize) -> Outcome {
+    use crate::flight_recorder::{Kind, record};
+    record(Kind::ActivationStart, hwnd as u64, 0, 0, 0);
+    let result = activate_inner(ops, hwnd);
+    record(Kind::ActivationEnd, hwnd as u64, result as u64, 0, 0);
+    result
+}
+
+fn activate_inner(ops: &mut dyn ActivateOps, hwnd: isize) -> Outcome {
+    use crate::flight_recorder::{Kind, record};
     if !ops.exists(hwnd) {
         return Outcome::Gone;
     }
     if ops.is_minimized(hwnd) {
-        if !ops.restore(hwnd) {
+        let restored = ops.restore(hwnd);
+        record(Kind::ActivationCall, hwnd as u64, 1, u64::from(restored), 0);
+        if !restored {
             ops.switch_to(hwnd);
+            record(Kind::ActivationCall, hwnd as u64, 2, 0, 0);
         }
         let mut waited = 0;
         while ops.is_minimized(hwnd) && waited < RESTORE_WAIT_MS {
@@ -95,15 +107,18 @@ pub fn activate(ops: &mut dyn ActivateOps, hwnd: isize) -> Outcome {
             waited += RESTORE_POLL_MS;
         }
     }
-    ops.set_foreground(hwnd);
+    let set = ops.set_foreground(hwnd);
+    record(Kind::ActivationCall, hwnd as u64, 3, u64::from(set), 0);
     if in_front(ops, hwnd) {
         return Outcome::Done;
     }
     ops.raise_attached(hwnd);
+    record(Kind::ActivationCall, hwnd as u64, 4, 0, 0);
     if in_front(ops, hwnd) {
         return Outcome::Done;
     }
     ops.flash(hwnd);
+    record(Kind::ActivationCall, hwnd as u64, 5, 0, 0);
     Outcome::Flashed
 }
 

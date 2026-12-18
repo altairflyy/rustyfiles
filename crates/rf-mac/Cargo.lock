@@ -1844,6 +1844,7 @@ dependencies = [
  "lzma-rust2 0.25.0",
  "oem_cp",
  "rarchive",
+ "rf-diagnostics-core",
  "sevenz-rust2",
  "tar",
  "windows",
@@ -1868,6 +1869,10 @@ dependencies = [
  "thiserror",
  "unicode-normalization",
 ]
+
+[[package]]
+name = "rf-diagnostics-core"
+version = "1.3.0"
 
 [[package]]
 name = "rf-mac"
@@ -1896,6 +1901,7 @@ dependencies = [
  "mdns-sd",
  "quinn",
  "rcgen",
+ "rf-diagnostics-core",
  "ring",
  "rustls",
  "serde",

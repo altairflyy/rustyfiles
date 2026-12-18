@@ -123,6 +123,7 @@ pub fn remove_verified(files: &[PathBuf], dirs: &[PathBuf]) -> bool {
 }
 
 fn delete_inner(paths: &[PathBuf], tracker: Arc<Tracker>, threads: usize, shell_fallback: bool) -> anyhow::Result<bool> {
+    let mut trace = crate::flight_recorder::span(10, paths.len() as u64);
     let mut files = Vec::new();
     let mut links = Vec::new();
     let mut dirs: Vec<PathBuf> = Vec::new();
@@ -154,6 +155,7 @@ fn delete_inner(paths: &[PathBuf], tracker: Arc<Tracker>, threads: usize, shell_
         }
     }
     let total = (files.len() + links.len() + dirs.len()).max(1);
+    crate::flight_recorder::record(crate::flight_recorder::Kind::TransferResult, 4, files.len() as u64, links.len() as u64, dirs.len() as u64);
     let done = AtomicUsize::new(0);
     let next = AtomicUsize::new(0);
     let report = |name: Option<String>| {
@@ -198,7 +200,9 @@ fn delete_inner(paths: &[PathBuf], tracker: Arc<Tracker>, threads: usize, shell_
     let left: Vec<PathBuf> = paths.iter().filter(|p| std::fs::symlink_metadata(p).is_ok() && !to_shell.contains(p)).cloned().collect();
     to_shell.extend(left);
     let mut ok = true;
+    crate::flight_recorder::record(crate::flight_recorder::Kind::TransferResult, 5, to_shell.len() as u64, u64::from(shell_fallback), trace.id());
     if !shell_fallback {
+        trace.outcome(if to_shell.is_empty() { 1 } else { 2 });
         return Ok(to_shell.is_empty());
     }
     #[cfg(test)]
@@ -213,6 +217,7 @@ fn delete_inner(paths: &[PathBuf], tracker: Arc<Tracker>, threads: usize, shell_
     for p in parents {
         crate::shell::notify_updated(p);
     }
+    trace.outcome(if ok { 1 } else { 2 });
     Ok(ok)
 }
 

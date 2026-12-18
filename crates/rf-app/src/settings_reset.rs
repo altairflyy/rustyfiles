@@ -68,7 +68,7 @@ const ONLY_RESET_ALL: &[&str] = &[
 
     "dock_hide_places", "drive_place_icons", "drive_places", "explorer_sidebar_width", 
     "hd_pinned_top", "own_thumbnails", "restore_session", "sidebar_bin_in_list", 
-    "accent_active_tab", "accent_address_bar", "accent_commandbar", "archive_choices", "details_name_only", "dialog_placement", "dock_backdrop_hide_maximized", "dock_bar_app_theme", "dock_hyperisland", "dock_icon_shadow", "dock_keep_thin_on_hover", "dock_language_hint", "dock_left_centre", "dock_left_centre_space", "dock_reveal_delay", "dock_show_task_manager", "dock_start_app_overview", "dock_start_icon", "dock_tray_all_icons", "dock_volume_mixer", "dock_win_search", "dock_window_titles", "double_click_closes_tab", "folder_animations", "folder_size_on_hover", "heatmap_style", "hg_flat_maximized", "home_drives_list", "new_tabs_beside", "paste_image_format", "preview_autoplay_video", "preview_compare", "preview_narrow_mode", "quicklook_path", "seasonal_decor_no_dock", "shell_volume_keys", "sidebar_groups_on", "sidebar_recent", "snip_sound", "space_seer", "usb_stop_hotkey", "usb_stop_hotkey_keys", "vertical_tabs", "vertical_tabs_collapsed", "vertical_tabs_width",
+    "accent_active_tab", "accent_address_bar", "accent_commandbar", "archive_choices", "details_name_only", "dialog_placement", "dock_backdrop_hide_maximized", "dock_bar_app_theme", "dock_hyperisland", "dock_icon_shadow", "dock_keep_thin_on_hover", "dock_language_hint", "dock_left_centre", "dock_left_centre_space", "dock_reveal_delay", "dock_show_task_manager", "dock_start_app_overview", "dock_start_icon", "dock_tray_all_icons", "dock_volume_mixer", "dock_win_search", "dock_window_titles", "folder_animations", "folder_size_on_hover", "heatmap_style", "hg_flat_maximized", "home_drives_list", "paste_image_format", "quicklook_path", "seasonal_decor_no_dock", "seasonal_reset_done", "shell_volume_keys", "snip_sound", "space_seer", "usb_stop_hotkey", "usb_stop_hotkey_keys", "vertical_tabs_width",
 ];
 
 /// The fields drawn on a sub-page: resetting that page puts exactly these back to their defaults.
@@ -258,9 +258,9 @@ const FIELDS_ON: &[(Sub, &[&str])] = &[
     (Sub::AppearanceTheme, &["accent_color", "app_icon", "backdrop", "background_image", "background_opacity", "font", "hg_freeze_behind", "hg_frost", "hg_refraction", "hg_saturation", "hg_surface", "hg_tint", "icon_theme", "icon_theme_pack", "menu_material", "solid_cleartype", "text_percent", "theme", "theme_folder", "tint"]),
     (Sub::AppearanceWindow, &["animations", "compact_menus", "compact_window", "explorer_metrics", "scrollbar_always", "show_scrollbar", "show_statusbar", "statusbar_media_duration", "windows_file_explorer_theme"]),
     (Sub::AppearanceBars, &["bookmarks_bar", "bookmarks_bar_tab_height", "bookmarks_live_drag", "command_bar_height", "commandbar_on_home", "commandbar_on_home_explorer_look", "commandbar_over_list", "show_toolbar", "toolbar_accent_icons", "toolbar_commands", "toolbar_extra", "toolbar_hidden", "toolbar_icon_size", "toolbar_look", "toolbar_order", "toolbar_right_order", "toolbar_windows_icons"]),
-    (Sub::AppearanceSidebar, &["hidden_drives", "hidden_places", "pinned", "recycle_pin_position", "show_libraries", "sidebar_compact", "sidebar_drive_bars", "sidebar_drive_free", "sidebar_drive_space", "sidebar_extra_compact", "sidebar_hidden", "sidebar_medium", "sidebar_network_drives_apart", "sidebar_open", "sidebar_rail", "sidebar_recycle_place", "sidebar_text_percent", "sidebar_tree", "sidebar_tree_follow", "sidebar_user_folders", "sidebar_width", "sidebar_windows_icons"]),
+    (Sub::AppearanceSidebar, &["hidden_drives", "hidden_places", "pinned", "recycle_pin_position", "show_libraries", "sidebar_compact", "sidebar_drive_bars", "sidebar_drive_free", "sidebar_drive_space", "sidebar_extra_compact", "sidebar_groups_on", "sidebar_hidden", "sidebar_medium", "sidebar_network_drives_apart", "sidebar_open", "sidebar_rail", "sidebar_recent", "sidebar_recycle_place", "sidebar_text_percent", "sidebar_tree", "sidebar_tree_follow", "sidebar_user_folders", "sidebar_width", "sidebar_windows_icons"]),
     (Sub::AppearanceHome, &["home_hidden", "home_split_drives", "recent_arrivals"]),
-    (Sub::Tabs, &["ctrl_9_last_tab", "ctrl_number_tabs", "focus_new_tab", "last_tab_close", "launch_in_new_window", "reuse_window_on_launch", "new_tab_address", "new_tab_folder", "new_tab_opens", "pages_in_new_tab", "reuse_existing_tab", "sessions_in_this_window", "tab_close_buttons", "tab_shows_path", "tab_terminal_button", "tabs_fit_names", "tabs_reach_top"]),
+    (Sub::Tabs, &["ctrl_9_last_tab", "ctrl_number_tabs", "double_click_closes_tab", "focus_new_tab", "last_tab_close", "launch_in_new_window", "reuse_window_on_launch", "new_tab_address", "new_tab_folder", "new_tab_opens", "new_tabs_beside", "pages_in_new_tab", "reuse_existing_tab", "sessions_in_this_window", "tab_close_buttons", "tab_shows_path", "tab_terminal_button", "tabs_fit_names", "tabs_reach_top", "vertical_tabs", "vertical_tabs_collapsed"]),
     (Sub::TwinPane, &["dual_pane_close", "dual_pane_new_tabs", "dual_pane_paths", "pane_nav_buttons", "dual_pane_split", "dual_pane_tab_card", "dual_pane_tab_titles", "dual_pane_vertical", "reveal_single_pane"]),
     (Sub::FilesView, &["alternating_rows", "columns", "compact_items", "files_first", "heatmap", "hide_shortcut_arrows", "hide_shortcut_extensions", "list_columns_first", "list_item_width", "list_thumbnails", "parent_row", "show_checkboxes", "show_dot_files", "show_extensions", "show_hidden", "show_overlays", "show_system_files", "show_thumbnails", "thumb_app_badge", "tile_name_lines", "tile_size_line", "video_badge", "video_badge_corner", "windows_placeholder_icons", "windows_preview_icons"]),
     (Sub::FilesLayout, &["columns", "ctrl_wheel_layouts", "ctrl_wheel_scrolls", "pinch_zoom", "default_grid_size", "default_group", "default_row_size", "default_sort", "default_sort_desc", "default_sort_then", "default_view", "files_first", "folders_first", "list_columns_first", "list_item_width", "sync_layout"]),
@@ -269,7 +269,7 @@ const FIELDS_ON: &[(Sub, &[&str])] = &[
     (Sub::FilesCopy, &["copy_disk_kinds", "copy_speed_limit", "copy_verify", "fast_file_ops", "plain_drag", "spring_folders", "wsl_drop_zone"]),
     (Sub::FilesArchives, &["archives_open_in", "browse_archives", "convert_defaults", "extract_taken", "open_after_extract", "quick_compress", "quick_extract"]),
     (Sub::FilesSizes, &["calculate_folder_sizes", "duplicates_min_mb", "folder_size_on_disk", "folder_sizes_everything", "folder_sizes_on_network"]),
-    (Sub::FilesPreview, &["preview_details", "preview_folder_size_on_request", "preview_height", "preview_open", "preview_position", "preview_width"]),
+    (Sub::FilesPreview, &["preview_autoplay_video", "preview_compare", "preview_details", "preview_folder_size_on_request", "preview_height", "preview_narrow_mode", "preview_open", "preview_position", "preview_width"]),
     (Sub::Tags, &[]),
     (Sub::Aliases, &["folder_aliases"]),
     (Sub::FileTypes, &["open_packaged_alone", "open_rules"]),
@@ -375,4 +375,66 @@ mod tests {
         reset_fields(&mut s, Sub::Tags);
         assert_eq!(toml::Table::try_from(&s).unwrap(), toml::Table::try_from(&before).unwrap());
     }
+
+    #[test]
+    fn tab_reset_counts_and_restores_the_actual_tab_switches() {
+        let mut s = Settings::default();
+        s.new_tabs_beside = true;
+        s.double_click_closes_tab = true;
+        s.vertical_tabs = true;
+        s.vertical_tabs_collapsed = true;
+        s.vertical_tabs_width = 237.0;
+        s.preview_autoplay_video = true;
+        s.language = crate::i18n::Lang::En;
+        s.session_tabs = vec!["kept-tab".into()];
+        let changes = ["double_click_closes_tab", "new_tabs_beside", "vertical_tabs", "vertical_tabs_collapsed"];
+        let with_mismatch = &changed_on(&s, Sub::Tabs);
+        for key in changes {
+            assert!(with_mismatch.contains(&key), "{key} is shown in Tabs and must be in the reset preview");
+        }
+        reset_fields(&mut s, Sub::Tabs);
+        let serialized = toml::to_string(&s).unwrap();
+        let reloaded = Settings::parse_lenient_pub(&serialized).unwrap();
+        assert!(!reloaded.new_tabs_beside && !reloaded.double_click_closes_tab);
+        assert!(!reloaded.vertical_tabs && !reloaded.vertical_tabs_collapsed);
+        assert_eq!(reloaded.vertical_tabs_width, 237.0, "remembered width is not an editable setting on this page");
+        assert!(reloaded.preview_autoplay_video, "another page stays unchanged");
+        assert_eq!(reloaded.language, crate::i18n::Lang::En);
+        assert_eq!(reloaded.session_tabs, vec!["kept-tab"]);
+        assert!(changed_on(&reloaded, Sub::Tabs).is_empty());
+    }
+
+    #[test]
+    fn preview_reset_counts_and_restores_video_compare_and_narrow_view_controls() {
+        let mut s = Settings::default();
+        s.preview_autoplay_video = true;
+        s.preview_compare = true;
+        s.preview_narrow_mode = crate::settings::NarrowPreviewMode::Float;
+        s.vertical_tabs = true;
+        let with_mismatch = &changed_on(&s, Sub::FilesPreview);
+        for key in ["preview_autoplay_video", "preview_compare", "preview_narrow_mode"] {
+            assert!(with_mismatch.contains(&key), "{key} is shown on Preview and must count");
+        }
+        reset_fields(&mut s, Sub::FilesPreview);
+        assert!(!s.preview_autoplay_video && !s.preview_compare);
+        assert_eq!(s.preview_narrow_mode, crate::settings::NarrowPreviewMode::Hide);
+        assert!(s.vertical_tabs);
+    }
+
+    #[test]
+    fn sidebar_reset_restores_recent_and_group_visibility_without_resetting_tabs() {
+        let mut s = Settings::default();
+        s.sidebar_recent = 10;
+        s.sidebar_groups_on = true;
+        s.new_tabs_beside = true;
+        let with_mismatch = &changed_on(&s, Sub::AppearanceSidebar);
+        for key in ["sidebar_recent", "sidebar_groups_on"] {
+            assert!(with_mismatch.contains(&key), "{key} is shown on Sidebar and must count");
+        }
+        reset_fields(&mut s, Sub::AppearanceSidebar);
+        assert_eq!(s.sidebar_recent, 0);
+        assert!(!s.sidebar_groups_on);
+        assert!(s.new_tabs_beside);
+    }
+
 }

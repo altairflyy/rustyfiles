@@ -570,8 +570,8 @@ impl RightIsland {
         }
     }
 
-    /// What is at `at` (the window's logical px): the empty glass (the "Show desktop" strip counts as glass only for menus, and for a right click
-    /// `for_menu = true` the tray overflow chevron counts as glass too), one of the island's own symbols, the clock or the bell.
+    /// What is at `at` (the window's logical px): the empty glass (the "Show desktop" strip and tray overflow chevron count as
+    /// glass only for a right-click menu, not the glass double-click shortcut), one of the island's own symbols, the clock or the bell.
     /// `None` off the glass and on a tray icon (and on the chevron for a left double click, so double-clicking it never minimizes windows).
     fn spot_at(&self, at: Point<Pixels>, for_menu: bool, cx: &App) -> Option<super::island_menu::Spot> {
         use super::island_menu::Spot;
@@ -1295,8 +1295,9 @@ fn classify_home_hit(hit: usize, visible_tray: usize, has_chevron: bool, buttons
         Some(i) if i < buttons.len() => Some(Spot::Status(buttons[i])),
         Some(i) if i == buttons.len() => Some(Spot::Clock),
         Some(i) if i == buttons.len() + 1 => Some(Spot::Bell),
-        // (the "Show desktop" strip)
-        Some(_) => for_menu.then_some(Spot::Glass),
+        // The strip already toggles in its own click handler. Its right click still opens the Dock menu.
+        Some(i) if i == buttons.len() + 2 => for_menu.then_some(Spot::Glass),
+        _ => None,
     }
 }
 
@@ -1334,7 +1335,7 @@ mod tests {
         assert_eq!(super::classify_home_hit(4, 2, true, &buttons, true), Some(Spot::Status(Status::Volume)));
         assert_eq!(super::classify_home_hit(5, 2, true, &buttons, true), Some(Spot::Clock));
         assert_eq!(super::classify_home_hit(6, 2, true, &buttons, true), Some(Spot::Bell));
-        assert_eq!(super::classify_home_hit(7, 2, true, &buttons, true), Some(Spot::Glass), "show desktop strip");
+        assert_eq!(super::classify_home_hit(7, 2, true, &buttons, true), Some(Spot::Glass), "show desktop strip menu");
         assert_eq!(super::classify_home_hit(7, 2, true, &buttons, false), None, "the strip already toggles on click");
     }
 

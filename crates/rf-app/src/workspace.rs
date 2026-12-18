@@ -867,6 +867,8 @@ pub struct Workspace {
     rail_hovering: bool,
     rail_intent: rf_win::dock::thin::Intent,
     preview_w: f32,
+    /// The pressed edge and cursor X, retained across redraws during a preview resize.
+    preview_drag: Option<PreviewDrag>,
     /// The preview pane at the bottom: its height, the measured row and the debounced write (idle while the pane is at the right).
     preview_dock: preview_dock::Dock,
     /// Debounced settings write after a pane resize.
@@ -1139,6 +1141,60 @@ pub fn on_drive(path: &std::path::Path, letter: char) -> bool {
     let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
     let mut c = s.chars();
     matches!((c.next(), c.next()), (Some(l), Some(':')) if l.eq_ignore_ascii_case(&letter))
+}
+
+/// Classify a root for the sidebar/Home context menu only, never for a file operation.
+/// The Places snapshot is refreshed off-thread. Only a missing or unknown volume needs a live probe.
+fn menu_network_root(path: &Path, drives: &[rf_win::Drive], probe: impl FnOnce(&Path) -> bool) -> Option<bool> {
+    if path.parent().is_some() {
+        return None;
+    }
+    let known = drives.iter().find(|d| d.root == path || (path.is_absolute() && on_drive(path, d.letter)));
+    Some(match known.map(|d| d.kind) {
+        Some(rf_win::DriveKind::Network) => true,
+        Some(rf_win::DriveKind::Unknown) | None => probe(path),
+        Some(_) => false,
+    })
+}
+
+#[cfg(test)]
+mod menu_drive_tests {
+    use super::{Path, menu_network_root};
+    use rf_win::{Drive, DriveKind};
+
+    fn volume(root: &Path, kind: DriveKind) -> Drive {
+        Drive {
+            root: root.into(), letter: 'Z', label: String::new(), kind, total: 0, free: 0,
+            fs: String::new(), external: false, no_media: false,
+        }
+    }
+
+    #[test]
+    fn root_menu_uses_current_snapshot_and_probes_only_missing_or_unknown_volumes() {
+        let root = if cfg!(windows) { Path::new(r"Z:\") } else { Path::new("/") };
+        let no_probe = |_: &Path| panic!("the click must not re-query a known drive");
+        assert_eq!(menu_network_root(root, &[volume(root, DriveKind::Fixed)], no_probe), Some(false));
+        // A refresh reused this letter for a network drive: do not keep the previous menu's decision.
+        assert_eq!(menu_network_root(root, &[volume(root, DriveKind::Network)], no_probe), Some(true));
+        assert_eq!(menu_network_root(&root.join("folder"), &[], no_probe), None);
+        let mut probes = 0;
+        for (drives, live) in [(vec![], false), (vec![volume(root, DriveKind::Unknown)], true)] {
+            assert_eq!(menu_network_root(root, &drives, |p| { assert_eq!(p, root); probes += 1; live }), Some(live));
+        }
+        assert_eq!(probes, 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_drive_spelling_matches_the_same_root_without_matching_other_paths() {
+        let volumes = [volume(Path::new(r"Z:\"), DriveKind::Network)];
+        for s in [r"z:\", "z:/", r"\\?\z:\"] {
+            assert_eq!(menu_network_root(Path::new(s), &volumes, |_| panic!("unexpected lookup for {s}")), Some(true));
+        }
+        assert_eq!(menu_network_root(Path::new(r"Z:\ordinary"), &volumes, |_| panic!()), None);
+        assert_eq!(menu_network_root(Path::new(r"\\host\share"), &volumes, |_| true), Some(true));
+        assert_eq!(menu_network_root(Path::new(r"X:\"), &volumes, |_| false), Some(false));
+    }
 }
 
 /// Windows asks to eject `letter` ("Safely remove", eject from our sidebar or Explorer): every
@@ -2642,6 +2698,7 @@ impl Workspace {
             rail_hovering: false,
             rail_intent: rf_win::dock::thin::Intent::default(),
             preview_w: prefs.preview_width.clamp(PREVIEW_MIN, PREVIEW_MAX),
+            preview_drag: None,
             preview_dock: preview_dock::Dock::new(prefs.preview_height),
             _width_save: None,
             session_name: None,
@@ -3373,6 +3430,7 @@ impl Workspace {
     }
 
     pub fn open_tab(&mut self, loc: Location, window: &mut Window, cx: &mut Context<Self>) {
+        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Detail, 8, 1, self.tabs.len() as u64, loc.path().map_or(0, |p| rf_win::flight_recorder::path_token(p)));
         // Settings, the Recycle Bin and HyperDownload's page are one tab per window: a second request goes to the tab that is there
         // (issues 281, 300, 1412). Home is not in this rule: a new tab IS a Home tab.
         let reuse = should_reuse_tab(&loc, cx.global::<crate::settings::Settings>().reuse_existing_tab);
@@ -3612,6 +3670,8 @@ impl Workspace {
     }
 
     fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let reason = if ix >= self.tabs.len() { 1 } else if self.tabs[ix].pinned { 2 } else { 0 };
+        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Detail, 8, 2, ix as u64, reason);
         // The index comes from the tab strip as it was last drawn: a second quick click on a close button (or a middle click) can arrive
         // before the strip is drawn again, naming a tab that is already gone ("removal index (is 2) should be < len (is 2)", a panic in
         // discussion 1478). Such a click closes nothing.
@@ -3797,6 +3857,7 @@ impl Workspace {
         let active_left = self.tabs[self.active].left.clone();
         let t = self.tabs.remove(from);
         self.tabs.insert(to, t);
+        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Detail, 8, 3, from as u64, to as u64);
         self.active = self.tabs.iter().position(|t| t.left == active_left).unwrap_or(0);
         let _ = window;
         cx.notify();
@@ -5251,7 +5312,7 @@ impl Workspace {
             let measure_path = |text: &str| f32::from(window.text_system().layout_line(text, path_px, &[name_style.to_run(text.len())], None).width);
             let path_title: Option<SharedString> = tab_dir.as_ref().filter(|_| tab_path && custom.is_none()).map(|d| tab_path_shown(&d.display().to_string(), path_w, &measure_path).into());
             // A dual-pane tab shows both panes' folders, left pane first ("ebooks | Children of Time"), instead of only the focused
-            // pane's (issue 915). With "the folder's path on tabs" on, both panes' paths are shown, shortened from the front.
+            // pane's (issue 915). With "the folder's path on tabs" on, both panes' label paths keep their ends.
             let dual_parts: Option<(SharedString, SharedString, bool)> = tab.right.as_ref().filter(|_| dual_tab_titles && custom.is_none()).map(|right| {
                 let pane_title = |v: &FolderView| -> SharedString {
                     if let Some(dir) = v.location().path().filter(|_| tab_path) {
@@ -5295,6 +5356,14 @@ impl Workspace {
             } else {
                 tab_dir.as_ref().map(|d| d.display().to_string())
             };
+            // Shorten only the label, not the accessible name, drag title or full-path tooltip.
+            let rem = window.rem_size();
+            let gap = f32::from(rems(0.5).to_pixels(rem));
+            let path_font = rems(if path_title.is_some() { 0.75 } else { 0.875 }).to_pixels(rem);
+            let label_room = tab_w - f32::from(rem)
+                - if roomy { 14. + gap } else { 0. }
+                - if roomy && term_dir.is_some() { 22. + gap } else { 0. }
+                - if close_buttons && !pinned { 22. + gap } else { 0. };
             rendered_tab_widths.push(tab_w);
             let active = i == self.active;
             let tab_h = if self.tab_lens { 32. } else { 28. };
@@ -5383,16 +5452,25 @@ impl Workspace {
                                 // both panes' folders, left pane first (issue 915): the focused pane's part keeps the tab's own colour,
                                 // the other one is lighter, so the title still tells which pane is active
                                 None => match dual_parts.clone() {
-                                    Some((l, r, right_active)) => d.child(
-                                        h_flex()
-                                            .min_w_0()
-                                            .flex_1()
-                                            .gap_1()
-                                            .child(div().min_w_0().flex_1().overflow_hidden().text_ellipsis().when(right_active, |d| d.text_color(p.text_tertiary)).child(l))
-                                            .child(div().flex_shrink_0().text_color(p.text_tertiary).child("|"))
-                                            .child(div().min_w_0().flex_1().overflow_hidden().text_ellipsis().when(!right_active, |d| d.text_color(p.text_tertiary)).child(r)),
-                                    ),
-                                    None => d.child(shown.clone()),
+                                    Some((l, r, right_active)) => {
+                                        let fit = |title: SharedString, view: &Entity<FolderView>| {
+                                            if tab_path && view.read(cx).location().path().is_some() {
+                                                tab_path_label(&title, tab_pane_label_room(label_room, path_font, window), path_font, window)
+                                            } else { title }
+                                        };
+                                        let l = fit(l, &tab.left);
+                                        let r = if let Some(right) = &tab.right { fit(r, right) } else { r };
+                                        d.child(
+                                            h_flex()
+                                                .min_w_0()
+                                                .flex_1()
+                                                .gap_1()
+                                                .child(div().min_w_0().flex_1().overflow_hidden().text_ellipsis().when(right_active, |d| d.text_color(p.text_tertiary)).child(l))
+                                                .child(div().flex_shrink_0().text_color(p.text_tertiary).child("|"))
+                                                .child(div().min_w_0().flex_1().overflow_hidden().text_ellipsis().when(!right_active, |d| d.text_color(p.text_tertiary)).child(r)),
+                                        )
+                                    }
+                                    None => d.child(path_title.as_ref().filter(|_| !pinned).map_or_else(|| shown.clone(), |p| tab_path_label(p, label_room, path_font, window))),
                                 },
                             }),
                     )
@@ -5910,6 +5988,12 @@ impl Workspace {
         } else {
             tab_dir.as_ref().map(|d| d.display().to_string())
         };
+        let rem = window.rem_size();
+        let gap = f32::from(rems(0.5).to_pixels(rem));
+        let path_font = rems(if path_title.is_some() { 0.75 } else { 0.875 }).to_pixels(rem);
+        let label_room = width - f32::from(rem) - (14. + gap)
+            - if term_dir.is_some() { 22. + gap } else { 0. }
+            - if close_buttons && !pinned { 22. + gap } else { 0. };
         let active = i == self.active;
         let drag = TabDrag {
             ix: i,
@@ -5962,16 +6046,25 @@ impl Workspace {
                                     .child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(p.text_tertiary).child(h)),
                             ),
                             None => match dual_parts.clone() {
-                                Some((l, r, right_active)) => d.child(
-                                    h_flex()
-                                        .min_w_0()
-                                        .flex_1()
-                                        .gap_1()
-                                        .child(div().min_w_0().flex_1().overflow_hidden().text_ellipsis().when(right_active, |d| d.text_color(p.text_tertiary)).child(l))
-                                        .child(div().flex_shrink_0().text_color(p.text_tertiary).child("|"))
-                                        .child(div().min_w_0().flex_1().overflow_hidden().text_ellipsis().when(!right_active, |d| d.text_color(p.text_tertiary)).child(r)),
-                                ),
-                                None => d.child(shown.clone()),
+                                Some((l, r, right_active)) => {
+                                    let fit = |title: SharedString, view: &Entity<FolderView>| {
+                                        if tab_path && view.read(cx).location().path().is_some() {
+                                            tab_path_label(&title, tab_pane_label_room(label_room, path_font, window), path_font, window)
+                                        } else { title }
+                                    };
+                                    let l = fit(l, &tab.left);
+                                    let r = if let Some(right) = &tab.right { fit(r, right) } else { r };
+                                    d.child(
+                                        h_flex()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .gap_1()
+                                            .child(div().min_w_0().flex_1().overflow_hidden().text_ellipsis().when(right_active, |d| d.text_color(p.text_tertiary)).child(l))
+                                            .child(div().flex_shrink_0().text_color(p.text_tertiary).child("|"))
+                                            .child(div().min_w_0().flex_1().overflow_hidden().text_ellipsis().when(!right_active, |d| d.text_color(p.text_tertiary)).child(r)),
+                                    )
+                                }
+                                None => d.child(path_title.as_ref().map_or_else(|| shown.clone(), |p| tab_path_label(p, label_room, path_font, window))),
                             },
                         }),
                 )
@@ -6083,15 +6176,21 @@ impl Workspace {
         self._width_save = Some(cx.spawn(async move |_, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
             let _ = cx.update(|cx| {
-                let snapshot = cx.global::<crate::settings::Settings>().clone();
-                std::thread::spawn(move || snapshot.save());
+                cx.global::<crate::settings::Settings>().save_in_background();
             });
         }));
         cx.notify();
     }
 
+    fn preview_resize_handle(visible_width: f32, cx: &Context<Self>) -> Stateful<Div> {
+        resize_handle_with_press("preview-resize", ResizePreview, true, cx.listener(move |this, e: &MouseDownEvent, _, _| {
+            // GPUI starts a drag after a movement threshold; its on_drag callback sees that later position.
+            this.preview_drag = Some(PreviewDrag::new(f32::from(e.position.x), visible_width));
+        }))
+    }
+
     /// Live pane resize; the width is kept in settings (written with the next session save).
-    fn set_pane_width(&mut self, sidebar: bool, w: f32, cx: &mut Context<Self>) {
+    fn set_pane_width(&mut self, sidebar: bool, w: f32, floating_row_width: Option<f32>, cx: &mut Context<Self>) {
         if sidebar {
             let rail = if self.sidebar_rail { w < RAIL_SNAP + 30. } else { w < RAIL_SNAP };
             if rail != self.sidebar_rail {
@@ -6115,8 +6214,7 @@ impl Workspace {
         } else {
             // (the list keeps its minimum width beside the pane and the sidebar)
             let side = if !self.sidebar_open { 0. } else if self.sidebar_rail { RAIL_W } else { self.sidebar_w };
-            let room = (self.viewport_w - side - rf_core::previewpane::LIST_MIN_W).max(PREVIEW_MIN);
-            w.clamp(PREVIEW_MIN, room.min(PREVIEW_MAX))
+            right_preview_drag_width(w, self.preview_w, self.viewport_w, side, floating_row_width)
         };
         let cur = if sidebar { &mut self.sidebar_w } else { &mut self.preview_w };
         if (*cur - w).abs() < 0.5 {
@@ -6139,8 +6237,7 @@ impl Workspace {
         self._width_save = Some(cx.spawn(async move |_, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
             let _ = cx.update(|cx| {
-                let snapshot = cx.global::<crate::settings::Settings>().clone();
-                std::thread::spawn(move || snapshot.save());
+                cx.global::<crate::settings::Settings>().save_in_background();
             });
         }));
         cx.notify();
@@ -6422,18 +6519,16 @@ impl Workspace {
                 Item::action(t!("Terminalde yönetici olarak aç"), MenuIcon::Lucide(L::ShieldCheck), with(|_, p, _, _| crate::ctx_menu::open_terminal_admin(p))),
             ]);
         }
-        // a drive's disk usage, in a tab of its own (it was offered only on Home: a Discord report)
-        if path.parent().is_none() && !rf_win::localized::is_network(&path) {
-            items.push(Item::action(t!("Disk kullanımını göster"), MenuIcon::Lucide(L::ChartPie), with(|ws, p, w, cx| ws.open_tab_beside(Location::DiskUsage(p), None, true, w, cx))));
-        }
-        // Windows' own Map / Disconnect network drive, on a drive's row (discussion 1063: they were in the command palette only, and
-        // were looked for here, as in File Explorer's This PC)
-        if path.parent().is_none() {
+        // Decide which rows to show once. These actions still operate on the selected path or open Windows' own dialog.
+        if let Some(network) = menu_network_root(&path, &self.places.read(cx).drives, rf_win::localized::is_network) {
+            if !network {
+                items.push(Item::action(t!("Disk kullanımını göster"), MenuIcon::Lucide(L::ChartPie), with(|ws, p, w, cx| ws.open_tab_beside(Location::DiskUsage(p), None, true, w, cx))));
+            }
             items.push(Item::action(t!("Ağ sürücüsüne bağlan…"), MenuIcon::Lucide(L::Network), with(|_, _, w, _| {
                 let owner = Self::hwnd(w).unwrap_or(0);
                 std::thread::spawn(move || rf_win::network::map_drive_dialog(owner));
             })));
-            if rf_win::localized::is_network(&path) {
+            if network {
                 items.push(Item::action(t!("Ağ sürücüsü bağlantısını kes…"), MenuIcon::Lucide(L::Network), with(|_, _, w, _| {
                     let owner = Self::hwnd(w).unwrap_or(0);
                     std::thread::spawn(move || rf_win::network::disconnect_drive_dialog(owner));
@@ -10011,6 +10106,104 @@ const PREVIEW_MIN: f32 = 220.;
 /// (720 px used to be the end: too narrow to read a whole PDF page, a user asked on Threads, 2026-11-18).
 const PREVIEW_MAX: f32 = 2400.;
 
+/// The overlay keeps a strip of the list visible. Its render and drag limits must agree (#3408).
+fn floating_preview_drag_room(main_row_width: f32) -> f32 {
+    (main_row_width - 40.).clamp(PREVIEW_MIN, PREVIEW_MAX)
+}
+
+fn right_preview_drag_width(w: f32, saved: f32, viewport_w: f32, sidebar_w: f32, floating_row_width: Option<f32>) -> f32 {
+    if let Some(row) = floating_row_width {
+        let max = floating_preview_drag_room(row);
+        let desired = w.clamp(PREVIEW_MIN, max);
+        // Shrinking a window can temporarily clip a wider saved pane. A drag that hasn't
+        // moved its visible edge must not replace that saved width with the clipped width.
+        if (desired - saved.min(max)).abs() < 0.5 { saved } else { desired }
+    } else {
+        let room = (viewport_w - sidebar_w - rf_core::previewpane::LIST_MIN_W).max(PREVIEW_MIN);
+        w.clamp(PREVIEW_MIN, room.min(PREVIEW_MAX))
+    }
+}
+
+#[cfg(test)]
+mod floating_preview_drag_tests {
+    use super::{PREVIEW_MAX, PREVIEW_MIN, PreviewDrag, floating_preview_drag_room, right_preview_drag_width};
+
+    #[test]
+    fn a_narrow_row_can_resize_past_the_docked_limit() {
+        let docked = right_preview_drag_width(480., 300., 620., 80., None);
+        assert_eq!(docked, (540. - rf_core::previewpane::LIST_MIN_W).max(PREVIEW_MIN));
+        assert!(docked < 480.);
+        assert_eq!(right_preview_drag_width(480., 300., 620., 80., Some(548.)), 480.);
+        assert_eq!(right_preview_drag_width(520., 480., 620., 80., Some(548.)), 508.);
+    }
+
+    #[test]
+    fn the_first_drag_sample_does_not_replace_a_larger_saved_width() {
+        assert_eq!(floating_preview_drag_room(548.), 508.);
+        assert_eq!(right_preview_drag_width(508., 800., 620., 80., Some(548.)), 800.);
+        assert_eq!(right_preview_drag_width(507.75, 800., 620., 80., Some(548.)), 800.);
+        assert_eq!(right_preview_drag_width(506., 800., 620., 80., Some(548.)), 506.);
+    }
+
+    #[test]
+    fn holding_the_handle_off_center_and_moving_only_vertically_does_not_request_a_write() {
+        for x in [37., 40., 42.] {
+            let mut drag = PreviewDrag::new(x, 508.);
+            assert_eq!(drag.sample(x), None);
+            assert_eq!(drag.sample(x), None);
+        }
+    }
+
+    #[test]
+    fn relative_motion_is_independent_of_grab_offset_and_same_x_never_requests_a_second_write() {
+        for x in [37., 40., 42.] {
+            let mut drag = PreviewDrag::new(x, 508.);
+            assert_eq!(drag.sample(x + 8.), Some(500.));
+            assert_eq!(drag.sample(x + 8.), None);
+            assert_eq!(drag.sample(x + 32.), Some(476.));
+        }
+    }
+
+    #[test]
+    fn a_drag_beyond_the_window_clamps_and_does_not_persist_an_unchanged_clipped_edge() {
+        let mut drag = PreviewDrag::new(42., 508.);
+        let beyond_left = drag.sample(-300.).unwrap();
+        assert_eq!(right_preview_drag_width(beyond_left, 800., 620., 80., Some(548.)), 800.);
+        let beyond_right = drag.sample(1000.).unwrap();
+        assert_eq!(right_preview_drag_width(beyond_right, 800., 620., 80., Some(548.)), PREVIEW_MIN);
+    }
+
+    #[test]
+    fn preview_slider_bounds_are_still_valid_even_below_the_minimum_width() {
+        assert_eq!(right_preview_drag_width(10., 400., 0., 80., Some(0.)), 400.);
+        assert_eq!(floating_preview_drag_room(0.), PREVIEW_MIN);
+        assert_eq!(floating_preview_drag_room(8800.), PREVIEW_MAX);
+        assert_eq!(right_preview_drag_width(8800., 400., 8800., 80., None), PREVIEW_MAX);
+    }
+}
+
+/// Follow the cursor by its movement from the press, not by its distance from
+/// the container edge: the handle spans several pixels on either side of the pane.
+struct PreviewDrag {
+    press_x: f32,
+    last_x: f32,
+    visible_width: f32,
+}
+
+impl PreviewDrag {
+    fn new(press_x: f32, visible_width: f32) -> Self {
+        Self { press_x, last_x: press_x, visible_width }
+    }
+
+    fn sample(&mut self, pointer_x: f32) -> Option<f32> {
+        if pointer_x == self.last_x {
+            return None;
+        }
+        self.last_x = pointer_x;
+        Some(self.visible_width + self.press_x - pointer_x)
+    }
+}
+
 /// Drag payloads for the pane edges.
 #[derive(Clone)]
 struct ResizeSidebar;
@@ -10041,6 +10234,15 @@ impl Render for ResizeGhost {
 
 /// A thin invisible strip on a pane edge (`left` = on the pane's left edge) that starts a resize.
 fn resize_handle<T: Clone + 'static>(id: &'static str, payload: T, left: bool) -> impl IntoElement {
+    resize_handle_with_press(id, payload, left, |_, _, _| {})
+}
+
+fn resize_handle_with_press<T: Clone + 'static>(
+    id: &'static str,
+    payload: T,
+    left: bool,
+    press: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
     div()
         .id(id)
         .absolute()
@@ -10053,58 +10255,146 @@ fn resize_handle<T: Clone + 'static>(id: &'static str, payload: T, left: bool) -
         .cursor_col_resize()
         // the press is the handle's alone: it reached the list and the preview under the handle too, which started a selection box
         // and dropped the previewed file (issue 202: "Resizing the preview pane ... starts selecting things and cancels the preview")
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Left, move |e, window, cx| {
+            press(e, window, cx);
+            cx.stop_propagation();
+        })
         .on_drag(payload, |_, _, _, cx| cx.new(|_| ResizeGhost))
 }
 
-/// A folder path as a tab shows it (issue 3323): whole while it fits, else its root and as much of its end as fits, with an
-/// ellipsis for the folders left out. Whole folder names are kept while they fit; a last folder wider than the tab is cut from
-/// its front too, so the end of the name still shows. The drive or share stays, so two tabs can still be told by where they are.
-fn tab_path_shown(path: &str, max_w: f32, measure: &dyn Fn(&str) -> f32) -> String {
-    if measure(path) <= max_w {
-        return path.to_string();
+/// Keep the end of a tab's path (#3323) without letting its root consume the
+/// width. The actual path remains available on hover and to assistive technology.
+fn tab_path_shown(path: &str, budget: f32, measure: impl Fn(&str) -> f32) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+
+    if budget <= 0. || budget.is_nan() {
+        return String::new();
     }
-    let root_end = if path.starts_with(r"\\") {
-        // a share: \\server\share\ keeps both names
-        let mut ends = path.match_indices('\\').map(|(i, _)| i + 1);
-        ends.nth(3).unwrap_or(path.len())
-    } else if path.as_bytes().get(1) == Some(&b':') {
-        // a drive: C:\ keeps the letter and its slash
-        if path.as_bytes().get(2) == Some(&b'\\') { 3 } else { 2 }
-    } else if path.starts_with('/') {
-        1
+    let fits = |s: &str| measure(s) <= budget;
+    if fits(path) {
+        return path.to_owned();
+    }
+
+    let separator = |c: char| c == '\\' || c == '/';
+    let path = path.trim_end_matches(separator);
+    let root_end = if path.starts_with("\\\\") || path.starts_with("//") {
+        let skip = if path.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("\\\\?\\UNC\\")) { 8 } else { 2 };
+        path[skip..].match_indices(separator).nth(1).map_or(path.len(), |(i, _)| skip + i + 1)
+    } else if path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && path.as_bytes().get(1) == Some(&b':') {
+        if path.get(2..3).is_some_and(|s| s.starts_with(separator)) { 3 } else { 2 }
     } else {
-        0
+        usize::from(path.starts_with('/'))
     };
-    let root = &path[..root_end.min(path.len())];
-    let shown = |suffix: &str| format!("{root}…{suffix}");
-    // the longest run of whole folders from the end that fits
-    for (i, _) in path.match_indices(|c| c == '\\' || c == '/') {
-        if i < root_end {
-            continue;
+    let (root, tail) = path.split_at(root_end);
+    let (root, tail) = if tail.is_empty() { ("", path) } else { (root, tail) };
+    let leaf = tail.rsplit(separator).next().unwrap_or(tail);
+    let mark = |suffix: &str| format!("…{suffix}");
+    if !fits(&mark(leaf)) && fits(leaf) {
+        return leaf.to_owned();
+    }
+
+    if !root.is_empty() {
+        // Prefer the longest complete suffix, then add the root only when it still fits.
+        let mut from = tail.len() - leaf.len();
+        for start in tail.match_indices(separator).rev().skip(1).map(|(i, _)| i + 1).chain(std::iter::once(0)) {
+            if !fits(&mark(&tail[start..])) {
+                break;
+            }
+            from = start;
         }
-        let candidate = shown(&path[i..]);
-        if measure(&candidate) <= max_w {
-            return candidate;
+        let sep = if root.contains('\\') || tail.contains('\\') { '\\' } else { '/' };
+        let rooted = format!("{root}…{sep}{}", &tail[from..]);
+        if fits(&rooted) {
+            return rooted;
         }
     }
-    // even the last folder is too wide: keep the longest end of the path that fits, on a character boundary
-    let starts: Vec<usize> = path.char_indices().map(|(i, _)| i).filter(|&i| i >= root_end).collect();
-    let (mut lo, mut hi) = (0usize, starts.len());
-    while lo < hi {
-        let mid = (lo + hi) / 2;
-        if measure(&shown(&path[starts[mid]..])) <= max_w {
-            hi = mid;
-        } else {
-            lo = mid + 1;
+
+    let mut best = String::new();
+    for (i, _) in tail.grapheme_indices(true).rev() {
+        let candidate = mark(&tail[i..]);
+        if !fits(&candidate) {
+            break;
         }
+        best = candidate;
     }
-    match starts.get(lo) {
-        Some(&i) => shown(&path[i..]),
-        None => shown(""),
+    if best.is_empty() {
+        // At one glyph’s width, show part of the name instead of an ellipsis.
+        return tail.graphemes(true).next_back().filter(|g| fits(g)).unwrap_or_else(|| if fits("…") { "…" } else { "" }).to_owned();
     }
+    best
 }
 
+fn tab_path_label(text: &SharedString, room: f32, font: Pixels, window: &Window) -> SharedString {
+    let style = window.text_style();
+    tab_path_shown(text.as_ref(), room, |s| {
+        f32::from(window.text_system().layout_line(s, font, &[style.to_run(s.len())], None).width)
+    }).into()
+}
+
+/// The two halves share the label room after the separator and its two gaps.
+fn tab_pane_label_room(room: f32, font: Pixels, window: &Window) -> f32 {
+    let style = window.text_style();
+    let bar = f32::from(window.text_system().layout_line("|", font, &[style.to_run(1)], None).width);
+    (room - bar - f32::from(rems(0.5).to_pixels(window.rem_size()))) * 0.5
+}
+
+#[cfg(test)]
+mod tab_path_display_tests {
+    use super::tab_path_shown;
+    use unicode_segmentation::UnicodeSegmentation;
+
+    fn width(s: &str) -> f32 { s.graphemes(true).count() as f32 }
+
+    #[test]
+    fn tiny_widths_on_the_same_share_preserve_a_distinguishing_end() {
+        let a = r"\\longserver\longsharename\one\alpha";
+        let b = r"\\longserver\longsharename\two\bravo";
+        assert_eq!(tab_path_shown(a, 0., width), "");
+        assert_eq!(tab_path_shown(a, 1., width), "a");
+        assert_eq!(tab_path_shown(b, 1., width), "o");
+        for (path, leaf) in [(a, "alpha"), (b, "bravo")] {
+            let clipped = tab_path_shown(path, 8., width);
+            assert!(clipped.ends_with(leaf) && width(&clipped) <= 8., "{clipped:?}");
+        }
+    }
+
+    #[test]
+    fn a_useful_root_is_kept_when_it_fits() {
+        let unc = r"\\nas\share\one lengthy parent folder\Reports";
+        assert_eq!(tab_path_shown(unc, 900., width), unc);
+        assert_eq!(tab_path_shown(unc, 21., width), r"\\nas\share\…\Reports");
+        for leaf in ["Drafts", "Finals"] {
+            let p = format!(r"C:\Users\very long common parent\{leaf}");
+            let out = tab_path_shown(&p, 12., width);
+            assert!(out.starts_with(r"C:\") && out.ends_with(leaf) && width(&out) <= 12.);
+        }
+    }
+
+    #[test]
+    fn unicode_suffix_never_splits_a_grapheme_cluster() {
+        for ending in ["e\u{301}", "👩‍💻", "🇮🇹"] {
+            let path = format!(r"\\shared-server\share\documents\helpful-{ending}");
+            assert_eq!(tab_path_shown(&path, 1., width), ending);
+            assert_eq!(tab_path_shown(&path, 2., width), format!("…{ending}"));
+        }
+    }
+
+    #[test]
+    fn proportional_width_never_overflows() {
+        let measure = |s: &str| s.graphemes(true).map(|g| if g == "猫" { 2. } else { 1. }).sum::<f32>();
+        let path = r"\\?\UNC\server\share\very long working folder\New猫";
+        for pixels in 0..40 {
+            let shown = tab_path_shown(path, pixels as f32, measure);
+            assert!(measure(&shown) <= pixels as f32, "{shown:?}: {pixels}");
+            if pixels >= 2 { assert!(shown.ends_with("猫"), "{shown:?}: {pixels}"); }
+        }
+    }
+
+    #[test]
+    fn prefer_a_whole_leaf_to_an_ellipsis() {
+        assert_eq!(tab_path_shown(r"C:\long-parent\ABCDE\", 5., width), "ABCDE");
+    }
+}
 /// For each tab's folder, the name of a folder above it that tells it apart from the other tabs' folders of the same name (issue 243:
 /// two "Programs" tabs, one under ProgramData and one under the user's AppData): the nearest level whose name differs, up to five
 /// levels; `None` for a tab whose folder name no other tab has, and for places that are no folder.
@@ -11337,8 +11627,7 @@ impl Render for Workspace {
                     s.session_tab_marks = marks;
                     s.session_active = active;
                 });
-                let snapshot = cx.global::<crate::settings::Settings>().clone();
-                std::thread::spawn(move || snapshot.save());
+                cx.global::<crate::settings::Settings>().save_in_background();
             });
         }
         let tab_state = self.tabs[self.active].clone();
@@ -11632,7 +11921,7 @@ impl Render for Workspace {
             let pair = self.preview_pair(cx);
             self.preview.update(cx, |pv, cx| pv.set_pair(pair, cx));
             if floating_preview {
-                let pw = self.preview_w.min((main_row_width - 40.).max(PREVIEW_MIN)).min(main_row_width);
+                let pw = self.preview_w.min(floating_preview_drag_room(main_row_width)).min(main_row_width);
                 Some(
                     div()
                         .w(px(pw))
@@ -11645,7 +11934,7 @@ impl Render for Workspace {
                         .border_l_1()
                         .border_color(p.divider)
                         .child(self.preview.clone())
-                        .child(resize_handle("preview-resize", ResizePreview, true)),
+                        .child(Self::preview_resize_handle(pw, cx)),
                 )
             } else {
                 Some(
@@ -11657,7 +11946,7 @@ impl Render for Workspace {
                         .border_l_1()
                         .border_color(p.divider)
                         .child(self.preview.clone())
-                        .child(resize_handle("preview-resize", ResizePreview, true)),
+                        .child(Self::preview_resize_handle(right_preview_width, cx)),
                 )
             }
         } else {
@@ -11918,19 +12207,26 @@ impl Render for Workspace {
             .child({
                 // The column of tabs (issue 1790) stands beside the toolbar and the file list, from the top of the window: a
                 // browser's vertical tabs. With the strip at the top it is the window it always was.
+                let floating_row_width = (narrow_mode == crate::settings::NarrowPreviewMode::Float).then_some(main_row_width);
                 let content_area = h_flex()
                     .flex_1()
                     .min_h_0()
-                    .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ResizePreview>, _, cx| {
+                    .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<ResizePreview>, _, cx| {
+                        if floating_row_width.is_some() {
+                            if let Some(w) = this.preview_drag.as_mut().and_then(|drag| drag.sample(f32::from(e.event.position.x))) {
+                                this.set_pane_width(false, w, floating_row_width, cx);
+                            }
+                            return;
+                        }
                         let s = cx.global::<crate::settings::Settings>();
                         // (the content card's right margin and border: none in the Explorer look, none at the right when compact)
                         let margin = if s.windows_file_explorer_theme || s.compact_window { 0. } else { 9. };
                         let w = f32::from(e.bounds.right() - e.event.position.x) - margin;
-                        this.set_pane_width(false, w, cx);
+                        this.set_pane_width(false, w, None, cx);
                     }))
                     .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ResizeSidebar>, _, cx| {
                         let w = f32::from(e.event.position.x - e.bounds.left());
-                        this.set_pane_width(true, w, cx);
+                        this.set_pane_width(true, w, None, cx);
                     }))
                     .children(sidebar.map(|s| {
                         div()

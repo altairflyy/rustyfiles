@@ -366,14 +366,11 @@ impl CalView {
         }
         let mut rows = v_flex().w_full().flex_shrink_0().child(heads);
         let grid = self.model.grid(self.first_dow);
-        // the days of the grid that have an event: a dot under the number
-        let marked: std::collections::HashSet<Date> = match (grid.first().and_then(|r| r.first()), grid.last().and_then(|r| r.last())) {
-            (Some(a), Some(b)) if super::cal_feed::has_feed() => super::cal_feed::events(a.date, b.date)
-                .into_iter()
-                .filter_map(|o| Date::new(chrono::Datelike::year(&o.day), chrono::Datelike::month(&o.day) as u8, chrono::Datelike::day(&o.day) as u8))
-                .collect(),
+        let (feed_count, events) = match (grid.first().and_then(|r| r.first()), grid.last().and_then(|r| r.last())) {
+            (Some(a), Some(b)) if super::cal_feed::has_feed() => super::cal_feed::events(a.date, b.date),
             _ => Default::default(),
         };
+        let marked = super::cal_feed::day_sources(&events);
         for (r, row) in grid.iter().enumerate() {
             let mut line = h_flex().w_full().h(px(CELL_H)).flex_shrink_0();
             for (c, cell) in row.iter().enumerate() {
@@ -415,8 +412,19 @@ impl CalView {
                                 .when(is_hot, |d| d.shadow_md())
                                 .relative()
                                 .child(date.day.to_string())
-                                .when(marked.contains(&date), |d| {
-                                    d.child(div().absolute().bottom(px(3.)).size(px(4.)).rounded_full().bg(if cell.today { look.on_accent } else { look.accent }))
+                                .when_some(chrono::NaiveDate::from_ymd_opt(date.year, date.month.into(), date.day.into()).and_then(|d| marked.get(&d)), |d, sources| {
+                                    if feed_count < 2 {
+                                        return d.child(div().absolute().bottom(px(3.)).size(px(4.)).rounded_full().bg(if cell.today { look.on_accent } else { look.accent }));
+                                    }
+                                    let mut dots = h_flex().absolute().bottom(px(2.)).items_center().gap(px(2.));
+                                    for &source in sources.iter().take(3) {
+                                        dots = dots.child(div().size(px(5.)).rounded_full().bg(feed_tint(source, look))
+                                            .when(cell.today, |m| m.border_1().border_color(look.on_accent)));
+                                    }
+                                    if sources.len() > 3 {
+                                        dots = dots.child(div().size(px(3.)).bg(text));
+                                    }
+                                    d.child(dots)
                                 }),
                         )
                         .on_hover(cx.listener(move |this, on: &bool, _, cx| {
@@ -443,18 +451,25 @@ impl CalView {
             return None;
         }
         let secondary = look.pal.text_secondary().hsla();
-        let day = super::cal_feed::events(self.model.chosen, self.model.chosen);
+        let (feed_count, day) = super::cal_feed::events(self.model.chosen, self.model.chosen);
         let mut col = v_flex().h(px(AGENDA_H)).flex_shrink_0().overflow_hidden();
         if day.is_empty() {
             col = col.child(div().h(px(AGENDA_LINE_H)).flex().items_center().text_color(secondary).child(t!("Etkinlik yok")));
         }
-        for o in day.iter().take(AGENDA_LINES) {
+        for row in day.iter().take(AGENDA_LINES) {
+            let o = &row.event;
             let when = o.time.map_or_else(|| t!("Tüm gün").to_string(), |t| t.format("%H:%M").to_string());
             col = col.child(
                 h_flex()
                     .h(px(AGENDA_LINE_H))
                     .gap_2()
                     .min_w_0()
+                    .when(feed_count > 1, |d| {
+                        // Numbering also identifies a feed without relying on colour. No private address is displayed.
+                        let ids = row.sources.iter().map(|s| (s + 1).to_string()).collect::<Vec<_>>().join("/");
+                        d.child(div().flex_shrink_0().max_w(px(45.)).overflow_hidden().text_ellipsis().whitespace_nowrap()
+                            .text_color(feed_tint(row.sources[0], look)).child(format!("#{ids}")))
+                    })
                     .child(div().w(px(52.)).flex_shrink_0().text_color(secondary).child(when))
                     .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(o.summary.clone()))
                     .when(!o.location.is_empty(), |d| {
@@ -494,6 +509,14 @@ impl CalView {
             .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)))
             .into_any_element()
     }
+}
+
+/// Consistent slot colours across the month and agenda; the agenda also shows the 1-based slot.
+fn feed_tint(source: usize, look: &Look) -> Hsla {
+    const DARK: [u32; 5] = [0x73B8FF, 0xFFA566, 0x61D3B4, 0xD4A8FF, 0xF5CC65];
+    const LIGHT: [u32; 5] = [0x125BA8, 0x9F4400, 0x006854, 0x75439B, 0x785C00];
+    let colors = if look.dark { &DARK } else { &LIGHT };
+    rgb(colors[source % colors.len()]).into()
 }
 
 impl Render for CalView {

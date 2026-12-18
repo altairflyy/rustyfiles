@@ -153,6 +153,10 @@ impl Playback {
     /// track, no device, a codec that is not supported) leaves video-only playback on the
     /// system clock; [`Playback::audio_note`] says why.
     pub fn open(path: &Path, opts: PlaybackOptions) -> Result<Playback> {
+        rf_diagnostics_core::result(130, u64::from(opts.audio), || Self::open_inner(path, opts))
+    }
+
+    fn open_inner(path: &Path, opts: PlaybackOptions) -> Result<Playback> {
         let mut note = String::new();
         let mut output = None;
         let sink: Option<Arc<dyn AudioSink>> = if opts.audio {
@@ -351,6 +355,7 @@ impl Playback {
 
     /// Starts (or continues) playing from the current time.
     pub fn play(&mut self) {
+        rf_diagnostics_core::point(131, 1, u64::from(self.playing), 0);
         if self.playing {
             return;
         }
@@ -363,6 +368,7 @@ impl Playback {
     }
 
     pub fn pause(&mut self) {
+        rf_diagnostics_core::point(131, 2, u64::from(self.playing), 0);
         if !self.playing {
             return;
         }
@@ -375,6 +381,7 @@ impl Playback {
 
     /// Moves video and audio to movie time `t`; keeps playing if it was playing.
     pub fn seek(&mut self, t: f64) {
+        let _trace = rf_diagnostics_core::span(132, t.to_bits());
         let was = self.playing;
         self.pause();
         self.player.seek(t);

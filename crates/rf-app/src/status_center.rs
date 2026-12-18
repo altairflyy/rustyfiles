@@ -118,6 +118,21 @@ impl OpState {
         }
     }
 
+    /// Cancel is cooperative: the row remains live until the worker reports what happened.
+    fn cancellation_pending(&self) -> bool {
+        self.phase == OpPhase::Running && self.cancel.load(Ordering::Relaxed)
+    }
+
+    fn active_progress_label(&self, percent: Option<u32>) -> Option<&'static str> {
+        if self.cancellation_pending() {
+            Some(crate::i18n::tx("İptal ediliyor…", "Cancellation in progress…"))
+        } else if self.phase == OpPhase::Running && !self.paused.load(Ordering::Relaxed) && !self.asking.load(Ordering::Relaxed) && percent == Some(100) {
+            Some(crate::i18n::tx("Sonlandırılıyor…", "Finalizing…"))
+        } else {
+            None
+        }
+    }
+
     fn secs(&self) -> f64 {
         self.started.elapsed().as_secs_f64()
     }
@@ -179,7 +194,13 @@ fn fraction_of(done: u32, total: u32, (bytes_done, bytes_total): (u64, u64)) -> 
 }
 
 fn glance_of(ops: &[OpState]) -> Glance {
-    let running = ops.iter().rev().find(|o| o.phase == OpPhase::Running).map(|o| (o.title.clone(), percent_of(o.done, o.total, o.bytes.get())));
+    let running = ops.iter().rev().find(|o| o.phase == OpPhase::Running).map(|o| {
+        let percent = percent_of(o.done, o.total, o.bytes.get());
+        match o.active_progress_label(percent) {
+            Some(label) => (format!("{} · {label}", o.title), None),
+            None => (o.title.clone(), percent.filter(|&p| p < 100)),
+        }
+    });
     let failed = ops.iter().rev().find_map(|o| match &o.phase {
         OpPhase::Failed(why) => Some((o.id, why.clone())),
         _ => None,
@@ -383,7 +404,7 @@ impl Ops {
     // them are the thin callers the buttons use.
 
     fn pause_toggled(&mut self, id: u64) {
-        if let Some(op) = self.ops.iter_mut().find(|o| o.id == id) {
+        if let Some(op) = self.ops.iter_mut().find(|o| o.id == id && o.phase == OpPhase::Running && !o.cancellation_pending()) {
             let now_paused = !op.paused.load(Ordering::Relaxed);
             op.paused.store(now_paused, Ordering::Relaxed);
             if now_paused {
@@ -508,6 +529,10 @@ pub(crate) struct OpView {
     pub phase: OpPhase,
     /// `None` while the total is unknown.
     pub frac: Option<f32>,
+    /// Exact integer percent, below 100 until the worker reports its outcome.
+    pub percent: Option<u32>,
+    /// State that supersedes an ordinary numeric label while still running.
+    pub progress_label: Option<&'static str>,
     /// Bytes done and in all, when the engine counts them.
     pub bytes: Option<(u64, u64)>,
     pub pace: Pace,
@@ -529,6 +554,7 @@ impl OpState {
         let running = self.phase == OpPhase::Running;
         let paused = running && self.paused.load(Ordering::Relaxed);
         let b = self.bytes.get();
+        let percent = percent_of(self.done, self.total, b);
         let outcome = match &self.phase {
             OpPhase::Running => None,
             OpPhase::Done => Some(Outcome::Done),
@@ -548,6 +574,8 @@ impl OpState {
             current: self.current.clone(),
             phase: self.phase.clone(),
             frac: fraction_of(self.done, self.total, b),
+            percent: percent.filter(|&p| p < 100),
+            progress_label: self.active_progress_label(percent),
             bytes: (b.1 > 0).then_some(b),
             pace,
             bars: if stage == Stage::Running { self.stats.bars(self.secs()) } else { Vec::new() },
@@ -666,6 +694,7 @@ pub fn start_with_id(
         cx.notify();
         (id, tick)
     });
+    rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Operation, id, 1, 0, 0);
     if tick {
         keep_ticking(cx, &entity);
     }
@@ -751,7 +780,12 @@ pub fn start_with_id(
         .spawn(move || {
             rf_win::shell::ensure_com();
             // (a failure the shell's absence causes gets a sentence that says so: shellless.rs)
+            let mut trace = rf_win::flight_recorder::span(7, id);
+            rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Operation, id, 2, 0, trace.id());
             let r = work(tracker).map_err(|e| crate::shellless::op_failure_text(&e));
+            let result = match &r { Ok(true) => 1, Ok(false) => 2, Err(_) => 3 };
+            trace.outcome(result);
+            rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Operation, id, 3, result, trace.id());
             let _ = tx.unbounded_send(Ev::Done(r));
         })
         .ok();
@@ -799,6 +833,8 @@ pub fn start_with_id(
                                 }
                             }
                             Ev::Done(r) => {
+                                let result = match &r { Ok(true) => 1, Ok(false) => 2, Err(_) => 3 };
+                                rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Operation, id, 4, result, 0);
                                 finished = true;
                                 op.ended = Some(Instant::now());
                                 op.question = None;
@@ -1104,6 +1140,26 @@ pub fn transfer_ex(cx: &mut App, kind: Transfer, sources: Vec<std::path::PathBuf
     transfer_inner(cx, kind, sources, dest, record, None);
 }
 
+/// Report the selected top-level items, not bytes or files inside a folder (#3412).
+/// The remote engine does not support interrupting an item already on the wire: cancellation
+/// stops the next item and prevents any later move cleanup if it arrived during the last upload.
+fn upload_remote_selection(
+    sources: &[std::path::PathBuf],
+    cancel: &AtomicBool,
+    mut upload: impl FnMut(&std::path::Path) -> std::io::Result<()>,
+    mut on_item: impl FnMut(u32, u32, &std::path::Path),
+) -> std::io::Result<bool> {
+    let total = u32::try_from(sources.len()).unwrap_or(u32::MAX);
+    for (i, source) in sources.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        on_item(total, i.min(total.saturating_sub(1) as usize) as u32, source);
+        upload(source)?;
+    }
+    Ok(!cancel.load(Ordering::Relaxed))
+}
+
 #[allow(clippy::type_complexity)]
 fn transfer_inner(
     cx: &mut App,
@@ -1187,13 +1243,18 @@ fn transfer_now(
         start_with(
             cx,
             title,
-            move |_| {
+            move |t| {
                 noted.note(kind, &sources, &dest);
-                for s in &sources {
-                    rf_win::remote::upload_tree(s, &url)?;
+                if !upload_remote_selection(
+                    &sources,
+                    &t.cancel,
+                    |source| rf_win::remote::upload_tree(source, &url),
+                    |total, done, source| (t.on_progress)(total, done, Some(rf_core::history::display_name(source))),
+                )? {
+                    return Ok(false);
                 }
                 if kind == Transfer::Move {
-                    fileops::delete(&sources, false)?;
+                    return fileops::delete(&sources, false);
                 }
                 Ok(true)
             },
@@ -2127,7 +2188,7 @@ fn retitle_if_refused(paths: &[std::path::PathBuf], t: &Arc<Tracker>, title: Str
 pub fn sync_taskbar(ops: &Entity<Ops>, cx: &mut App) {
     use rf_win::taskbar_progress::State;
     thread_local! {
-        static LAST: std::cell::Cell<(State, usize)> = const { std::cell::Cell::new((State::None, 0)) };
+        static LAST: std::cell::RefCell<(State, Vec<u64>)> = const { std::cell::RefCell::new((State::None, Vec::new())) };
     }
     let state = match ops.read(cx).taskbar() {
         State::Normal(v) => State::Normal((v * 1000.0).round() / 1000.0),
@@ -2136,11 +2197,20 @@ pub fn sync_taskbar(ops: &Entity<Ops>, cx: &mut App) {
         s => s,
     };
     let windows = crate::workspace::main_windows(cx);
-    // (a window opened meanwhile gets the state too)
-    if LAST.with(|l| l.get()) == (state, windows.len()) {
+    // Replacing a window need not change the count; its taskbar button still needs the current state.
+    let mut ids: Vec<_> = windows.iter().map(|w| w.window_id().as_u64()).collect();
+    ids.sort_unstable();
+    let changed = LAST.with(|last| {
+        let mut last = last.borrow_mut();
+        if last.0 == state && last.1 == ids {
+            return false;
+        }
+        *last = (state, ids);
+        true
+    });
+    if !changed {
         return;
     }
-    LAST.with(|l| l.set((state, windows.len())));
     for w in windows {
         let _ = w.update(cx, |_, window, _| {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -2324,16 +2394,18 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
     let is_paused = op.paused.load(Ordering::Relaxed);
     let running = op.phase == OpPhase::Running;
     let (ops_e, op_id) = (ops.clone(), op.id);
+    let cancelling = op.cancellation_pending();
+    let percent = percent_of(op.done, op.total, op.bytes.get());
+    let label = op.active_progress_label(percent);
     let (status, color, icon) = match &op.phase {
+        OpPhase::Running if label.is_some() => (label.unwrap_or_default().to_string(), p.text_secondary, L::LoaderCircle),
         OpPhase::Running if is_paused => (t!("Duraklatıldı").to_string(), p.text_secondary, L::Pause),
         OpPhase::Running => {
             let elapsed = op.started.elapsed().as_secs_f32();
             // speed and time left from the moving average of the last few seconds
             let pace = op.stats.pace(op.secs(), (op.done, op.total), op.bytes.get());
-            let text = if op.total == 0 {
-                format!("{} {}", elapsed as u64, t!("sn"))
-            } else {
-                let mut text = crate::i18n::pct(frac * 100.0);
+            let text = if let Some(percent) = percent.filter(|&p| p < 100) {
+                let mut text = crate::i18n::pct(percent as f32);
                 if let Some(v) = pace.speed.filter(|v| *v >= 1.0) {
                     text = format!("{text} · {}", crate::transfer_view::speed_text(v));
                 }
@@ -2341,6 +2413,8 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
                     Some(r) => format!("{text} · {}", time_left(r as f32)),
                     None => format!("{text} · {} {}", elapsed as u64, t!("sn")),
                 }
+            } else {
+                format!("{} {}", elapsed as u64, t!("sn"))
             };
             (text, p.text_secondary, L::LoaderCircle)
         }
@@ -2439,7 +2513,7 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
                         })),
                 ),
         )
-        .when(running, |d| {
+        .when(running && !cancelling, |d| {
             d.child(
                 div()
                     .id(("op-pause", op.id as usize))
@@ -2459,7 +2533,7 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
                     }),
             )
         })
-        .child(
+        .when(!cancelling, |d| d.child(
             div()
                 .id(("op-x", op.id as usize))
                 .size(px(24.))
@@ -2484,7 +2558,7 @@ fn render_op(ops: &Entity<Ops>, op: &OpState, p: &Palette, cx: &App) -> AnyEleme
                         })
                     }
                 }),
-        )
+        ))
         .into_any_element()
 }
 
@@ -2521,6 +2595,50 @@ mod tests {
     use rf_core::transfer::{self as xfer, Stage};
     use rf_win::fastcopy::Resolve;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn remote_upload_reports_the_current_item_before_starting_it() {
+        let files = ["alpha", "beta"].map(std::path::PathBuf::from);
+        let events = std::cell::RefCell::new(Vec::new());
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let result = super::upload_remote_selection(
+            &files, &cancel,
+            |p| { events.borrow_mut().push(format!("upload {}", p.display())); Ok(()) },
+            |total, done, p| events.borrow_mut().push(format!("{done}/{total} {}", p.display())),
+        ).unwrap();
+        assert!(result);
+        assert_eq!(events.into_inner(), ["0/2 alpha", "upload alpha", "1/2 beta", "upload beta"]);
+    }
+
+    #[test]
+    fn failed_remote_upload_stops_without_reporting_completion() {
+        let files = ["alpha", "beta", "gamma"].map(std::path::PathBuf::from);
+        let mut progress = Vec::new();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let result = super::upload_remote_selection(
+            &files, &cancel,
+            |p| if p == std::path::Path::new("beta") { Err(std::io::ErrorKind::WriteZero.into()) } else { Ok(()) },
+            |total, done, p| progress.push((total, done, p.to_path_buf())),
+        );
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::WriteZero);
+        assert_eq!(progress, vec![(3, 0, files[0].clone()), (3, 1, files[1].clone())]);
+    }
+
+    #[test]
+    fn cancelled_remote_upload_does_not_start_more_items_or_allow_move_cleanup() {
+        for (n, already_cancelled) in [(1, false), (3, false), (3, true)] {
+            let files = ["alpha", "beta", "gamma"].map(std::path::PathBuf::from);
+            let cancel = std::sync::atomic::AtomicBool::new(already_cancelled);
+            let mut uploaded = 0;
+            let result = super::upload_remote_selection(
+                &files[..n], &cancel,
+                |_| { uploaded += 1; cancel.store(true, std::sync::atomic::Ordering::Relaxed); Ok(()) },
+                |_, _, _| {},
+            ).unwrap();
+            assert!(!result);
+            assert_eq!(uploaded, if already_cancelled { 0 } else { 1 });
+        }
+    }
 
     #[test]
     fn an_operation_is_named_by_its_item_and_a_long_name_keeps_both_ends() {
@@ -2701,6 +2819,40 @@ mod tests {
         assert!(rx_a.try_recv().is_err());
         // an operation that is not there
         assert!(o.answered(99, Resolve::Skip).is_none());
+    }
+
+    #[test]
+    fn complete_counters_are_not_a_terminal_operation() {
+        let mut row = op(1, "copy", OpPhase::Running, 1, 1);
+        assert!(row.active_progress_label(Some(100)).is_some());
+        assert!(row.active_progress_label(Some(99)).is_none());
+        assert!(row.active_progress_label(None).is_none());
+        row.paused.store(true, Ordering::Relaxed);
+        assert!(row.active_progress_label(Some(100)).is_none());
+        row.cancel.store(true, Ordering::Relaxed);
+        assert_ne!(row.active_progress_label(Some(99)), None);
+        assert_eq!(row.active_progress_label(Some(99)), row.active_progress_label(Some(100)));
+        row.phase = OpPhase::Failed("copy error".into());
+        assert!(row.active_progress_label(Some(100)).is_none());
+    }
+
+    #[test]
+    fn stopping_a_paused_row_stays_pending_until_the_worker_returns() {
+        let mut o = Ops::blank();
+        let row = op(7, "tracked", OpPhase::Running, 1, 9);
+        row.paused.store(true, Ordering::Relaxed);
+        assert!(!row.cancellation_pending());
+        o.ops.push(row);
+        o.cancelled(7);
+        assert!(o.ops[0].cancellation_pending());
+        assert_eq!(o.running(), 1);
+        o.pause_toggled(7);
+        assert!(o.ops[0].paused.load(Ordering::Relaxed), "the pending row cannot be resumed");
+        for outcome in [OpPhase::Cancelled, OpPhase::Done, OpPhase::Failed("worker error".into())] {
+            o.ops[0].phase = outcome.clone();
+            assert!(!o.ops[0].cancellation_pending(), "the row now shows a terminal outcome");
+            assert_eq!(o.running(), 0);
+        }
     }
 
     #[test]
@@ -3074,6 +3226,7 @@ fn update_row(p: &Palette) -> Option<AnyElement> {
     use crate::installer::State;
     let store = matches!(crate::installer::state(), State::StoreUpdate);
     let (title, detail, pct, ready) = match crate::installer::state() {
+        State::Preparing(v) => (format!("rustyfiles {v}"), t!("Hazırlanıyor…").to_string(), None, false),
         State::Downloading(v, pct) => (t!("rustyfiles {v} indiriliyor").replace("{v}", &v), crate::i18n::pct(pct as f32), Some(pct), false),
         State::Ready(v) => (t!("rustyfiles {v} hazır").replace("{v}", &v), t!("Yeniden başlatınca kurulur").to_string(), None, true),
         // (the Store edition: told here too; its button opens the Store page instead of restarting)

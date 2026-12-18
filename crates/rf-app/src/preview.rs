@@ -1292,22 +1292,96 @@ fn code_text(text: &SharedString, spans: Option<&crate::look::viewers::text::Spa
 
 fn read_text_head(path: &Path) -> Option<String> {
     use std::io::Read;
-    let mut f = std::fs::File::open(path).ok()?;
-    let mut buf = vec![0u8; TEXT_LIMIT];
-    let n = f.read(&mut buf).ok()?;
-    buf.truncate(n);
-    if buf.iter().take(4096).filter(|&&b| b == 0).count() > 2 {
-        return None; // binary
-    }
-    // UTF-16 LE BOM
-    if buf.starts_with(&[0xFF, 0xFE]) {
-        let u: Vec<u16> = buf[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-        return Some(String::from_utf16_lossy(&u));
-    }
-    // UTF-8 (with or without BOM), else the locale's legacy ANSI page (Turkish: Windows-1254)
-    let s = rf_win::encoding::decode_text(buf.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&buf));
-    // keep it light: at most 400 lines
+    // Peek one UTF-16 code unit beyond the displayed prefix. A high surrogate at 48 KiB
+    // can then be distinguished from an incomplete pair at the actual end of the file.
+    let mut buf = Vec::with_capacity(TEXT_LIMIT + 2);
+    std::fs::File::open(path).ok()?.take((TEXT_LIMIT + 2) as u64).read_to_end(&mut buf).ok()?;
+    decode_text_head(&buf)
+}
+
+fn decode_text_head(input: &[u8]) -> Option<String> {
+    let (buf, tail) = input.split_at(input.len().min(TEXT_LIMIT));
+    let s = match buf {
+        // UTF-32 LE shares its first two BOM bytes with UTF-16 LE. Neither UTF-32
+        // encoding is supported by this preview; don't display their zero bytes as text.
+        [0xff, 0xfe, 0, 0, ..] | [0, 0, 0xfe, 0xff, ..] => return None,
+        [0xff, 0xfe, rest @ ..] | [0xfe, 0xff, rest @ ..] => {
+            let unit = |p: &[u8]| if buf[0] == 0xff { u16::from_le_bytes([p[0], p[1]]) } else { u16::from_be_bytes([p[0], p[1]]) };
+            let mut units: Vec<u16> = rest.chunks_exact(2).map(unit).collect();
+            // In UTF-16 an ASCII letter contains a zero byte, not a NUL character.
+            if units.iter().take(2048).filter(|&&u| u == 0).take(3).count() > 2 {
+                return None;
+            }
+            if units.last().is_some_and(|u| (0xd800..=0xdbff).contains(u))
+                && tail.get(..2).is_some_and(|p| (0xdc00..=0xdfff).contains(&unit(p)))
+            {
+                units.pop(); // a valid pair, but its second half is beyond the requested prefix
+            }
+            let mut text = String::from_utf16_lossy(&units);
+            if rest.len() % 2 != 0 {
+                text.push(char::REPLACEMENT_CHARACTER); // incomplete code unit at EOF (TEXT_LIMIT is even)
+            }
+            text
+        }
+        _ => {
+            if buf.iter().take(4096).filter(|&&b| b == 0).take(3).count() > 2 {
+                return None;
+            }
+            rf_win::encoding::decode_text(buf.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(buf))
+        }
+    };
     Some(s.lines().take(400).collect::<Vec<_>>().join("\n"))
+}
+
+#[cfg(test)]
+mod text_head_tests {
+    use super::{TEXT_LIMIT, decode_text_head};
+
+    fn utf16(text: &str, little: bool) -> Vec<u8> {
+        std::iter::once(0xfeff).chain(text.encode_utf16())
+            .flat_map(|u| if little { u.to_le_bytes() } else { u.to_be_bytes() }).collect()
+    }
+
+    #[test]
+    fn utf16_notes_use_the_same_line_limit_and_binary_guard() {
+        for little in [true, false] {
+            assert_eq!(decode_text_head(&utf16("Alpha\r\nΩ 😀", little)).as_deref(), Some("Alpha\nΩ 😀"));
+            assert_eq!(decode_text_head(&utf16(&"x\n".repeat(450), little)).unwrap().lines().count(), 400);
+            assert!(decode_text_head(&utf16("a\0\0\0data", little)).is_none());
+        }
+        assert!(decode_text_head(b"\0a\0b\0c").is_none());
+        assert_eq!(decode_text_head(b"\xef\xbb\xbfplain").as_deref(), Some("plain"));
+    }
+
+    #[test]
+    fn utf32_boms_are_not_utf16_or_ansi() {
+        assert!(decode_text_head(&[0xff, 0xfe, 0, 0, b'A', 0, 0, 0]).is_none());
+        assert!(decode_text_head(&[0, 0, 0xfe, 0xff, 0, 0, 0, b'A']).is_none());
+    }
+
+    #[test]
+    fn partial_code_units_and_invalid_surrogates_at_eof_remain_visible() {
+        for little in [true, false] {
+            let bytes = |u: u16| if little { u.to_le_bytes() } else { u.to_be_bytes() };
+            for ending in [vec![0x41], bytes(0xd800).to_vec(), bytes(0xdc00).to_vec()] {
+                let mut note = utf16("A", little);
+                note.extend(ending);
+                assert_eq!(decode_text_head(&note).as_deref(), Some("A�"));
+            }
+            let prefix = "x".repeat(TEXT_LIMIT / 2 - 2);
+            let mut note = utf16(&prefix, little);
+            note.extend(bytes(0xd83d));
+            assert_eq!(note.len(), TEXT_LIMIT);
+            let invalid = prefix.clone() + "�";
+            assert_eq!(decode_text_head(&note).as_deref(), Some(invalid.as_str())); // exact EOF
+            let last = note.len();
+            note.extend(bytes(b'A' as u16));
+            assert_eq!(decode_text_head(&note).as_deref(), Some(invalid.as_str())); // not a pair
+            note.truncate(last);
+            note.extend(bytes(0xde00));
+            assert_eq!(decode_text_head(&note).as_deref(), Some(prefix.as_str())); // valid pair split by cap
+        }
+    }
 }
 
 /// Archive contents / shortcut target block of the pane.

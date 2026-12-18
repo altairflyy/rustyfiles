@@ -49,30 +49,51 @@ pub fn has_feed() -> bool {
     !STATE.read().urls.is_empty()
 }
 
-/// The events of `from..=to` (the panel's grid, or one day), at the PC's own offset from UTC.
-pub fn events(from: rf_win::dock::calendar::Date, to: rf_win::dock::calendar::Date) -> Vec<Occurrence> {
-    let (Some(from), Some(to)) = (naive(from), naive(to)) else { return Vec::new() };
-    let offset = chrono::Local::now().offset().local_minus_utc() / 60;
-    let st = STATE.read();
-    if st.urls.is_empty() {
-        return Vec::new();
-    }
-    merge(st.feeds.iter().map(|events| ical::occurrences(events, from, to, offset)).collect())
+/// A shared occurrence is shown once, but keeps all the feeds that published it, in settings order.
+pub(super) struct SourcedEvent {
+    pub event: Occurrence,
+    pub sources: Vec<usize>,
 }
 
-/// The occurrences of several feeds as one list: in order of day and time, and one both feeds carry (a shared holiday) shown once.
-fn merge(lists: Vec<Vec<Occurrence>>) -> Vec<Occurrence> {
-    let mut out = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for list in lists {
-        for o in list {
-            if seen.insert((o.day, o.time, o.summary.clone(), o.location.clone())) {
-                out.push(o);
+/// Return the number of configured feeds along with this range's events so that their markers refer to the same snapshot.
+pub(super) fn events(from: rf_win::dock::calendar::Date, to: rf_win::dock::calendar::Date) -> (usize, Vec<SourcedEvent>) {
+    let (Some(from), Some(to)) = (naive(from), naive(to)) else { return (0, Vec::new()) };
+    let offset = chrono::Local::now().offset().local_minus_utc() / 60;
+    let st = STATE.read();
+    (st.feeds.len(), merge(st.feeds.iter().map(|events| ical::occurrences(events, from, to, offset)).collect()))
+}
+
+fn merge(lists: Vec<Vec<Occurrence>>) -> Vec<SourcedEvent> {
+    let mut out: Vec<SourcedEvent> = Vec::new();
+    let mut seen = std::collections::HashMap::new();
+    for (source, list) in lists.into_iter().enumerate() {
+        for event in list {
+            let key = (event.day, event.time, event.summary.clone(), event.location.clone());
+            match seen.entry(key) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(out.len());
+                    out.push(SourcedEvent { event, sources: vec![source] });
+                }
+                std::collections::hash_map::Entry::Occupied(slot) => {
+                    let sources = &mut out[*slot.get()].sources;
+                    if sources.last() != Some(&source) {
+                        sources.push(source);
+                    }
+                }
             }
         }
     }
-    out.sort_by(|a, b| (a.day, a.time.is_some(), a.time).cmp(&(b.day, b.time.is_some(), b.time)));
+    out.sort_by_key(|row| (row.event.day, row.event.time));
     out
+}
+
+/// One set of source markers per calendar day; two events in the same feed make just one dot.
+pub(super) fn day_sources(events: &[SourcedEvent]) -> std::collections::HashMap<chrono::NaiveDate, std::collections::BTreeSet<usize>> {
+    let mut days = std::collections::HashMap::<_, std::collections::BTreeSet<usize>>::new();
+    for row in events {
+        days.entry(row.event.day).or_default().extend(row.sources.iter().copied());
+    }
+    days
 }
 
 fn naive(d: rf_win::dock::calendar::Date) -> Option<chrono::NaiveDate> {
@@ -225,10 +246,14 @@ mod tests {
         let holidays = vec![occ(16, None, "Winter holiday", ""), occ(16, Some(10), "Dentist appointment", "Clinic")];
         let merged = merge(vec![personal, holidays]);
         assert_eq!(
-            merged.iter().map(|o| o.summary.as_str()).collect::<Vec<_>>(),
+            merged.iter().map(|o| o.event.summary.as_str()).collect::<Vec<_>>(),
             ["Winter holiday", "Dentist appointment", "Team lunch"],
             "all-day first, then by time, the shared event once"
         );
+        assert_eq!(merged[1].sources, [0, 1], "the shared event keeps both sources");
+        let days = super::day_sources(&merged);
+        assert_eq!(days[&merged[0].event.day].iter().copied().collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(days[&merged[2].event.day].iter().copied().collect::<Vec<_>>(), [0]);
         assert!(merge(Vec::new()).is_empty());
         assert_eq!(merge(vec![Vec::new(), vec![occ(16, None, "Winter holiday", "")]]).len(), 1, "an empty feed does not hide the others");
     }
