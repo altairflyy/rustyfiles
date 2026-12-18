@@ -857,6 +857,8 @@ pub enum FolderEvent {
     SftpQuestion(rf_win::sftp::Question),
     /// Open/Save dialog: files were opened (double click, Enter): they are the answer.
     Picked(Vec<PathBuf>),
+    /// Open/Save dialog: text was pasted over the list (a copied path or name): it belongs in the file name box (issue 3832).
+    PickerText(String),
     /// Settings → "Typing filters this folder": a letter typed in the list opens the filter bar with it (issue 106).
     StartFilter(String),
     /// Typing in the list with "Typing in a folder" set to the search box: the first letters, for the box.
@@ -8421,6 +8423,11 @@ impl FolderView {
         if self.renamed.take().is_some() {
             cx.notify();
         }
+    }
+
+    /// Whether this view is the list of an Open/Save window.
+    pub(crate) fn is_picking(&self) -> bool {
+        self.picking
     }
 
     /// Open/Save dialog mode: which files show (patterns like "*.txt;*.md", empty = all; none
