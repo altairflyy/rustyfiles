@@ -235,9 +235,22 @@ pub fn sync_start_entries() {
     }
 }
 
+pub(crate) fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+pub(crate) fn is_https_url(url: &str) -> bool {
+    url.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+}
+
+#[cfg(test)]
+fn is_test_loopback_http(url: &str) -> bool {
+    url.starts_with("http://127.0.0.1:") || url.starts_with("http://[::1]:")
+}
+
 pub(crate) fn dir_of(id: &str) -> Option<PathBuf> {
     // (an id from the list becomes a folder name: only plain names)
-    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+    if !valid_id(id) {
         return None;
     }
     let new = root()?.join(id);
@@ -511,8 +524,9 @@ pub(crate) fn read_source(from: &str) -> Result<Vec<u8>, String> {
 
 /// [`read_source`] with its own size limit. A list longer than the limit is an error that says so: it was cut at the limit before,
 /// and the store's theme list (1.17 MB) came out as "EOF while parsing a string".
+/// Production builds require `https://` to prevent cleartext MITM and local/UNC (`File::open`) SMB/NTLM leaks.
 pub(crate) fn read_source_max(from: &str, max: u64) -> Result<Vec<u8>, String> {
-    if from.starts_with("http://") || from.starts_with("https://") {
+    if is_https_url(from) {
         let resp = agent().get(from).call().map_err(|e| e.to_string())?;
         if resp.status().as_u16() != 200 {
             return Err(format!("HTTP {}", resp.status().as_u16()));
@@ -524,23 +538,35 @@ pub(crate) fn read_source_max(from: &str, max: u64) -> Result<Vec<u8>, String> {
         }
         Ok(v)
     } else {
-        std::fs::read(from).map_err(|e| format!("{from}: {e}"))
+        #[cfg(test)]
+        if !from.starts_with("http://") {
+            return std::fs::read(from).map_err(|e| format!("{from}: {e}"));
+        }
+        Err("only https:// URLs are allowed".into())
     }
 }
+
+/// Hard ceiling when the remote manifest omits the expected download size (`total == 0`).
+const MAX_UNKNOWN_DOWNLOAD: u64 = 512 * 1024 * 1024;
 
 /// Where a download is written: the file, the hash of what is in it and how much that is.
 struct Sink<'a> {
     out: std::fs::File,
     hash: Sha256,
     done: u64,
+    limit: u64,
     progress: &'a dyn Fn(u64),
 }
 
 impl Sink<'_> {
     fn take(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let next = self.done.checked_add(bytes.len() as u64).ok_or_else(|| "download size overflow".to_string())?;
+        if next > self.limit {
+            return Err(format!("the download exceeded the {} byte limit", self.limit));
+        }
         std::io::Write::write_all(&mut self.out, bytes).map_err(|e| e.to_string())?;
         self.hash.update(bytes);
-        self.done += bytes.len() as u64;
+        self.done = next;
         (self.progress)(self.done);
         Ok(())
     }
@@ -611,41 +637,56 @@ pub(crate) fn download(url: &str, to: &Path, total: u64, progress: &dyn Fn(u64),
 
 /// [`download`] with the time one request may take (the tests use a short one).
 fn download_within(body_limit: std::time::Duration, url: &str, to: &Path, total: u64, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool) -> Result<String, String> {
-    let out = std::fs::File::create(to).map_err(|e| format!("{}: {e}", to.display()))?;
-    let mut sink = Sink { out, hash: Sha256::new(), done: 0, progress };
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
-        let mut reader = std::fs::File::open(url).map_err(|e| format!("{url}: {e}"))?;
-        let mut buf = vec![0u8; 256 * 1024];
-        loop {
-            if cancelled() {
-                return Err("cancelled".into());
-            }
-            let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
-            if n == 0 {
-                break;
-            }
-            sink.take(&buf[..n])?;
-        }
-    } else {
-        let mut dry = 0u32;
-        while total == 0 || sink.done < total {
-            let before = sink.done;
-            let why = match fetch(url, &mut sink, body_limit, cancelled)? {
-                Got::All if total == 0 || sink.done >= total => break,
-                Got::All => "the connection closed before the file was complete".to_string(),
-                Got::Cut(e) => e,
-            };
-            if sink.done > before {
-                dry = 0;
-            } else {
-                dry += 1;
-                if dry >= DRY_TRIES {
-                    return Err(why);
+    download_within_cap(body_limit, url, to, total, MAX_UNKNOWN_DOWNLOAD, progress, cancelled)
+}
+
+fn download_within_cap(body_limit: std::time::Duration, url: &str, to: &Path, total: u64, unknown_cap: u64, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool) -> Result<String, String> {
+    let is_remote = is_https_url(url);
+    #[cfg(test)]
+    let is_remote = is_remote || is_test_loopback_http(url);
+    if !is_remote {
+        #[cfg(test)]
+        if !url.starts_with("http://") {
+            let out = std::fs::File::create(to).map_err(|e| format!("{}: {e}", to.display()))?;
+            let limit = if total > 0 { total } else { unknown_cap };
+            let mut sink = Sink { out, hash: Sha256::new(), done: 0, limit, progress };
+            let mut reader = std::fs::File::open(url).map_err(|e| format!("{url}: {e}"))?;
+            let mut buf = vec![0u8; 256 * 1024];
+            loop {
+                if cancelled() {
+                    return Err("cancelled".into());
                 }
-                std::thread::sleep(std::time::Duration::from_millis(400 * u64::from(dry)));
+                let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
+                if n == 0 {
+                    break;
+                }
+                sink.take(&buf[..n])?;
             }
-            log::info!("add-on download: broke off at {} of {total} bytes ({why}); asking for the rest", sink.done);
+            return Ok(sink.hash.finalize().iter().map(|b| format!("{b:02x}")).collect());
         }
+        return Err("only https:// URLs are allowed".into());
+    }
+    let out = std::fs::File::create(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    let limit = if total > 0 { total } else { unknown_cap };
+    let mut sink = Sink { out, hash: Sha256::new(), done: 0, limit, progress };
+    let mut dry = 0u32;
+    while total == 0 || sink.done < total {
+        let before = sink.done;
+        let why = match fetch(url, &mut sink, body_limit, cancelled)? {
+            Got::All if total == 0 || sink.done >= total => break,
+            Got::All => "the connection closed before the file was complete".to_string(),
+            Got::Cut(e) => e,
+        };
+        if sink.done > before {
+            dry = 0;
+        } else {
+            dry += 1;
+            if dry >= DRY_TRIES {
+                return Err(why);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(400 * u64::from(dry)));
+        }
+        log::info!("add-on download: broke off at {} of {total} bytes ({why}); asking for the rest", sink.done);
     }
     Ok(sink.hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
@@ -1095,5 +1136,34 @@ mod tests {
         assert_eq!(a.screenshots.len(), 2);
         let old: Manifest = serde_json::from_str(r#"{"addons":[{"id":"x","name":"X","version":"1.0.0","license":"MIT","source":""}]}"#).unwrap();
         assert!(old.addons[0].summary.is_none() && old.addons[0].screenshots.is_empty());
+    }
+
+    #[test]
+    fn valid_id_rejects_traversal_and_special_chars() {
+        assert!(valid_id("hypertask"));
+        assert!(valid_id("my_addon-2"));
+        for bad in ["", "../evil", r"..\evil", "a/b", r"a\b", "c:evil", ".", "..", "id with space"] {
+            assert!(!valid_id(bad), "{bad:?} must be rejected");
+        }
+        assert!(!valid_id(&"a".repeat(65)));
+    }
+
+    #[test]
+    fn read_source_and_download_reject_cleartext_http() {
+        assert!(read_source_max("http://example.org/addons.json", 1024).is_err());
+        let to = scratch_file("reject-http");
+        let err = download_within(std::time::Duration::from_secs(1), "http://example.org/a.zip", &to, 10, &|_| {}, &|| false).unwrap_err();
+        assert!(err.contains("https://"), "{err}");
+        let _ = std::fs::remove_file(&to);
+    }
+
+    #[test]
+    fn download_enforces_cap_when_total_is_zero() {
+        let body = vec![b'x'; 4096];
+        let (url, _) = breaking_server(body, usize::MAX, true);
+        let to = scratch_file("cap-zero");
+        let err = download_within_cap(std::time::Duration::from_secs(2), &url, &to, 0, 1024, &|_| {}, &|| false).unwrap_err();
+        assert!(err.contains("limit"), "{err}");
+        let _ = std::fs::remove_file(&to);
     }
 }

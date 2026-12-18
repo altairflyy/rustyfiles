@@ -194,7 +194,7 @@ fn pack_root(name: &str) -> Option<PathBuf> {
 }
 
 fn pack_root_in(root: Option<PathBuf>, name: &str) -> Option<PathBuf> {
-    if name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
+    if name.is_empty() || name.contains(['/', '\\', ':']) || name == "." || name == ".." {
         return None;
     }
     root.map(|d| d.join(name)).filter(|p| p.join("index.theme").is_file())
@@ -901,7 +901,7 @@ mod tests {
         std::fs::create_dir_all(root.join("Valid")).unwrap();
         std::fs::write(root.join("Valid/index.theme"), "[Icon Theme]\nName=Valid\n").unwrap();
         assert_eq!(pack_root_in(Some(root.clone()), "Valid"), Some(root.join("Valid")));
-        for bad in ["", ".", "..", "Valid/Sub", r"Valid\Sub", "/abs", r"C:\abs", "Missing"] {
+        for bad in ["", ".", "..", "Valid/Sub", r"Valid\Sub", "/abs", r"C:\abs", "C:evil", "foo:bar", "Missing"] {
             assert_eq!(pack_root_in(Some(root.clone()), bad), None, "{bad} must not be a pack");
         }
         std::fs::remove_dir_all(root).ok();

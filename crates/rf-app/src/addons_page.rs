@@ -724,6 +724,9 @@ fn logo(info: &AddonInfo, cx: &mut App) -> Option<Arc<RenderImage>> {
 
 /// Where an add-on's logo is kept: beside the add-ons, by its id and the address's kind of file.
 fn logo_path(id: &str, url: &str) -> Option<std::path::PathBuf> {
+    if !addons::valid_id(id) {
+        return None;
+    }
     let ext = url.rsplit('.').next().filter(|e| matches!(e.to_ascii_lowercase().as_str(), "png" | "ico" | "svg")).unwrap_or("png");
     Some(addons::root()?.join("logos").join(format!("{id}.{}", ext.to_ascii_lowercase())))
 }
