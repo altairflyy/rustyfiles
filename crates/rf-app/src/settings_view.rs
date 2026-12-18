@@ -403,6 +403,7 @@ const SEARCH_WORDS: &[(&str, &str)] = &[
     ("Windows kabuğu olarak rustyfiles (deneysel)", "shell explorer.exe replace explorer desktop taskbar start menu kabuk masaüstü görev çubuğu başlat"),
     ("Pencere kapatılınca arka planda çalışmaya devam et", "background tray fast start win+e speed arka plan tepsi hızlı açılış"),
     ("Windows başladığında rustyfiles'ı aç", "startup autostart boot sign in başlangıç otomatik başlat açılış"),
+    ("Ses simgesine sağ tık menüyü açsın", "sound volume right click menu output devices speakers mixer ses sağ tık menü çıkış aygıtı hoparlör karıştırıcı"),
     ("Yeniden başlat ve kapat sormadan çalışsın", "shutdown power confirm confirmation restart yeniden başlat kapat onay"),
 ];
 

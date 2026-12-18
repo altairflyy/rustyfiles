@@ -1867,6 +1867,9 @@ pub struct Settings {
     /// level and the programs that play on it, as EarTrumpet's flyout) instead of with nothing opened out (off). Only with our own
     /// control centre; the wheel over the symbol is the system's volume either way.
     pub dock_volume_mixer: bool,
+    /// A right click on the dock's volume symbol opens its menu (sound settings, volume mixer, hide this icon, dock settings), as
+    /// the network symbol's does (off). Off: the released behaviour, the output devices at once. The left click is the same either way.
+    pub dock_volume_right_click_menu: bool,
     /// The parts of our control centre the user hid (Settings > Dock): names of `dock::cc_model::PARTS` (a tile, a card, the row of
     /// quick buttons) and of single quick buttons (`Quick::key`). Empty: everything the machine has is shown.
     pub dock_cc_hidden: Vec<String>,
@@ -2558,6 +2561,7 @@ impl Default for Settings {
             dock_own_control_centre: true,
             dock_volume_preview_sound: false,
             dock_volume_mixer: false,
+            dock_volume_right_click_menu: false,
             dock_cc_hidden: Vec::new(),
             dock_own_calendar: true,
             dock_own_notifications: true,
@@ -4451,6 +4455,18 @@ mod dock_tests {
         let back = Settings::parse_lenient(&toml::to_string_pretty(&on).unwrap()).unwrap();
         assert!(back.dock_volume_mixer, "on survives a save and a load");
         assert!(!Settings::parse_lenient("dock_volume_mixer = \"yes\"\n").unwrap().dock_volume_mixer, "a wrong value falls back to the default");
+    }
+
+    /// The volume symbol's right click keeps the released behaviour unless the menu is asked for: off by default and for a file
+    /// from before it.
+    #[test]
+    fn the_volume_right_click_menu_is_off_unless_asked_for() {
+        assert!(!Settings::default().dock_volume_right_click_menu);
+        assert!(!Settings::parse_lenient("theme = \"dark\"\n").unwrap().dock_volume_right_click_menu, "a file from before it: off");
+        let on = Settings { dock_volume_right_click_menu: true, ..Default::default() };
+        let back = Settings::parse_lenient(&toml::to_string_pretty(&on).unwrap()).unwrap();
+        assert!(back.dock_volume_right_click_menu, "on survives a save and a load");
+        assert!(!Settings::parse_lenient("dock_volume_right_click_menu = \"yes\"\n").unwrap().dock_volume_right_click_menu, "a wrong value falls back to the default");
     }
 
     #[test]
