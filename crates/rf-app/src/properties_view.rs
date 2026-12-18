@@ -2536,8 +2536,8 @@ impl Render for PropsView {
 #[cfg(test)]
 mod tests {
     use super::{
-        ARCHIVE, AtomicBool, Lock, NOT_INDEXED, Path, READONLY, attrs_from, breakable, is_pe, is_root, merge_attrs, signable, title_bar_content_width,
-        unbreakable, walk,
+        ARCHIVE, AtomicBool, Lock, NOT_INDEXED, Path, READONLY, admin_box, admin_click, attrs_from, breakable, is_pe, is_root, merge_attrs, signable,
+        title_bar_content_width, unbreakable, walk,
     };
 
     #[test]
