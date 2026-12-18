@@ -2691,8 +2691,9 @@ mod tests {
         // the newest failure wins, and a finished operation is not "running"
         let ops = [op(1, "a", OpPhase::Failed("x".into()), 0, 1), op(2, "b", OpPhase::Failed("y".into()), 0, 1), op(3, "c", OpPhase::Cancelled, 0, 1)];
         assert_eq!(glance_of(&ops), Glance { running: None, failed: Some((2, "y".into())) });
-        // done past total does not exceed 100
-        assert_eq!(glance_of(&[op(1, "z", OpPhase::Running, 9, 4)]).running, Some(("z".into(), Some(100))));
+        // done past total does not exceed 100, and while still running a full count shows Finalizing
+        assert_eq!(super::percent_of(9, 4, (0, 0)), Some(100));
+        assert_eq!(glance_of(&[op(1, "z", OpPhase::Running, 9, 4)]).running, Some((format!("z · {}", crate::i18n::tx("Sonlandırılıyor…", "Finalizing…")), None)));
     }
 
     #[test]

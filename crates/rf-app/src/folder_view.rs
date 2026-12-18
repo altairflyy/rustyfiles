@@ -12797,9 +12797,9 @@ fn open_regular_file_in_background(path: PathBuf, key: SortKey, ascending: bool)
         let own = !rf_win::ftp::is_remote(&path);
         let path = if !own {
             let name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
-            // (an SFTP server's name may be one Windows reads as a device, CON, or cuts short, `a.`: such a file is not opened)
-            if rf_win::sftp::is_sftp(&path) && !rf_win::sftp::local_name_ok(&name.to_string_lossy()) {
-                log::warn!("sftp open {path:?}: the name cannot be a file's name on Windows");
+            // (a remote server's name may be one Windows reads as a device, CON/COM¹, or cuts short, `a.`: such a file is not opened)
+            if !rf_win::sftp::local_name_ok(&name.to_string_lossy()) {
+                log::warn!("remote open {path:?}: the name cannot be a file's name on Windows");
                 return;
             }
             let dir = std::env::temp_dir().join("rustyfiles-ftp");

@@ -423,9 +423,10 @@ fn safe_name(name: &str) -> bool {
 pub fn local_name_ok(name: &str) -> bool {
     const DEVICES: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
     let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
-    let numbered = (stem.starts_with("COM") || stem.starts_with("LPT"))
-        && stem.len() == 4
-        && stem[3..].chars().all(|c| c.is_ascii_digit() || "¹²³".contains(c));
+    let numbered = (stem.starts_with("COM") || stem.starts_with("LPT")) && {
+        let mut tail = stem.chars().skip(3);
+        tail.next().is_some_and(|c| ('1'..='9').contains(&c) || "¹²³".contains(c)) && tail.next().is_none()
+    };
     safe_name(name)
         && !name.ends_with(['.', ' '])
         && !name.chars().any(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*'))
@@ -1010,5 +1011,15 @@ mod tests {
         delete(&rw, true).expect("delete a folder with all it holds");
         assert!(!names(base).contains(&"rw".to_string()));
         let _ = std::fs::remove_dir_all(&local);
+    }
+
+    #[test]
+    fn local_name_ok_rejects_reserved_superscript_devices_and_invalid_chars() {
+        for ok in ["report.pdf", "COM0.txt", "COM⁴.txt", "my file"] {
+            assert!(local_name_ok(ok), "expected {ok:?} to be allowed");
+        }
+        for bad in ["", ".", "..", "CON", "nul.txt", "COM1", "COM¹", "com².tar.gz", "LPT³.txt", "foo.", "foo ", "a<b", "a|b", "a:b"] {
+            assert!(!local_name_ok(bad), "expected {bad:?} to be rejected");
+        }
     }
 }

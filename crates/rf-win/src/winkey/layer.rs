@@ -364,12 +364,14 @@ impl KeyLayer {
                 self.physical_alt &= !bit;
                 if self.physical_alt == 0 {
                     self.native_alt_tab = false;
+                    self.given_up = false;
                 }
             }
         } else if k.down && !k.late && k.flags & LLKHF_ALTDOWN == 0 {
             // Recover an unobserved release on the next physical event that has no Alt context.
             self.physical_alt = 0;
             self.native_alt_tab = false;
+            self.given_up = false;
         }
     }
 

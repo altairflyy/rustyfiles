@@ -200,22 +200,8 @@ pub fn make_dir(dir_url: &str, name: &str) -> std::io::Result<()> {
 }
 
 fn safe_leaf_name(name: &str) -> std::io::Result<&str> {
-    if name.is_empty()
-        || name == "."
-        || name == ".."
-        || name.ends_with(['.', ' '])
-        || name.chars().any(|c| matches!(c, '/' | '\\' | ':') || c.is_control())
-    {
+    if !crate::sftp::local_name_ok(name) {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("unsafe FTP entry name: {name:?}")));
-    }
-    let stem = name.split('.').next().unwrap_or(name);
-    if matches!(
-        stem.to_ascii_uppercase().as_str(),
-        "CON" | "PRN" | "AUX" | "NUL"
-            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
-            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
-    ) {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("reserved FTP entry name: {name:?}")));
     }
     Ok(name)
 }
@@ -385,7 +371,7 @@ mod tests {
     fn safe_leaf_name_rejects_traversal_and_reserved_names() {
         assert_eq!(safe_leaf_name("report.pdf").unwrap(), "report.pdf");
         assert_eq!(safe_leaf_name("my folder").unwrap(), "my folder");
-        for bad in ["", ".", "..", "a/b", r"a\b", r"..\..\evil", "C:evil", "CON", "nul.txt", "foo.", "foo ", "a\0b"] {
+        for bad in ["", ".", "..", "a/b", r"a\b", r"..\..\evil", "C:evil", "CON", "nul.txt", "COM¹", "lpt³.txt", "a<b", "a|b", "foo.", "foo ", "a\0b"] {
             assert!(safe_leaf_name(bad).is_err(), "expected {bad:?} to be rejected");
         }
     }

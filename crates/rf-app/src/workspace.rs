@@ -10305,9 +10305,11 @@ fn tab_path_shown(path: &str, budget: f32, measure: impl Fn(&str) -> f32) -> Str
         }
     }
 
+    let rooted_prefix = (!root.is_empty() && measure(&format!("{root}…")) * 2. <= budget).then(|| format!("{root}…"));
+    let prefix = rooted_prefix.as_deref().unwrap_or("…");
     let mut best = String::new();
     for (i, _) in tail.grapheme_indices(true).rev() {
-        let candidate = mark(&tail[i..]);
+        let candidate = format!("{prefix}{}", &tail[i..]);
         if !fits(&candidate) {
             break;
         }
