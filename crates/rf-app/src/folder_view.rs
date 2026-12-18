@@ -2086,9 +2086,14 @@ impl FolderView {
             let s = cx.global::<crate::settings::Settings>();
             (s.folders_first, !s.folders_first && s.files_first)
         };
+        let mut sync_layout = cx.global::<crate::settings::Settings>().sync_layout;
         cx.observe_global::<crate::settings::Settings>(move |this, cx| {
             let s = cx.global::<crate::settings::Settings>();
+            let shared = s.sync_layout;
             let sizes = (s.default_row_size, s.default_grid_size);
+            if std::mem::replace(&mut sync_layout, shared) != shared {
+                this.reload_column_prefs(shared, cx);
+            }
             let before = std::mem::replace(&mut default_sizes, sizes);
             if sizes != before {
                 this.default_sizes_changed(before, sizes, cx);
@@ -4917,12 +4922,8 @@ impl FolderView {
 
     fn apply_folder_layout_inner(&mut self, cx: &mut Context<Self>) {
         self.pending_layout_properties = None;
-        // the folder's own Details columns, when it keeps its own layout (issues 755, 1084)
-        self.own_cols = (!cx.global::<crate::settings::Settings>().sync_layout)
-            .then(|| own_layout_key(self.location()))
-            .flatten()
-            .and_then(|p| crate::layouts::columns(&p, cx));
         let s = cx.global::<crate::settings::Settings>().clone();
+        self.reload_column_prefs(s.sync_layout, cx);
         let first = !std::mem::replace(&mut self.layout_seeded, true);
         if s.sync_layout {
             // the tab keeps its own from folder to folder; a new tab (and every tab at a start) begins with the shared one
@@ -9126,6 +9127,14 @@ impl FolderView {
             .children(self.props_header_cells(p, cx))))
             // (the room left over, once the Name column has a width of its own)
             .when(self.name_fixed(cx).is_some(), |d| d.child(div().flex_1()))
+    }
+
+    /// Refresh the cached Details columns on folder entry or when Settings changes their scope.
+    fn reload_column_prefs(&mut self, shared: bool, cx: &mut App) {
+        self.own_cols = (!shared)
+            .then(|| own_layout_key(self.location()))
+            .flatten()
+            .and_then(|p| crate::layouts::columns(&p, cx));
     }
 
     /// A header dropped on another: the dragged column takes that one's place, and the order is kept in Settings.
