@@ -1852,11 +1852,17 @@ pub struct FolderView {
     home_groups: Vec<HomeGroup>,
     /// Where the arrow keys left `home_selected` (group, tile): the same folder can be on Home twice (pinned and recent).
     home_at: Option<(usize, usize)>,
+    /// The same as `home_at` in the terms the tiles are drawn in: (the section's `HomeGroup::kind`, the tile in it). A tile is told by
+    /// it, not by its path, so that a folder that is on Home twice (a drive and its recent entry) lights up, and is scrolled to, once.
+    /// Only the keys set it (a click clears it: the path alone says what was clicked).
+    home_tile: Option<(u8, usize)>,
     /// Home's scrolling page, tracked so the scrollbar can follow it and an arrow key can bring the selected tile into view.
     home_scroll: ScrollHandle,
     /// An arrow key moved the Home selection and its tile is not yet brought into view: `Some(true)` when the tile is in the first row
     /// of the first group (then the page goes to its very top, so the section title shows too). `home_reveal_probe` acts on it.
     home_reveal: Option<bool>,
+    /// How tall the selected tile was when last drawn: PageUp and PageDown count the rows of a page with it.
+    home_tile_h: f32,
     /// Home's Recent filters: created within (any / a day / a week / a month) and size bucket.
     recent_when: RecentWhen,
     recent_size: RecentSize,
@@ -2318,8 +2324,10 @@ impl FolderView {
             home_selected: None,
             home_groups: Vec::new(),
             home_at: None,
+            home_tile: None,
             home_scroll: ScrollHandle::new(),
             home_reveal: None,
+            home_tile_h: 0.,
             recent_when: RecentWhen::Any,
             recent_size: RecentSize::Any,
             recent_sort: RecentSort::Opened,
@@ -10733,6 +10741,7 @@ impl FolderView {
     fn home_tile_click(&mut self, path: PathBuf, ev: &ClickEvent, cx: &mut Context<Self>) {
         let single = home_tile_opens_on_single_click(cx.global::<crate::settings::Settings>().single_click);
         self.home_reveal = None;
+        self.home_tile = None;
         if !self.picking && !single && ev.click_count() < 2 {
             self.home_selected = Some(path);
             cx.notify();
@@ -10753,15 +10762,22 @@ impl FolderView {
             self.home_groups.iter().enumerate().find_map(|(gi, g)| g.items.iter().position(|(p, _)| p == sel).map(|i| (gi, i)))
         });
         let shape: Vec<(usize, usize)> = self.home_groups.iter().map(|g| (g.cols, g.items.len())).collect();
-        if let Some(next) = home_step(&shape, at, step) {
-            self.home_at = Some(next);
-            self.home_selected = item(&self.home_groups, next);
-            // The page scrolls to the new tile once it is drawn and its place is known (`home_reveal_probe`).
-            let first = shape.iter().position(|&(_, len)| len > 0);
-            self.home_reveal = Some(first == Some(next.0) && next.1 < shape[next.0].0.max(1));
-            cx.notify();
+        let rows = home_page_rows(f32::from(self.home_scroll.bounds().size.height), self.home_tile_h);
+        if let Some(next) = home_jump(&shape, at, step, rows) {
+            self.home_select(next, cx);
         }
         true
+    }
+
+    /// Selects the tile `at` (group, tile) on Home; the page scrolls to it once it is drawn and its place is known
+    /// (`home_reveal_probe`).
+    fn home_select(&mut self, at: (usize, usize), cx: &mut Context<Self>) {
+        self.home_at = Some(at);
+        self.home_tile = self.home_groups.get(at.0).map(|g| (g.kind, at.1));
+        self.home_selected = self.home_groups.get(at.0).and_then(|g| g.items.get(at.1)).map(|(p, _)| p.clone());
+        let first = self.home_groups.iter().position(|g| !g.items.is_empty());
+        self.home_reveal = Some(first == Some(at.0) && at.1 < self.home_groups[at.0].cols.max(1));
+        cx.notify();
     }
 
     /// Enter on Home (issue 2072): the selected tile opens as a double click opens it. False when not on Home or none is selected.
@@ -10898,7 +10914,12 @@ impl FolderView {
         let home_selected = self.home_selected.clone();
         let home_probe_view = cx.entity();
         // a tile that a click selected (`home_tile_click`)
-        let picked = move |path: &Path| home_selected.as_deref() == Some(path);
+        // the tile the keys left selected is told by (section, place in it), so that a folder on Home twice is lit, and scrolled to, once;
+        // after a click it is told by its path
+        let sel_tile = self.home_tile.filter(|&(kind, i)| {
+            self.home_groups.iter().find(|g| g.kind == kind).and_then(|g| g.items.get(i)).map(|(p, _)| p) == self.home_selected.as_ref()
+        });
+        let picked = move |kind: u8, i: usize, path: &Path| home_selected.as_deref() == Some(path) && sel_tile.is_none_or(|t| t == (kind, i));
         let card = |id: ElementId| {
             v_flex()
                 .id(id)
@@ -10963,7 +10984,7 @@ impl FolderView {
         // the tiles a click selects, in the order they are drawn, for the arrow keys (issue 2072)
         let mut nav: Vec<HomeGroup> = Vec::new();
         if shown("quick") {
-            nav.push(HomeGroup { cols: tile_cols(avail, 140., 220., 12.) as usize, items: pinned.iter().map(|f| (f.path.clone(), true)).collect() });
+            nav.push(HomeGroup { cols: tile_cols(avail, 140., 220., 12.) as usize, items: pinned.iter().map(|f| (f.path.clone(), true)).collect(), kind: 0 });
         }
         let mut pinned_grid = div().grid().grid_cols(tile_cols(avail, 140., 220., 12.)).gap_3();
         let labels = {
@@ -10991,7 +11012,7 @@ impl FolderView {
                 card(("pin", i).into())
                     .child(home_icon(picture.or(shell_icon), f.icon, 28., (!windows_file_explorer_theme).then_some(p.accent)))
                     .child(div().text_sm().child(labels[i].clone()))
-                    .when(picked(&path), |d| d.bg(p.selection).border_color(p.accent).child(home_reveal_probe(home_probe_view.clone())))
+                    .when(picked(0, i, &path), |d| d.bg(p.selection).border_color(p.accent).child(home_reveal_probe(home_probe_view.clone())))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.home_tile_click(path.clone(), ev, cx)))
                     // the sidebar's menu for the folder (Open in a new tab, Remove from the sidebar, …), as the drive tiles have it
                     // (a Discord report: Quick access items had no right-click menu)
@@ -11039,6 +11060,7 @@ impl FolderView {
             let bar_color = if frac > 0.9 { p.danger } else { p.accent };
             let menu_root = root.clone();
             drive_roots[slot].push((root.clone(), true));
+            let drive_tile = (slot as u8 + 1, drive_roots[slot].len() - 1);
             if drives_list {
                 let full: SharedString = crate::places::drive_name(&d).into();
                 let tip = full.clone();
@@ -11103,7 +11125,7 @@ impl FolderView {
                                 }))
                                 .child(Icon::new(L::ChartPie).size(px(14.)).text_color(p.text_secondary)),
                         )
-                        .when(picked(&root), |d| d.bg(p.selection).border_color(p.accent).child(home_reveal_probe(home_probe_view.clone())))
+                        .when(picked(drive_tile.0, drive_tile.1, &root), |d| d.bg(p.selection).border_color(p.accent).child(home_reveal_probe(home_probe_view.clone())))
                         .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.home_tile_click(root.clone(), ev, cx)))
                         .on_mouse_down(
                             MouseButton::Right,
@@ -11186,7 +11208,7 @@ impl FolderView {
                                     .child(Icon::new(L::ChartPie).size(px(16.)).text_color(p.text_secondary)),
                             ),
                     )
-                    .when(picked(&root), |d| d.bg(p.selection).border_color(p.accent).child(home_reveal_probe(home_probe_view.clone())))
+                    .when(picked(drive_tile.0, drive_tile.1, &root), |d| d.bg(p.selection).border_color(p.accent).child(home_reveal_probe(home_probe_view.clone())))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.home_tile_click(root.clone(), ev, cx)))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -11212,7 +11234,7 @@ impl FolderView {
                 }
                 if drives_list {
                     // one column, so the arrow keys go up and down the rows
-                    nav.push(HomeGroup { cols: 1, items: roots });
+                    nav.push(HomeGroup { cols: 1, items: roots, kind: drive_kind(key) });
                     let head = |text: &'static str, w: f32, end: bool| h_flex().w(px(w)).flex_shrink_0().when(end, |d| d.justify_end()).whitespace_nowrap().child(text);
                     let header = h_flex()
                         .h(px(28.))
@@ -11233,7 +11255,7 @@ impl FolderView {
                     drive_sections.push(v_flex().gap_2().child(section(title)).child(v_flex().max_w(px(table_w)).gap_0p5().child(header).children(cards)).into_any_element());
                     continue;
                 }
-                nav.push(HomeGroup { cols: tile_cols(avail, 240., 340., 12.) as usize, items: roots });
+                nav.push(HomeGroup { cols: tile_cols(avail, 240., 340., 12.) as usize, items: roots, kind: drive_kind(key) });
                 drive_sections.push(
                     v_flex().gap_4().child(section(title)).child(div().grid().grid_cols(tile_cols(avail, 240., 340., 12.)).gap_3().children(cards)).into_any_element(),
                 );
@@ -11278,7 +11300,7 @@ impl FolderView {
         let mut network_grid = div().grid().grid_cols(tile_cols(avail, 240., 340., 12.)).gap_3();
         let has_network = !network.is_empty() && shown("network");
         if has_network {
-            nav.push(HomeGroup { cols: tile_cols(avail, 240., 340., 12.) as usize, items: network.iter().map(|(_, t)| (t.clone(), true)).collect() });
+            nav.push(HomeGroup { cols: tile_cols(avail, 240., 340., 12.) as usize, items: network.iter().map(|(_, t)| (t.clone(), true)).collect(), kind: 4 });
         }
         for (i, (name, target)) in network.into_iter().enumerate() {
             let shown_target = target.to_string_lossy().into_owned();
@@ -11297,7 +11319,7 @@ impl FolderView {
                                     .child(div().text_xs().text_color(p.text_secondary).overflow_hidden().text_ellipsis().whitespace_nowrap().child(shown_target)),
                             ),
                     )
-                    .when(picked(&target), |d| d.bg(p.selection).border_color(p.accent).child(home_reveal_probe(home_probe_view.clone())))
+                    .when(picked(4, i, &target), |d| d.bg(p.selection).border_color(p.accent).child(home_reveal_probe(home_probe_view.clone())))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.home_tile_click(target.clone(), ev, cx))),
             );
         }
@@ -11310,7 +11332,7 @@ impl FolderView {
         let recent_filtered_out = has_any_recent && recent.is_empty();
         let has_devices = has_devices && shown("devices");
         if has_recent {
-            nav.push(HomeGroup { cols: 1, items: recent.iter().map(|r| (r.target.clone(), r.is_dir)).collect() });
+            nav.push(HomeGroup { cols: 1, items: recent.iter().map(|r| (r.target.clone(), r.is_dir)).collect(), kind: 5 });
         }
         self.home_groups = nav;
         let mut recent_list = v_flex().gap_0p5().max_w(px(900.));
@@ -11362,7 +11384,7 @@ impl FolderView {
             // folders under their Explorer name (Downloads → İndirilenler)
             let shown: String = if is_dir { rf_win::localized::label_if_known(&target).map_or_else(|| r.name.clone(), |l| l.to_string()) } else { r.name.clone() };
             let size_text: String = if is_dir { "—".into() } else { r.size.map(format::size).unwrap_or_default() };
-            let selected = self.home_selected.as_deref() == Some(target.as_path());
+            let selected = self.home_selected.as_deref() == Some(target.as_path()) && sel_tile.is_none_or(|t| t == (5, i));
             let checked = self.recent_selected.contains(&target);
             recent_list = recent_list.child(
                 h_flex()
@@ -11465,6 +11487,7 @@ impl FolderView {
                         cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
                             this.home_selected = Some(target.clone());
+                            this.home_tile = None;
                             cx.notify();
                             // Settings › "rustyfiles' menu on Recent items" (issue 594): its own menu, as on any item of a folder
                             if crate::settings::home_recent_own_menu() {
@@ -11536,6 +11559,7 @@ impl FolderView {
                         };
                         if !this.picking && !single && ev.click_count() < 2 {
                             this.home_selected = Some(target.clone());
+                            this.home_tile = None;
                             cx.notify();
                             return;
                         }
@@ -11839,6 +11863,17 @@ fn tile_cols(avail: f32, min: f32, max: f32, gap: f32) -> u16 {
 struct HomeGroup {
     cols: usize,
     items: Vec<(PathBuf, bool)>,
+    /// Which section it is (0 Quick Access, 1 to 3 the drives, 4 network places, 5 Recent): the same folder can be in two sections.
+    kind: u8,
+}
+
+/// The `HomeGroup::kind` of a drive section, by its key.
+fn drive_kind(key: &str) -> u8 {
+    match key {
+        "drives" | "drives_local" => 1,
+        "drives_removable" => 2,
+        _ => 3,
+    }
 }
 
 /// How far the page's scroll offset must move so the item `[top, bottom]` lies inside the viewport `[view_top, view_bottom]` with
@@ -11861,6 +11896,7 @@ fn home_reveal_probe(view: Entity<FolderView>) -> impl IntoElement {
     canvas(
         move |bounds, window, cx| {
             let moved = view.update(cx, |v, _| {
+                v.home_tile_h = f32::from(bounds.size.height);
                 let Some(to_top) = v.home_reveal.take() else { return false };
                 let (offset, area) = (v.home_scroll.offset(), v.home_scroll.bounds());
                 let y = if to_top {
@@ -11895,6 +11931,43 @@ enum HomeMove {
     Right,
     Up,
     Down,
+    /// Home: the first tile.
+    First,
+    /// End: the last tile.
+    Last,
+    /// Page Up and Page Down: a page of rows up or down.
+    PageUp,
+    PageDown,
+}
+
+/// Where Home, End, Page Up and Page Down go on Home, and the arrows (`home_step`): the first tile; the last; a page of `rows` rows up
+/// or down, by the same rule as the arrow key (the column kept where the row has it), stopping on the last or first row.
+fn home_jump(groups: &[(usize, usize)], at: Option<(usize, usize)>, step: HomeMove, rows: usize) -> Option<(usize, usize)> {
+    let filled = |g: usize| groups.get(g).is_some_and(|&(_, len)| len > 0);
+    match step {
+        HomeMove::First => (0..groups.len()).find(|&g| filled(g)).map(|g| (g, 0)),
+        HomeMove::Last => (0..groups.len()).rev().find(|&g| filled(g)).map(|g| (g, groups[g].1 - 1)),
+        HomeMove::PageDown | HomeMove::PageUp => {
+            let one = if step == HomeMove::PageDown { HomeMove::Down } else { HomeMove::Up };
+            let mut at = at;
+            for _ in 0..rows.max(1) {
+                let next = home_step(groups, at, one)?;
+                if Some(next) == at {
+                    break;
+                }
+                at = Some(next);
+            }
+            at
+        }
+        _ => home_step(groups, at, step),
+    }
+}
+
+/// How many rows Page Up and Page Down move on Home: what a view of `view_h` shows of tiles `tile_h` tall and a gap of 8 between,
+/// less one, so that the row the key left stays in sight; at least 1. (A tile not yet drawn: 56.) Pure.
+fn home_page_rows(view_h: f32, tile_h: f32) -> usize {
+    let pitch = if tile_h > 1. { tile_h } else { 56. } + 8.;
+    ((view_h / pitch).floor() as usize).saturating_sub(1).max(1)
 }
 
 /// Where an arrow key goes on Home (issue 2072), as in the grouped Grid (`grid_vertical`): Left and Right to the tile before or
@@ -11906,8 +11979,8 @@ fn home_step(groups: &[(usize, usize)], at: Option<(usize, usize)>, step: HomeMo
     let cols = |g: usize| groups[g].0.max(1);
     let Some((g, i)) = at.filter(|&(g, i)| filled(g) && i < groups[g].1) else {
         return match step {
-            HomeMove::Right | HomeMove::Down => (0..groups.len()).find(|&g| filled(g)).map(|g| (g, 0)),
-            HomeMove::Left | HomeMove::Up => (0..groups.len()).rev().find(|&g| filled(g)).map(|g| (g, groups[g].1 - 1)),
+            HomeMove::Right | HomeMove::Down | HomeMove::First | HomeMove::PageDown => (0..groups.len()).find(|&g| filled(g)).map(|g| (g, 0)),
+            HomeMove::Left | HomeMove::Up | HomeMove::Last | HomeMove::PageUp => (0..groups.len()).rev().find(|&g| filled(g)).map(|g| (g, groups[g].1 - 1)),
         };
     };
     let (len, col) = (groups[g].1, i % cols(g));
@@ -11923,6 +11996,8 @@ fn home_step(groups: &[(usize, usize)], at: Option<(usize, usize)>, step: HomeMo
             let start = (groups[n].1 - 1) / cols(n) * cols(n);
             (n, start + col.min(groups[n].1 - start - 1))
         }),
+        // (the jumps are `home_jump`'s: only the arrows come here)
+        HomeMove::First | HomeMove::Last | HomeMove::PageUp | HomeMove::PageDown => (g, i),
     })
 }
 
@@ -11966,6 +12041,29 @@ mod tile_tests {
         assert_eq!(step(&g, Some((0, 1)), Up), Some((0, 1)), "the top row stays");
         assert_eq!(step(&[(3, 0), (1, 2)], None, Down), Some((1, 0)), "an empty group is passed over");
         assert_eq!(step(&[], None, Down), None, "Home without tiles");
+    }
+
+    /// Home, End, Page Up and Page Down on Home.
+    #[test]
+    fn home_end_and_the_pages_on_home() {
+        use super::{HomeMove::*, home_jump as jump, home_page_rows};
+        let g = [(3, 5), (2, 3), (1, 2)];
+        assert_eq!(jump(&g, Some((1, 1)), First, 4), Some((0, 0)));
+        assert_eq!(jump(&g, Some((0, 0)), Last, 4), Some((2, 1)));
+        assert_eq!(jump(&[(3, 0), (1, 2), (1, 0)], None, Last, 4), Some((1, 1)), "empty groups are passed over");
+        assert_eq!(jump(&[(3, 0)], None, First, 4), None, "no tiles");
+        // a page is `rows` steps of the arrow key: the column is kept where the row has it
+        assert_eq!(jump(&g, Some((0, 0)), PageDown, 2), Some((1, 0)), "(0,0) down is (0,3), then the next group");
+        assert_eq!(jump(&g, Some((0, 1)), PageDown, 1), Some((0, 4)));
+        assert_eq!(jump(&g, Some((0, 0)), PageDown, 99), Some((2, 1)), "stops on the last row");
+        assert_eq!(jump(&g, Some((2, 1)), PageDown, 3), Some((2, 1)), "and stays there");
+        assert_eq!(jump(&g, Some((2, 1)), PageUp, 3), Some((1, 0)));
+        assert_eq!(jump(&g, Some((0, 4)), PageUp, 99), Some((0, 1)), "the first row, in its column");
+        assert_eq!(jump(&g, None, PageDown, 1), Some((0, 0)), "nothing selected: the first tile");
+        assert_eq!(jump(&g, Some((0, 0)), Down, 5), Some((0, 3)), "the plain moves are the arrows'");
+        assert_eq!(home_page_rows(345., 56.), 4);
+        assert_eq!(home_page_rows(345., 0.), 4, "a tile not drawn yet: the usual height");
+        assert_eq!(home_page_rows(40., 56.), 1, "never less than a row");
     }
 
     #[test]
@@ -13083,12 +13181,28 @@ impl Render for FolderView {
                     this.move_cursor(this.side_step(), true, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &PageDown, _, cx| this.key_move(PAGE_STEP, cx)))
-            .on_action(cx.listener(|this, _: &PageUp, _, cx| this.key_move(-PAGE_STEP, cx)))
+            .on_action(cx.listener(|this, _: &PageDown, _, cx| {
+                if !this.home_arrow(HomeMove::PageDown, cx) {
+                    this.key_move(PAGE_STEP, cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PageUp, _, cx| {
+                if !this.home_arrow(HomeMove::PageUp, cx) {
+                    this.key_move(-PAGE_STEP, cx)
+                }
+            }))
             .on_action(cx.listener(|this, _: &ExtendPageDown, _, cx| this.move_cursor(PAGE_STEP, true, cx)))
             .on_action(cx.listener(|this, _: &ExtendPageUp, _, cx| this.move_cursor(-PAGE_STEP, true, cx)))
-            .on_action(cx.listener(|this, _: &SelectFirst, _, cx| this.key_move(isize::MIN / 2, cx)))
-            .on_action(cx.listener(|this, _: &SelectLast, _, cx| this.key_move(isize::MAX / 2, cx)))
+            .on_action(cx.listener(|this, _: &SelectFirst, _, cx| {
+                if !this.home_arrow(HomeMove::First, cx) {
+                    this.key_move(isize::MIN / 2, cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SelectLast, _, cx| {
+                if !this.home_arrow(HomeMove::Last, cx) {
+                    this.key_move(isize::MAX / 2, cx)
+                }
+            }))
             .on_action(cx.listener(|this, _: &ExtendFirst, _, cx| this.move_cursor(isize::MIN / 2, true, cx)))
             .on_action(cx.listener(|this, _: &ExtendLast, _, cx| this.move_cursor(isize::MAX / 2, true, cx)))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
