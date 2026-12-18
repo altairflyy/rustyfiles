@@ -3771,7 +3771,6 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         cx,
     )));
     // the theme folder: colours and icons of the user's own (issues 93 and 94)
-    let themes = crate::themes::list();
     let cur_theme = s.theme_folder.clone();
     let none = t!("Yok").to_string();
     let shown_theme = if cur_theme.is_empty() { none.clone() } else { cur_theme.clone() };
@@ -3782,7 +3781,7 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("Ayar klasöründeki themes içinden bir klasör: theme.toml renkleri, icons klasörü simgeleri değiştirir. Biçimi GitHub'da docs/themes.md'de.")),
         select_box("theme-folder", p, shown_theme, move |_| {
             std::iter::once(String::new())
-                .chain(themes.iter().cloned())
+                .chain(crate::themes::list())
                 .map(|name| {
                     let label = if name.is_empty() { none.clone() } else { name.clone() };
                     Choice::new(label, name == cur_theme, move |_, cx| {
