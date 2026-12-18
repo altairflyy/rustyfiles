@@ -289,8 +289,6 @@ impl KeyLayer {
         }
 
         // ---- Alt+Tab
-        let before_open = self.chord.is_open();
-        let was_given_up = self.given_up;
         let swallow = self.chord_step(k, stand_down, log_only);
         let swallow = swallow && !log_only;
         // Claim nothing once Windows has actually seen a physical Alt+Tab in this hold.
@@ -307,16 +305,6 @@ impl KeyLayer {
         }
         self.note(k, swallow);
         self.shared.set_chord_held(self.chord.is_open_held());
-        // Only Alt and Alt+Tab decisions: no ordinary typing is recorded.
-        if crate::flight_recorder::enabled() && (matches!(k.vk, VK_LMENU | VK_RMENU | VK_MENU)
-            || (k.vk == crate::switcher::hook::VK_TAB && (k.flags & LLKHF_ALTDOWN != 0 || before_open))) {
-            let bits = u64::from(k.down) | (u64::from(k.flags & LLKHF_ALTDOWN != 0) << 1)
-                | (u64::from(swallow) << 2) | (u64::from(stale) << 3) | (u64::from(stand_down) << 4)
-                | (u64::from(log_only) << 5) | (u64::from(was_given_up) << 6) | (u64::from(before_open) << 7)
-                | (u64::from(self.chord.is_open()) << 8) | (u64::from(self.shared.alt_on()) << 9)
-                | (u64::from(k.late) << 10) | (u64::from(k.mods.ctrl()) << 11) | (u64::from(k.injected()) << 12);
-            crate::flight_recorder::record(crate::flight_recorder::Kind::HookDecision, u64::from(k.vk), bits, u64::from(self.seq), 0);
-        }
         swallow
     }
 

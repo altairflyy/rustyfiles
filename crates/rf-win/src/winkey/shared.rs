@@ -319,7 +319,6 @@ impl Shared {
 
     /// Posts to the interface and wakes the dispatcher. Never blocks, never allocates.
     pub fn post(&self, p: Posted) {
-        crate::flight_recorder::record(crate::flight_recorder::Kind::Posted, u64::from(p.encode()), 0, 0, 0);
         self.queue.push(p);
         if let Some(t) = self.waker.get() {
             t.unpark();

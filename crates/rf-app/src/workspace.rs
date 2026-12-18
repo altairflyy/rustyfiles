@@ -3430,7 +3430,6 @@ impl Workspace {
     }
 
     pub fn open_tab(&mut self, loc: Location, window: &mut Window, cx: &mut Context<Self>) {
-        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Detail, 8, 1, self.tabs.len() as u64, loc.path().map_or(0, |p| rf_win::flight_recorder::path_token(p)));
         // Settings, the Recycle Bin and HyperDownload's page are one tab per window: a second request goes to the tab that is there
         // (issues 281, 300, 1412). Home is not in this rule: a new tab IS a Home tab.
         let reuse = should_reuse_tab(&loc, cx.global::<crate::settings::Settings>().reuse_existing_tab);
@@ -3670,8 +3669,6 @@ impl Workspace {
     }
 
     fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let reason = if ix >= self.tabs.len() { 1 } else if self.tabs[ix].pinned { 2 } else { 0 };
-        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Detail, 8, 2, ix as u64, reason);
         // The index comes from the tab strip as it was last drawn: a second quick click on a close button (or a middle click) can arrive
         // before the strip is drawn again, naming a tab that is already gone ("removal index (is 2) should be < len (is 2)", a panic in
         // discussion 1478). Such a click closes nothing.
@@ -3857,7 +3854,6 @@ impl Workspace {
         let active_left = self.tabs[self.active].left.clone();
         let t = self.tabs.remove(from);
         self.tabs.insert(to, t);
-        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Detail, 8, 3, from as u64, to as u64);
         self.active = self.tabs.iter().position(|t| t.left == active_left).unwrap_or(0);
         let _ = window;
         cx.notify();

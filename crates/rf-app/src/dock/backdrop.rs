@@ -100,7 +100,6 @@ impl IslandGlass {
             return;
         }
         self.hidden = hidden;
-        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Dock, 1, self.hwnd as u64, u64::from(hidden), 0);
         if self.attached {
             rf_win::glass::set_options(self.hwnd, self.engine_options());
         }
@@ -112,7 +111,6 @@ impl IslandGlass {
             return;
         }
         self.plain = plain;
-        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Dock, 2, self.hwnd as u64, u64::from(plain), 0);
         // A solid island lets go of the glass engine altogether: a window the engine holds is kept out of the screen capture
         // (`WDA_EXCLUDEFROMCAPTURE` where the capture session has no exclusion list), so the dock would be missing from screen sharing,
         // recordings and screenshots although it draws no glass.
@@ -135,7 +133,6 @@ impl IslandGlass {
             return;
         }
         self.opacity_zero = zero;
-        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Dock, 3, self.hwnd as u64, u64::from(zero), 0);
         if self.attached {
             rf_win::glass::set_options(self.hwnd, self.engine_options());
         }

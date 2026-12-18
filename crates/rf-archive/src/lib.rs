@@ -745,7 +745,7 @@ pub fn list(path: &Path) -> Result<Vec<ArchiveEntry>> {
 /// [`list`] with options (password). Zip names are never encrypted, so a zip lists without a
 /// password; a 7z with encrypted headers fails with [`PasswordError`] when none / a wrong one is given.
 pub fn list_with(path: &Path, opts: &Options) -> Result<Vec<ArchiveEntry>> {
-    rf_diagnostics_core::result(100, u64::from(opts.password.is_some()), || list_stored(path, opts).map(without_dot_root))
+    list_stored(path, opts).map(without_dot_root)
 }
 
 /// Drops the leading "./" of member names, and the bare "./" root entry. Windows' `tar -a -cf x.zip .` writes a zip whose every
@@ -1164,17 +1164,6 @@ pub fn extract_with(
     progress: &mut dyn FnMut(Progress),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<ExtractStats> {
-    rf_diagnostics_core::result(101, opts.only.len() as u64, || extract_with_inner(archive, dest_dir, opts, progress, cancelled))
-}
-
-fn extract_with_inner(
-    archive: &Path,
-    dest_dir: &Path,
-    opts: &Options,
-    progress: &mut dyn FnMut(Progress),
-    cancelled: &dyn Fn() -> bool,
-) -> Result<ExtractStats> {
-    rf_diagnostics_core::point(102, opts.max_bytes.unwrap_or(u64::MAX), opts.taken.len() as u64, u64::from(opts.password.is_some()));
     let kind = kind_of(archive).with_context(|| crate::tr::tr("Desteklenmeyen arşiv türü: {path}").replace("{path}", &archive.display().to_string()))?;
     fs::create_dir_all(dest_dir).with_context(|| crate::tr::tr("Klasör oluşturulamadı: {path}").replace("{path}", &dest_dir.display().to_string()))?;
     // the limit for this extraction's writers, put back however it ends
@@ -1966,19 +1955,6 @@ pub fn compress_with(
     progress: &mut dyn FnMut(Progress),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<CompressStats> {
-    rf_diagnostics_core::result(103, sources.len() as u64, || compress_with_inner(sources, dest_archive, format, level, opts, progress, cancelled))
-}
-
-fn compress_with_inner(
-    sources: &[PathBuf],
-    dest_archive: &Path,
-    format: Format,
-    level: u32,
-    opts: &CompressOptions,
-    progress: &mut dyn FnMut(Progress),
-    cancelled: &dyn Fn() -> bool,
-) -> Result<CompressStats> {
-    rf_diagnostics_core::point(104, u64::from(level), u64::from(opts.password.is_some()), opts.volume_size.unwrap_or(0));
     if sources.is_empty() {
         bail!(crate::tr::tr("Sıkıştırılacak öğe yok"));
     }

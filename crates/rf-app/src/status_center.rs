@@ -694,7 +694,6 @@ pub fn start_with_id(
         cx.notify();
         (id, tick)
     });
-    rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Operation, id, 1, 0, 0);
     if tick {
         keep_ticking(cx, &entity);
     }
@@ -780,12 +779,7 @@ pub fn start_with_id(
         .spawn(move || {
             rf_win::shell::ensure_com();
             // (a failure the shell's absence causes gets a sentence that says so: shellless.rs)
-            let mut trace = rf_win::flight_recorder::span(7, id);
-            rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Operation, id, 2, 0, trace.id());
             let r = work(tracker).map_err(|e| crate::shellless::op_failure_text(&e));
-            let result = match &r { Ok(true) => 1, Ok(false) => 2, Err(_) => 3 };
-            trace.outcome(result);
-            rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Operation, id, 3, result, trace.id());
             let _ = tx.unbounded_send(Ev::Done(r));
         })
         .ok();
@@ -833,8 +827,6 @@ pub fn start_with_id(
                                 }
                             }
                             Ev::Done(r) => {
-                                let result = match &r { Ok(true) => 1, Ok(false) => 2, Err(_) => 3 };
-                                rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Operation, id, 4, result, 0);
                                 finished = true;
                                 op.ended = Some(Instant::now());
                                 op.question = None;

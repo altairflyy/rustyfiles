@@ -46,7 +46,6 @@ pub mod drives;
 pub mod encoding;
 pub mod engine_guard;
 pub mod fastcopy;
-pub mod flight_recorder;
 pub mod fastdelete;
 pub mod fastrecycle;
 pub mod fileops;

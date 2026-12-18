@@ -448,13 +448,6 @@ fn join(dir: &str, name: &str) -> String {
 
 /// Lists a remote directory. An error may carry a [`Question`] for the user.
 pub fn list(url: &str) -> std::io::Result<Vec<Entry>> {
-    let mut trace = crate::flight_recorder::span(20, 0);
-    let result = list_diagnostic_inner(url);
-    trace.outcome(if result.is_ok() { 1 } else { 3 });
-    result
-}
-
-fn list_diagnostic_inner(url: &str) -> std::io::Result<Vec<Entry>> {
     let u = SftpUrl::parse(url).ok_or_else(|| fail(crate::tr::tr("invalid SFTP address")))?;
     runtime().block_on(async {
         let c = conn(&u).await?;

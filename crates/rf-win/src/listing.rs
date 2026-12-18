@@ -51,17 +51,13 @@ pub fn list_dir(
     cancelled: &dyn Fn() -> bool,
     on_batch: &mut dyn FnMut(Vec<Entry>),
 ) -> Result<usize, ListError> {
-    let mut trace = crate::flight_recorder::span(1, crate::flight_recorder::path_token(dir));
-    let result = match list_dir_here(dir, batch_size, cancelled, on_batch) {
+    match list_dir_here(dir, batch_size, cancelled, on_batch) {
         Err(ListError::AccessDenied) => match link_target(dir) {
             Some(target) if target != dir && target.is_dir() => list_dir_here(&target, batch_size, cancelled, on_batch),
             _ => Err(ListError::AccessDenied),
         },
         result => result,
-    };
-    trace.outcome(if result.is_ok() { 1 } else { 3 });
-    crate::flight_recorder::record(crate::flight_recorder::Kind::Listing, trace.id(), result.as_ref().map_or(u64::MAX, |n| *n as u64), 0, 0);
-    result
+    }
 }
 
 /// The folder a link or junction at `dir` points at. A relative target stands beside the link.

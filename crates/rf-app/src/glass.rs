@@ -26,7 +26,6 @@ pub fn failure() -> Option<String> {
 }
 
 pub fn set_failure(why: Option<String>) {
-    rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Glass, 10, u64::from(why.is_some()), 0, 0);
     *FAILURE.lock().unwrap_or_else(|p| p.into_inner()) = why;
 }
 
@@ -37,9 +36,6 @@ static SHOWN_ANY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 
 pub fn set_shown(hwnd: isize, on: bool) {
     let mut v = SHOWN.lock().unwrap_or_else(|p| p.into_inner());
-    if v.contains(&hwnd) != on {
-        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Glass, 11, hwnd as u64, u64::from(on), 0);
-    }
     v.retain(|&h| h != hwnd);
     if on && hwnd != 0 {
         v.push(hwnd);

@@ -342,8 +342,6 @@ struct Ctx {
 
 impl Ctx {
     fn emit(&self, e: SystemEvent) {
-        let (code, value) = match &e { SystemEvent::LayoutChanged => (1, 0), SystemEvent::ThemeChanged => (2, 0), SystemEvent::Fullscreen(v) => (3, u64::from(*v)), SystemEvent::FullscreenHint => (4, 0), SystemEvent::TimeChanged => (5, 0), SystemEvent::ShellChanged(_) => (6, 0) };
-        crate::flight_recorder::record(crate::flight_recorder::Kind::Detail, 1, code, value, 0);
         (self.on_event)(e);
     }
 
@@ -1046,7 +1044,6 @@ unsafe extern "system" fn on_fullscreen_event(
     if id_object != 0 || id_child != 0 || hwnd.is_invalid() {
         return;
     }
-    crate::flight_recorder::record(crate::flight_recorder::Kind::WindowEvent, u64::from(event), hwnd.0 as usize as u64, u64::from(_thread), u64::from(_time));
     // (the switcher lists windows by last use: issue 2152)
     if event == windows::Win32::UI::WindowsAndMessaging::EVENT_SYSTEM_FOREGROUND {
         crate::switcher::mru::used(hwnd.0 as isize);

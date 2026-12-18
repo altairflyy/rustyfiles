@@ -167,7 +167,7 @@ fn virtual_markdown(e: &Entry, text: &str) -> bool {
 
 #[cfg(test)]
 mod markdown_viewport_tests {
-    use super::*;
+    use super::{Entry, virtual_markdown};
     #[test]
     fn small_notes_fit_and_long_markdown_uses_the_virtual_viewport() {
         let doc = |name| Entry::new(name, rf_core::EntryKind::File, 0, 0, 0, 0x20);

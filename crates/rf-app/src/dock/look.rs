@@ -156,7 +156,6 @@ pub fn opacity() -> Option<u8> {
 pub fn set_opacity(v: Option<u8>) {
     let raw = v.map_or(OPACITY_UNSET, |n| n.min(100));
     OPACITY.store(raw, std::sync::atomic::Ordering::Relaxed);
-    rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Dock, 4, u64::from(raw), 0, 0);
 }
 
 const TEXT_UNSET: u32 = u32::MAX;

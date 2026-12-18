@@ -3007,9 +3007,8 @@ impl Settings {
 
     pub fn load() -> Self {
         let mut s = match Self::read_file(true) {
-            FileRead::Read(s) => { rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Settings, 1, 1, 0, 0); *s },
-            FileRead::Missing => { rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Settings, 1, 2, 0, 0); Settings::default() },
-            FileRead::Bad => { rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Settings, 1, 3, 0, 0); Settings::default() },
+            FileRead::Read(s) => *s,
+            FileRead::Missing | FileRead::Bad => Settings::default(),
         };
         // what the file held, as a save would write it: the base of every later save's "what did THIS process change" (settings_merge.rs).
         // Taken before the migration, so a migrated value counts as this process's change and is written.
@@ -3042,13 +3041,11 @@ impl Settings {
     }
 
     fn load_followed_with(want_file: bool) -> Option<(Self, toml::Table)> {
-        let (s, read) = match Self::read_file(false) {
-            FileRead::Read(s) => (Some(*s), 1),
-            FileRead::Missing => (Some(Settings::default()), 2),
-            FileRead::Bad => (None, 3),
+        let mut s = match Self::read_file(false) {
+            FileRead::Read(s) => *s,
+            FileRead::Missing => Settings::default(),
+            FileRead::Bad => return None,
         };
-        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Settings, 4, read, u64::from(want_file), 0);
-        let mut s = s?;
         // (a caller that drops the table, `load_readonly`, does not pay for building it)
         let file = if want_file { toml::Table::try_from(&s).unwrap_or_default() } else { toml::Table::new() };
         s.migrate();
@@ -3341,8 +3338,6 @@ impl Settings {
         if !renderer_override {
             gpui_platform_windows::hybrid::set_mode(renderer_mode(self.renderer, crate::background::DOCK_PROCESS.load(Ordering::Relaxed)));
         }
-        // Local side-effect requests returned. This is not a Windows/Dock acknowledgement.
-        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Settings, 5, u64::from(renderer_override), 0, 0);
     }
 
     /// Writes the settings file: only what THIS process changed since it read the file, on top of what the file holds now (a change
@@ -3376,7 +3371,6 @@ impl Settings {
         // (the baseline moves to what we hold once the save went through or needed no write; a save that did not happen keeps it, so the
         // next one carries the same changes again)
         let result = crate::settings_merge::save_tracked(&BASELINE, &p, mine, || toml::Table::try_from(Settings::default()).unwrap_or_default());
-        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Settings, 2, result as u64, 0, 0);
         use crate::settings_merge::Saved;
         matches!(result, Saved::Wrote | Saved::ReplacedBroken | Saved::Nothing)
     }
@@ -3514,9 +3508,6 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     cx.update_global::<Settings, _>(|s, _| f(s));
     let s = cx.global::<Settings>().clone();
     let save_serial = next_save_serial();
-    rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Settings, 3,
-        u64::from(s.show_hidden) | (u64::from(s.preview_open) << 1) | (u64::from(s.sidebar_open) << 2),
-        u64::from(old.show_hidden) | (u64::from(old.preview_open) << 1) | (u64::from(old.sidebar_open) << 2), 0);
     // (DirectLook reads both from the file: the explorer theme, and background/tray settings for whether it shows its own tray icon)
     let directlook_reload = s.windows_file_explorer_theme != explorer_theme_before
         || s.run_in_background != old.run_in_background

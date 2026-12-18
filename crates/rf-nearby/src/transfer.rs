@@ -108,7 +108,6 @@ pub async fn connect(inner: &Inner, addrs: &[SocketAddr], peer_id: &str) -> anyh
 }
 
 pub async fn send(inner: Arc<Inner>, tid: u64, addrs: Vec<SocketAddr>, peer_id: String, paths: Vec<PathBuf>) -> TransferResult {
-    rf_diagnostics_core::point(140, tid, paths.len() as u64, addrs.len() as u64);
     let r = send_inner(&inner, tid, &addrs, &peer_id, paths).await;
     inner.forget_transfer(tid);
     result_of(&inner, tid, r.map(|_| Vec::new()))
@@ -251,7 +250,6 @@ fn progress_ticker(inner: Arc<Inner>, tid: u64, done: Arc<AtomicU64>, total: u64
 
 fn result_of(inner: &Inner, tid: u64, r: anyhow::Result<Vec<String>>) -> TransferResult {
     let cancelled = inner.was_cancelled(tid);
-    rf_diagnostics_core::point(141, tid, u64::from(r.is_ok()), u64::from(cancelled));
     match r {
         Ok(paths) => TransferResult { ok: true, cancelled: false, error: None, paths },
         Err(e) => {

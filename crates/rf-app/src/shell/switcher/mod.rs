@@ -106,13 +106,6 @@ pub fn open(req: OpenRequest, cx: &mut App) -> bool {
     let mut session = Session::open_from(listing.items, req.scope, req.backwards, listing.front_listed);
     let plan = layout::plan(session.items().len(), mon.work, mon.scale());
     session.fit(&plan);
-    if rf_win::flight_recorder::enabled() {
-        use rf_win::flight_recorder::{Kind, record};
-        record(Kind::SwitcherOpen, previous as u64, session.items().len() as u64, session.selected().map_or(u64::MAX, |i| i as u64), u64::from(req.hooked));
-        for (i, item) in session.items().iter().enumerate() {
-            record(Kind::SwitcherItem, i as u64, item.hwnd as u64, u64::from(item.pid), 0);
-        }
-    }
     let dark = rf_win::accent::system_is_dark();
 
     let display = DisplayId::new(mon.handle as u64);
@@ -188,10 +181,7 @@ pub fn open(req: OpenRequest, cx: &mut App) -> bool {
 /// An effect of the chord, from the shell host's keyboard feed (the keys never reach the switcher's window then: the hook swallowed
 /// them). Does nothing when the switcher is closed.
 pub fn apply_effect(effect: Effect, cx: &mut App) {
-    let Some(active) = cx.try_global::<Active>().map(|a| a.handle) else {
-        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::SwitcherEffect, 0, 0, 0, 0);
-        return;
-    };
+    let Some(active) = cx.try_global::<Active>().map(|a| a.handle) else { return };
     let _ = active.update(cx, |v, _, cx| v.apply(effect, cx));
 }
 
@@ -202,8 +192,6 @@ pub fn close(how: Closing, cx: &mut App) {
     let Some((active, on_closed)) = cx.try_global::<Active>().map(|a| (a.handle, a.on_closed.clone())) else { return };
     // from here on the switcher counts as closed: a second close, a key or a click does nothing
     cx.remove_global::<Active>();
-    let (reason, target) = match how { Closing::Chosen(hwnd) => (1, hwnd as u64), Closing::Cancelled => (2, 0), Closing::LostForeground => (3, 0) };
-    rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::SwitcherClose, reason, target, 0, 0);
     cx.spawn(async move |cx| {
         // The activation can wait for a minimised window to restore and for a cloaked window to show itself. That wait
         // runs off the interface thread. The switcher window is removed only after it ends so the switcher still holds

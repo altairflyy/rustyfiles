@@ -672,7 +672,6 @@ impl Win {
             return false;
         }
         self.frozen = frozen;
-        super::diagnostic(0, [8, self.hwnd as u64, u64::from(frozen), 0]);
         if frozen {
             return false;
         }
@@ -688,7 +687,6 @@ impl Win {
             return false;
         }
         self.covered = covered;
-        super::diagnostic(0, [9, self.hwnd as u64, u64::from(covered), 0]);
         if covered {
             return false;
         }

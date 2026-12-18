@@ -242,8 +242,6 @@ pub fn search(
     cancelled: &dyn Fn() -> bool,
     on_batch: &mut dyn FnMut(Vec<SearchHit>),
 ) -> anyhow::Result<SearchStats> {
-    let mut trace = crate::flight_recorder::span(2, crate::flight_recorder::path_token(&q.root));
-    crate::flight_recorder::record(crate::flight_recorder::Kind::Search, trace.id(), q.max_results as u64, u64::from(q.include_hidden), 0);
     anyhow::ensure!(q.root.is_dir(), crate::tr::tr("Klasör bulunamadı: {path}").replace("{path}", &q.root.display().to_string()));
     let matcher = Matcher::new(&q.pattern);
     let max = q.max_results;
@@ -314,8 +312,6 @@ pub fn search(
         let _ = walker.join();
     });
 
-    trace.outcome(if was_cancelled { 2 } else { 1 });
-    crate::flight_recorder::record(crate::flight_recorder::Kind::Search, trace.id(), hits as u64, skipped.load(Ordering::Relaxed) as u64, 1 | (u64::from(was_cancelled) << 1));
     Ok(SearchStats {
         dirs_scanned: dirs.load(Ordering::Relaxed),
         entries_scanned: entries.load(Ordering::Relaxed),

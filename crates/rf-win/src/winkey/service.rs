@@ -384,8 +384,6 @@ impl<F: KeyFeed> KeyService<F> {
         // landing between the two reads then counts for the hook but not for the canary, which is the direction that cannot lie)
         let canary_events = self.canary.events();
         let hook_events = shared.hook_events();
-        crate::flight_recorder::record(crate::flight_recorder::Kind::Heartbeat,
-            u64::from(actual.bits()), u64::from(shared.believed().bits()), hook_events, canary_events);
         if canary_events > self.last_canary_events && hook_events <= self.last_hook_events {
             self.unanswered_strikes = self.unanswered_strikes.saturating_add(1);
         } else {
@@ -432,7 +430,6 @@ impl<F: KeyFeed> KeyService<F> {
     }
 
     fn reinstall(&mut self, why: Why, now: u64, shared: &Arc<Shared>) -> Beat {
-        crate::flight_recorder::record(crate::flight_recorder::Kind::Reinstall, why as u64, now, self.installs.len() as u64, 0);
         self.installs.retain(|t| now.saturating_sub(*t) <= WINDOW_MS);
         if self.installs.len() >= MAX_REINSTALLS {
             self.gave_up = true;
@@ -485,7 +482,6 @@ impl<F: KeyFeed> KeyService<F> {
             counted.note_hook_called();
             layer.on_event(k)
         }));
-        crate::flight_recorder::record(crate::flight_recorder::Kind::Install, u64::from(started.is_ok()), u64::from(lalt || ralt), 0, 0);
         match started {
             Ok(()) => {
                 if let Err(e) = self.canary.start() {
@@ -545,11 +541,9 @@ fn spawn_dispatcher(shared: Arc<Shared>, stop: Arc<std::sync::atomic::AtomicBool
         .spawn(move || {
             loop {
                 while let Some(p) = shared.pop() {
-                    crate::flight_recorder::record(crate::flight_recorder::Kind::Dispatched, u64::from(p.encode()), 0, 0, 0);
                     deliver(p);
                 }
                 if shared.take_lost() {
-                    crate::flight_recorder::record(crate::flight_recorder::Kind::QueueLost, 0, 0, 0, 0);
                     deliver(Posted::Lost);
                 }
                 if stop.load(std::sync::atomic::Ordering::Acquire) {

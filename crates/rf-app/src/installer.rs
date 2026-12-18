@@ -251,8 +251,6 @@ pub fn state() -> State {
 }
 
 fn set(s: State) {
-    let (code, progress) = match &s { State::NotInstalled => (0, 0), State::Store => (1, 0), State::StoreUpdate => (2, 0), State::Idle => (3, 0), State::Checking => (4, 0), State::UpToDate => (5, 0), State::Available(_) => (6, 0), State::Downloading(_, p) => (7, u64::from(*p)), State::Ready(_) => (8, 0), State::Failed(_) => (9, 0), State::Preparing(_) => (10, 0) };
-    rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Update, code, progress, 0, 0);
     if matches!(s, State::Ready(_)) && !matches!(state(), State::Ready(_)) {
         *READY_SINCE.lock().unwrap() = Some(std::time::Instant::now());
     }

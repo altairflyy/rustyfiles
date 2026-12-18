@@ -200,7 +200,6 @@ fn owned_by_user_or_system(owner: Option<&str>, user: &str) -> bool {
 /// Each item done is added to `tracker.results` as (original, its `$R` path), as the engine does. Nothing at all is done (all of
 /// `paths` come back) when the drive or the bin is not one this way is sure for.
 pub fn recycle(paths: &[PathBuf], tracker: &Arc<Tracker>) -> Vec<PathBuf> {
-    let mut trace = crate::flight_recorder::span(11, paths.len() as u64);
     let all = || paths.to_vec();
     let Some(root) = paths.first().and_then(|p| drive_root(p)) else { return all() };
     if paths.iter().any(|p| drive_root(p).as_deref() != Some(root.as_str())) || !crate::organize::on_fixed_drive(Path::new(&root)) || !is_ntfs(&root) {
@@ -262,8 +261,6 @@ pub fn recycle(paths: &[PathBuf], tracker: &Arc<Tracker>) -> Vec<PathBuf> {
     if rest.len() < paths.len() {
         notify_bin();
     }
-    trace.outcome(if rest.is_empty() { 1 } else { 2 });
-    crate::flight_recorder::record(crate::flight_recorder::Kind::TransferResult, 6, paths.len() as u64, rest.len() as u64, trace.id());
     rest
 }
 

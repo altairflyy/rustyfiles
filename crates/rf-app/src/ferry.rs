@@ -51,7 +51,6 @@ struct Listener(mpsc::UnboundedSender<Ev>);
 
 impl NearbyListener for Listener {
     fn peers_changed(&self, peers: Vec<Peer>) {
-        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Detail, 9, 1, peers.len() as u64, 0);
         let _ = self.0.unbounded_send(Ev::Peers(peers));
     }
     fn offer(&self, offer: Offer) {
@@ -64,14 +63,12 @@ impl NearbyListener for Listener {
         let _ = self.0.unbounded_send(Ev::Progress(transfer, done, total));
     }
     fn finished(&self, transfer: u64, result: TransferResult) {
-        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Detail, 9, 2, transfer, 0);
         let _ = self.0.unbounded_send(Ev::Finished(transfer, result));
     }
     fn pairing_code(&self, peer: String, code: String) {
         let _ = self.0.unbounded_send(Ev::Code(peer, code));
     }
     fn paired(&self, peer: String, _ok: bool) {
-        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Detail, 9, 3, u64::from(_ok), 0);
         let _ = self.0.unbounded_send(Ev::Paired(peer));
     }
     fn speed_measured(&self, peer: String, result: SpeedResult) {

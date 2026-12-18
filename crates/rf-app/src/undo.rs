@@ -59,7 +59,6 @@ pub fn next_labels() -> (Option<&'static str>, Option<&'static str>) {
 /// Reverses the most recent operation (in the background, through the Status Center).
 pub fn undo(cx: &mut App) {
     let op = STACK.lock().pop();
-    rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Undo, 1, u64::from(op.is_some()), 0, 0);
     let Some(op) = op else { return };
     undo_op(op, cx);
 }
@@ -175,7 +174,6 @@ fn undo_op(op: UndoOp, cx: &mut App) {
 /// Repeats the last undone operation.
 pub fn redo(cx: &mut App) {
     let op = REDO.lock().pop();
-    rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Undo, 2, u64::from(op.is_some()), 0, 0);
     let Some(op) = op else { return };
     // it becomes undoable again
     STACK.lock().push(op.clone());

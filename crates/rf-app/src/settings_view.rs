@@ -6887,74 +6887,6 @@ fn about_wordmark(p: &Palette) -> AnyElement {
         .into_any_element()
 }
 
-#[cfg(feature = "qa-flight-recorder")]
-fn qa_recorder_rows(p: &Palette) -> Vec<AnyElement> {
-    use rf_win::flight_recorder::{self as recorder, policy};
-    use policy::Decision;
-
-    fn text(tr: &'static str, en: &'static str, it: &'static str) -> &'static str {
-        if crate::i18n::active().code().starts_with("it") { it } else { crate::i18n::tx(tr,en) }
-    }
-    let Some(config) = settings::app_dir() else { return Vec::new(); };
-    let requested = policy::from_config(&config,true);
-    let current = recorder::mode();
-    let disable = requested != Decision::Disabled;
-    let title = text("Yerel QA tanılaması","Local QA diagnostics","Diagnostica locale QA");
-    let state = match current {
-        Decision::Settings => text("Ayar olayları yerel kaydediliyor.","Recording settings events locally.","Registro gli eventi delle impostazioni solo in locale."),
-        Decision::Full => text("Genişletilmiş kayıt yerel olarak açık.","Extended recording is on locally.","Registrazione locale estesa attiva."),
-        Decision::Disabled => text("Bu işlemde kayıt kapalı.","Recording is off in this process.","Registrazione disattivata in questo processo."),
-    };
-    let notice = text(
-        "Sonraki açılış için ayar değiştirildi. RustyFiles, Dock ve açıksa DirectLook'u yeniden başlatın.",
-        "Setting changed for the next start. Restart RustyFiles, the Dock, and DirectLook if it is open.",
-        "Preferenza salvata per il prossimo avvio. Riavvia RustyFiles, il Dock e DirectLook se aperto.",
-    );
-    let bad = text("Tanılama ayarı yazılamadı.","Could not save the diagnostics preference.","Non sono riuscito a salvare la preferenza di diagnostica.");
-    let toggle = if disable {
-        text("Kapat","Turn off","Disattiva")
-    } else {
-        text("Sonraki açılışta aç","Enable on next start","Attiva al prossimo avvio")
-    };
-    let status = if current == requested { state.to_string() } else { format!("{state} {notice}") };
-    let flag_dir = config.clone();
-    vec![
-        card(p, L::Info, title, Some(&status), button("qa-recorder-toggle",p,toggle, move |window,cx| {
-            if !disable && std::env::var_os(policy::ENV).as_deref() == Some(std::ffi::OsStr::new("0")) {
-                crate::prompt::notice(title.to_string(), text(
-                    "Ortam değişkeni kaydı kapatıyor.",
-                    "The environment variable RUSTYFILES_FLIGHT_RECORDER=0 keeps recording off.",
-                    "La variabile RUSTYFILES_FLIGHT_RECORDER=0 mantiene disattivata la registrazione.",
-                ).to_string(), window,cx);
-                return;
-            }
-            match policy::set_qa_disabled(&flag_dir,disable) {
-                Ok(()) => {
-                    if disable { recorder::stop_current(); }
-                    cx.refresh_windows();
-                    crate::prompt::notice(title.to_string(),notice.to_string(),window,cx);
-                }
-                Err(_) => crate::prompt::notice(title.to_string(),bad.to_string(),window,cx),
-            }
-        })),
-        link_row(p, "qa-recorder-folder", L::FolderOpen,
-            text("Tanılama klasörünü aç","Open diagnostics folder","Apri cartella diagnostica"),
-            Some(text("Kayıtlar bu bilgisayarda kalır.","Reports stay on this computer.","I report restano su questo computer.")),
-            move |window,cx| {
-                let dir=config.join("diagnostics");
-                if dir.is_dir() {
-                    crate::open_main_window_in_front(Some(rf_core::history::Location::Path(dir)),cx);
-                } else {
-                    crate::prompt::notice(title.to_string(),text(
-                        "Henüz tanılama kaydı yok.","No diagnostics report yet.","Non c’è ancora un report di diagnostica.",
-                    ).to_string(),window,cx);
-                }
-            }
-        ),
-    ]
-}
-
-
 fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     let ver = crate::installer::version_full();
     let version = format!("{} {ver}", t!("Sürüm:"));
@@ -7054,8 +6986,6 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
     ];
     // (after the update card: the wordmark, the version, the update card)
     v.splice(3..3, own_updates);
-    #[cfg(feature = "qa-flight-recorder")]
-    v.splice(3..3, qa_recorder_rows(p));
     v
 }
 

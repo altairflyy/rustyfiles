@@ -85,7 +85,6 @@ pub fn line(exit: Exit, detail: &str) -> String {
 /// Writes the line (at warn level: visible with the default log filter, which hides info lines) and flushes nothing else; the log file
 /// is appended whole line by line (`logfile::Tee`).
 pub fn log_exit(exit: Exit, detail: &str) {
-    rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Detail, 2, exit as u64, 0, 0);
     WRITTEN.store(true, std::sync::atomic::Ordering::Relaxed);
     log::warn!("{}", line(exit, detail));
 }

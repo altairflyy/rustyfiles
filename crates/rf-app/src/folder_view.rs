@@ -2549,10 +2549,6 @@ impl FolderView {
     pub fn navigate(&mut self, to: Location, cx: &mut Context<Self>) {
         // Settings → "This PC opens Home": the drives are on Home too (and This PC is never put in the history)
         let to = if this_pc_to_home(cx.global::<crate::settings::Settings>().this_pc_opens_home, &to) { Location::Home } else { to };
-        if rf_win::flight_recorder::enabled() {
-            use rf_win::flight_recorder::{Kind, record, path_token};
-            record(Kind::Navigation, 1, self.location().path().map_or(0, |p| path_token(p)), to.path().map_or(0, |p| path_token(p)), u64::from(self.location() == &to));
-        }
         // the subfolders of a compared tab: the other pane opens the same folder (`compare::compare_follow`), once this one is done
         if let Some((other, there)) = self.compare_follow(&to, cx) {
             cx.defer(move |cx| {
@@ -3102,7 +3098,6 @@ impl FolderView {
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Navigation, 2, self.location().path().map_or(0, |p| rf_win::flight_recorder::path_token(p)), 0, 0);
         // (a customised folder's icon may have changed without its time or attributes: ask for those again)
         crate::image_cache::refresh_folder_icons();
         self.invalidate_columns();
@@ -3333,7 +3328,6 @@ impl FolderView {
         self.load_serial += 1;
         // (the ".." row of the folder that goes does not keep the keyboard in the next one)
         self.parent_focus = false;
-        rf_win::flight_recorder::record(rf_win::flight_recorder::Kind::Navigation, 3, self.location().path().map_or(0, |p| rf_win::flight_recorder::path_token(p)), self.load_serial as u64, 0);
         // the letters typed to select an item belong to the folder that goes: kept for their 900 ms, "s" (Enter) "d" looked for "sd" in
         // the new folder and found nothing, so keyboard users going down three folders by first letters lost a key at each step
         // (issue 1753)
