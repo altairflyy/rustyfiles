@@ -20,6 +20,21 @@ pub fn display_text(text: &str) -> String {
     }
 }
 
+/// The text a rename box holds for `name` and the byte offset of the name inside it. The box holds the same isolate the
+/// committed row shows the name in. Without it a Persian name put its Latin extension on the left in the box and on the
+/// right in the row. Every F2 flipped the name. (issue 3527)
+pub fn edit_text(name: &str) -> (String, usize) {
+    let shown = display_text(name);
+    let offset = if shown.len() > name.len() { '\u{2067}'.len_utf8() } else { 0 };
+    (shown, offset)
+}
+
+/// `text` from a rename box with the isolate marks of [`edit_text`] taken out. The marks guide the layout only.
+/// They must never reach the file name itself.
+pub fn strip_edit_marks(text: &str) -> String {
+    text.chars().filter(|c| !matches!(c, '\u{2066}' | '\u{2067}' | '\u{2069}')).collect()
+}
+
 /// The drive card capacity line with its free word between the two sizes. The line opens with the free size and its Latin unit is the first strong character. A plain line is then laid out left to right and the Arabic free word pulls the number and unit pairs apart. Each pair keeps its own left to right isolate here. The whole line takes a right to left isolate when the free word needs one so it reads in Arabic order. (issue 2588)
 pub fn capacity_line(free: &str, free_word: &str, total: &str) -> String {
     if has_rtl(free_word) {
@@ -404,6 +419,17 @@ mod tests {
         assert_eq!(display_text("\u{2067}سلام\u{2069}"), "\u{2067}سلام\u{2069}");
         assert_eq!(display_text("Folder سلام"), "Folder سلام");
         assert_eq!(display_text("123 سلام"), "\u{2067}123 سلام\u{2069}");
+    }
+
+    #[test]
+    fn a_rename_box_holds_the_row_isolate_and_gives_the_name_back() {
+        let (shown, offset) = edit_text("سلام.mp4");
+        assert_eq!(shown, "\u{2067}سلام.mp4\u{2069}");
+        assert_eq!(offset, 3);
+        assert_eq!(strip_edit_marks(&shown), "سلام.mp4");
+        let (shown, offset) = edit_text("clip.mp4");
+        assert_eq!((shown.as_str(), offset), ("clip.mp4", 0));
+        assert_eq!(strip_edit_marks(&shown), "clip.mp4");
     }
 
     #[test]
