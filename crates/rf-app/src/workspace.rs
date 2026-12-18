@@ -2627,6 +2627,15 @@ impl Workspace {
                 timed_close_step("saving the session and the settings", || ws.update(cx, |w, cx| w.save_session(window, cx)));
             }
             timed_close_step("releasing the preview host", || Self::release_preview_host(window));
+            // The window goes off the screen NOW. What follows a closing window can take a while: when it was the last one, the
+            // quit waits for the search index to come to rest (`save_and_quit`, up to 2 s, on this thread on purpose), and the
+            // window is only destroyed after that. So the window stood there for a second or two after the click, longer the
+            // longer it had been open, because the index then has more to write (issue 3699, since 1.3.0; the cause was pointed
+            // out in pull request 3892). Hidden here, after the session was saved from it. Measured with a quit made to wait
+            // 1.5 s: the window was gone after 1510 ms without this and after 6 ms with it.
+            if let Some(h) = Self::hwnd(window) {
+                rf_win::window::hide(h);
+            }
             true
         });
         let prefs = cx.global::<crate::settings::Settings>().clone();
