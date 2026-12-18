@@ -113,6 +113,7 @@ impl FolderView {
             let sub = cx.subscribe_in(&inp, window, |this, state, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Change => {
                     crate::folder_view::sanitize_textarea_newlines(state, window, cx);
+                    crate::rtl::keep_edit_isolate(state, window, cx);
                     this.multi_sync(cx);
                 }
                 InputEvent::PressEnter { .. } => this.commit_multi_rename(window, cx),
@@ -123,8 +124,11 @@ impl FolderView {
             (RenameInput::Multi(inp), sub)
         } else {
             let inp = cx.new(|cx| InputState::new(window, cx).default_value(lead_shown.clone()));
-            let sub = cx.subscribe_in(&inp, window, |this, _, ev: &InputEvent, window, cx| match ev {
-                InputEvent::Change => this.multi_sync(cx),
+            let sub = cx.subscribe_in(&inp, window, |this, state, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    crate::rtl::keep_edit_isolate(state, window, cx);
+                    this.multi_sync(cx);
+                }
                 InputEvent::PressEnter { .. } => this.commit_multi_rename(window, cx),
                 // (the box's own menu takes the focus while it is open: that is no leaving)
                 InputEvent::Blur if !crate::fluent_menu::is_open(cx) => this.commit_multi_rename(window, cx),
