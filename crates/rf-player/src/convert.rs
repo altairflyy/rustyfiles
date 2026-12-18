@@ -74,8 +74,10 @@ fn yuv<P: Plane>(frame: &Frame, y: &P, u: &P, v: &P, shifts: (u32, u32), c: &Coe
     let (fw, fh) = (frame.width as usize, frame.height as usize);
     let (sx, sy) = shifts;
     let (cw, ch) = ((fw + (1 << sx) - 1) >> sx, (fh + (1 << sy) - 1) >> sy);
-    let mut out = vec![0u8; (w * h * 4) as usize];
-    if fw == 0 || fh == 0 || y.len() < fw * fh || u.len() < cw * ch || v.len() < cw * ch {
+    let row_bytes = (w as usize).checked_mul(4).unwrap_or(0);
+    let total = row_bytes.checked_mul(h as usize).unwrap_or(0);
+    let mut out = vec![0u8; total];
+    if row_bytes == 0 || total == 0 || fw == 0 || fh == 0 || y.len() < fw * fh || u.len() < cw * ch || v.len() < cw * ch {
         return out;
     }
     let (kx, ky) = (fw as f32 / w as f32, fh as f32 / h as f32);
@@ -88,7 +90,7 @@ fn yuv<P: Plane>(frame: &Frame, y: &P, u: &P, v: &P, shifts: (u32, u32), c: &Coe
             (x0, (x0 + 1).min(fw - 1), fx - x0 as f32, cx.min(cw - 1))
         })
         .collect();
-    out.par_chunks_mut((w * 4) as usize).enumerate().for_each(|(oy, row)| {
+    out.par_chunks_mut(row_bytes).enumerate().for_each(|(oy, row)| {
         let fy = ((oy as f32 + 0.5) * ky - 0.5).clamp(0.0, (fh - 1) as f32);
         let y0 = fy as usize;
         let (r0, r1) = (y0 * fw, (y0 + 1).min(fh - 1) * fw);
@@ -157,8 +159,13 @@ fn convert(frame: &Frame, w: u32, h: u32) -> Vec<u8> {
 
 fn rgba(frame: &Frame, w: u32, h: u32, at: impl Fn(usize) -> [f32; 3] + Sync) -> Vec<u8> {
     let (fw, fh) = (frame.width as usize, frame.height as usize);
-    let mut out = vec![0u8; (w * h * 4) as usize];
-    out.par_chunks_mut((w * 4) as usize).enumerate().for_each(|(oy, row)| {
+    let Some(row_bytes) = (w as usize).checked_mul(4) else { return Vec::new() };
+    let Some(total) = row_bytes.checked_mul(h as usize) else { return Vec::new() };
+    if fw == 0 || fh == 0 || row_bytes == 0 || total == 0 {
+        return Vec::new();
+    }
+    let mut out = vec![0u8; total];
+    out.par_chunks_mut(row_bytes).enumerate().for_each(|(oy, row)| {
         let sy = (((oy as f32 + 0.5) * fh as f32 / h as f32) as usize).min(fh - 1);
         for ox in 0..w as usize {
             let sx = (((ox as f32 + 0.5) * fw as f32 / w as f32) as usize).min(fw - 1);

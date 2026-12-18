@@ -206,3 +206,32 @@ pub fn process_age_ms() -> u64 {
         t(now).saturating_sub(t(created)) / 10_000
     }
 }
+
+/// Resolves `<System32>\<name>` via `GetSystemDirectoryW` so launched system tools never resolve from the app folder or CWD.
+pub(crate) fn system32_exe(name: &str) -> std::path::PathBuf {
+    use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buf = [0u16; 260];
+    let n = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;
+    let dir = if n > 0 && n <= buf.len() {
+        std::path::PathBuf::from(String::from_utf16_lossy(&buf[..n]))
+    } else {
+        std::path::PathBuf::from(r"C:\Windows\System32")
+    };
+    dir.join(name)
+}
+
+/// Loads a Windows system DLL strictly from `System32`, preventing application-directory or CWD DLL hijacking.
+pub(crate) unsafe fn load_system_dll(name: windows::core::PCWSTR) -> windows::core::Result<windows::Win32::Foundation::HMODULE> {
+    use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    unsafe { LoadLibraryExW(name, None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn system32_exe_resolves_an_absolute_system32_path() {
+        let p = super::system32_exe("netsh.exe");
+        assert!(p.is_absolute());
+        assert!(p.to_string_lossy().to_ascii_lowercase().ends_with(r"\system32\netsh.exe"));
+    }
+}

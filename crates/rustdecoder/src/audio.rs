@@ -832,13 +832,21 @@ mod mft {
 
         /// Gives the decoder one packet.
         pub fn push(&mut self, packet: &[u8], time: i64, duration: i64) -> Result<()> {
+            let cap = u32::try_from(packet.len().max(1)).map_err(|_| Error::Invalid("audio packet too large"))?;
+            let len = u32::try_from(packet.len()).map_err(|_| Error::Invalid("audio packet too large"))?;
             unsafe {
-                let buf = MFCreateMemoryBuffer(packet.len().max(1) as u32).map_err(|e| gpu_err("buffer", e))?;
+                let buf = MFCreateMemoryBuffer(cap).map_err(|e| gpu_err("buffer", e))?;
                 let mut p = std::ptr::null_mut();
                 buf.Lock(&mut p, None, None).map_err(|e| gpu_err("lock", e))?;
-                std::ptr::copy_nonoverlapping(packet.as_ptr(), p, packet.len());
+                if !packet.is_empty() {
+                    if p.is_null() {
+                        let _ = buf.Unlock();
+                        return Err(Error::Invalid("audio buffer lock returned null"));
+                    }
+                    std::ptr::copy_nonoverlapping(packet.as_ptr(), p, packet.len());
+                }
                 buf.Unlock().map_err(|e| gpu_err("unlock", e))?;
-                buf.SetCurrentLength(packet.len() as u32).map_err(|e| gpu_err("length", e))?;
+                buf.SetCurrentLength(len).map_err(|e| gpu_err("length", e))?;
                 let s = MFCreateSample().map_err(|e| gpu_err("sample", e))?;
                 s.AddBuffer(&buf).map_err(|e| gpu_err("add buffer", e))?;
                 // some transforms refuse a sample that has no duration
@@ -885,7 +893,11 @@ mod mft {
                             let buf = sample.ConvertToContiguousBuffer().map_err(|e| gpu_err("output buffer", e))?;
                             let (mut p, mut len) = (std::ptr::null_mut(), 0u32);
                             buf.Lock(&mut p, None, Some(&mut len)).map_err(|e| gpu_err("lock output", e))?;
-                            let bytes = std::slice::from_raw_parts(p, len as usize).to_vec();
+                            let bytes = if p.is_null() || len == 0 {
+                                Vec::new()
+                            } else {
+                                std::slice::from_raw_parts(p, len as usize).to_vec()
+                            };
                             buf.Unlock().map_err(|e| gpu_err("unlock output", e))?;
                             let mut pcm = Vec::with_capacity(bytes.len() / 4);
                             super::convert_pcm(&bytes, self.bits as u16, self.float, false, &mut pcm);

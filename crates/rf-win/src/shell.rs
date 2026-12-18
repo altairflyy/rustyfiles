@@ -164,7 +164,7 @@ pub fn open(path: &Path) -> anyhow::Result<()> {
     // A file straight under `\\server` can only be a shared printer (disk shares are folders): connect it as File Explorer's double
     // click does (issue 2488).
     if path.parent().is_some_and(|p| crate::network::server_root(p).is_some()) && path.to_str().is_some_and(|s| s.starts_with(r"\\")) {
-        std::process::Command::new("rundll32.exe")
+        std::process::Command::new(crate::system32_exe("rundll32.exe"))
             .arg("printui.dll,PrintUIEntry")
             .arg("/in")
             .arg(format!("/n{}", path.display()))
@@ -872,10 +872,10 @@ fn run_dialog_position(work: [i32; 4], dlg_w: i32, dlg_h: i32, dpi: u32, rtl: bo
 }
 
 fn resolve_run_file_dlg() -> Option<RunFileDlgFn> {
-    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     use windows::core::{PCSTR, w};
     unsafe {
-        let hmod = GetModuleHandleW(w!("shell32.dll")).or_else(|_| LoadLibraryW(w!("shell32.dll"))).ok()?;
+        let hmod = GetModuleHandleW(w!("shell32.dll")).or_else(|_| crate::load_system_dll(w!("shell32.dll"))).ok()?;
         let proc = GetProcAddress(hmod, PCSTR(RUN_FILE_DLG_ORDINAL as *const u8))?;
         Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, RunFileDlgFn>(proc))
     }

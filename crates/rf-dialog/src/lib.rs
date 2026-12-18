@@ -43,7 +43,7 @@ mod com {
 
     use windows::Win32::Foundation::{CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_FAIL, E_NOINTERFACE, E_POINTER, ERROR_CANCELLED, HWND, S_FALSE, S_OK};
     use windows::Win32::System::Com::{CoTaskMemAlloc, CoTaskMemFree, IClassFactory, IClassFactory_Impl};
-    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
     use windows::Win32::UI::Shell::Common::{COMDLG_FILTERSPEC, ITEMIDLIST};
     use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyDescriptionList, IPropertyStore};
@@ -63,8 +63,9 @@ mod com {
 
     /// comdlg32.dll's own `DllGetClassObject` (our HKCU registration would otherwise point CoCreateInstance back at us).
     fn comdlg32_class_object() -> Result<DllGetClassObjectFn> {
+        use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
         unsafe {
-            let lib = LoadLibraryW(w!("comdlg32.dll"))?;
+            let lib = LoadLibraryExW(w!("comdlg32.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
             let f = GetProcAddress(lib, windows::core::s!("DllGetClassObject")).ok_or_else(|| windows::core::Error::from(E_FAIL))?;
             Ok(std::mem::transmute::<unsafe extern "system" fn() -> isize, DllGetClassObjectFn>(f))
         }
@@ -1056,6 +1057,7 @@ mod com {
         #[test]
         fn a_process_with_a_hook_module_gets_windows_own_class() {
             use std::os::windows::ffi::OsStrExt;
+            use windows::Win32::System::LibraryLoader::LoadLibraryW;
             assert_eq!(hooked_by(), None);
             let dir = std::env::temp_dir().join(format!("rf-dialog-hook-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();

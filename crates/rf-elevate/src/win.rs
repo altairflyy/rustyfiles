@@ -78,9 +78,18 @@ pub fn is_elevated() -> bool {
     }
 }
 
-/// `C:\Program Files` (the native one: ProgramW6432 is set for every process on a 64-bit Windows, ProgramFiles otherwise).
+/// `C:\Program Files` via Known Folders (never inherited env vars, which are caller-controlled across UAC).
 fn program_files() -> PathBuf {
-    std::env::var_os("ProgramW6432").or_else(|| std::env::var_os("ProgramFiles")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Program Files"))
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    if let Ok(p) = unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None) } {
+        let s = unsafe { p.to_string() }.ok();
+        unsafe { CoTaskMemFree(Some(p.0 as *const _)) };
+        if let Some(s) = s {
+            return PathBuf::from(s);
+        }
+    }
+    PathBuf::from(r"C:\Program Files")
 }
 
 /// Where the task's copy of the helper lies.

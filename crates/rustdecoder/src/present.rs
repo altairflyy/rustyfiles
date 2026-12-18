@@ -671,9 +671,16 @@ impl Converter {
             self.context.CopySubresourceRegion(&staging, 0, 0, 0, 0, &target.texture, levels, None);
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
             gpu("Map", self.context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut m)))?;
-            let mut out = Vec::with_capacity((tw * th * 4) as usize);
+            let row_bytes = (tw as usize).checked_mul(4);
+            let total = row_bytes.and_then(|rb| rb.checked_mul(th as usize));
+            let pitch_ok = th == 0 || (th as usize - 1).checked_mul(m.RowPitch as usize).and_then(|o| row_bytes.and_then(|rb| o.checked_add(rb))).is_some();
+            let Some((row_bytes, total)) = row_bytes.zip(total).filter(|_| pitch_ok && !(tw > 0 && th > 0 && m.pData.is_null())) else {
+                self.context.Unmap(&staging, 0);
+                return Err(Error::Gpu("invalid thumbnail readback layout".into()));
+            };
+            let mut out = Vec::with_capacity(total);
             for row in 0..th as usize {
-                out.extend_from_slice(std::slice::from_raw_parts((m.pData as *const u8).add(row * m.RowPitch as usize), tw as usize * 4));
+                out.extend_from_slice(std::slice::from_raw_parts((m.pData as *const u8).add(row * m.RowPitch as usize), row_bytes));
             }
             self.context.Unmap(&staging, 0);
             Ok((tw, th, out))
@@ -749,9 +756,16 @@ impl Converter {
             self.context.CopyResource(staging, &t.texture);
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
             gpu("Map", self.context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut m)))?;
-            let mut out = Vec::with_capacity((t.width * t.height * 4) as usize);
+            let row_bytes = (t.width as usize).checked_mul(4);
+            let total = row_bytes.and_then(|rb| rb.checked_mul(t.height as usize));
+            let pitch_ok = t.height == 0 || (t.height as usize - 1).checked_mul(m.RowPitch as usize).and_then(|o| row_bytes.and_then(|rb| o.checked_add(rb))).is_some();
+            let Some((row_bytes, total)) = row_bytes.zip(total).filter(|_| pitch_ok && !(t.width > 0 && t.height > 0 && m.pData.is_null())) else {
+                self.context.Unmap(staging, 0);
+                return Err(Error::Gpu("invalid RGBA readback layout".into()));
+            };
+            let mut out = Vec::with_capacity(total);
             for row in 0..t.height as usize {
-                let line = std::slice::from_raw_parts((m.pData as *const u8).add(row * m.RowPitch as usize), t.width as usize * 4);
+                let line = std::slice::from_raw_parts((m.pData as *const u8).add(row * m.RowPitch as usize), row_bytes);
                 for px in line.chunks_exact(4) {
                     out.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
                 }

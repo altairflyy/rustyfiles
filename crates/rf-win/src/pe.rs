@@ -63,6 +63,12 @@ pub fn info(path: &Path) -> Option<PeInfo> {
     Some(out)
 }
 
+fn decode_utf16_le_bytes(raw: &[u8]) -> Option<String> {
+    let words: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let s = String::from_utf16_lossy(&words).trim_end_matches('\0').trim().to_string();
+    (!s.is_empty()).then_some(s)
+}
+
 fn version_strings(path: &Path, out: &mut PeInfo) {
     let name = HSTRING::from(path.as_os_str());
     unsafe {
@@ -74,24 +80,31 @@ fn version_strings(path: &Path, out: &mut PeInfo) {
         if GetFileVersionInfoW(&name, None, size, buf.as_mut_ptr().cast()).is_err() {
             return;
         }
-        let query = |sub: &str| -> Option<(*const u8, u32)> {
+        let buf_start = buf.as_ptr() as usize;
+        let buf_end = buf_start + buf.len();
+        let query_bytes = |sub: &str, unit_bytes: usize| -> Option<&[u8]> {
             let q = HSTRING::from(sub);
             let mut p: *mut core::ffi::c_void = std::ptr::null_mut();
             let mut len = 0u32;
-            VerQueryValueW(buf.as_ptr().cast(), PCWSTR(q.as_ptr()), &mut p, &mut len).as_bool().then_some((p as *const u8, len))
+            if !VerQueryValueW(buf.as_ptr().cast(), PCWSTR(q.as_ptr()), &mut p, &mut len).as_bool() || p.is_null() || len == 0 {
+                return None;
+            }
+            let addr = p as usize;
+            let byte_len = (len as usize).checked_mul(unit_bytes)?;
+            if addr < buf_start || addr > buf_end || byte_len > buf_end - addr {
+                return None;
+            }
+            // SAFETY: `p` is non-null and `[addr, addr + byte_len)` lies inside `buf`.
+            Some(std::slice::from_raw_parts(p as *const u8, byte_len))
         };
         // fixed part: the numeric file version
-        if let Some((p, len)) = query("\\") {
-            if len as usize >= 52 {
-                let f = std::slice::from_raw_parts(p, 52);
-                let ms = u32::from_le_bytes(f[8..12].try_into().unwrap());
-                let ls = u32::from_le_bytes(f[12..16].try_into().unwrap());
-                out.version = Some(format!("{}.{}.{}.{}", ms >> 16, ms & 0xffff, ls >> 16, ls & 0xffff));
-            }
+        if let Some(f) = query_bytes("\\", 1).filter(|f| f.len() >= 52) {
+            let ms = u32::from_le_bytes(f[8..12].try_into().unwrap());
+            let ls = u32::from_le_bytes(f[12..16].try_into().unwrap());
+            out.version = Some(format!("{}.{}.{}.{}", ms >> 16, ms & 0xffff, ls >> 16, ls & 0xffff));
         }
         // strings: the first language/code page the file lists, else US English Unicode
-        let translation = query("\\VarFileInfo\\Translation").filter(|(_, len)| *len >= 4).map(|(p, _)| {
-            let t = std::slice::from_raw_parts(p, 4);
+        let translation = query_bytes("\\VarFileInfo\\Translation", 1).filter(|t| t.len() >= 4).map(|t| {
             (u16::from_le_bytes([t[0], t[1]]), u16::from_le_bytes([t[2], t[3]]))
         });
         let lang = translation.map(|(l, cp)| format!("{l:04x}{cp:04x}")).unwrap_or_else(|| "040904b0".into());
@@ -104,10 +117,8 @@ fn version_strings(path: &Path, out: &mut PeInfo) {
             }
         }
         let text = |key: &str| -> Option<String> {
-            let (p, len) = query(&format!("\\StringFileInfo\\{lang}\\{key}"))?;
-            let w = std::slice::from_raw_parts(p as *const u16, len as usize);
-            let s = String::from_utf16_lossy(w).trim_end_matches('\0').trim().to_string();
-            (!s.is_empty()).then_some(s)
+            let raw = query_bytes(&format!("\\StringFileInfo\\{lang}\\{key}"), 2)?;
+            decode_utf16_le_bytes(raw)
         };
         out.product = text("ProductName");
         out.company = text("CompanyName");
@@ -157,5 +168,17 @@ mod tests {
         h[0x3c] = 0x80;
         h[0x80..0x86].copy_from_slice(b"PE\0\0\x64\x86");
         assert_eq!(super::machine(&h), Some(0x8664));
+    }
+
+    #[test]
+    fn decodes_unaligned_utf16_le_bytes_without_casting() {
+        let mut backing = vec![0xAAu8];
+        for ch in "RustyFiles\0".encode_utf16() {
+            backing.extend_from_slice(&ch.to_le_bytes());
+        }
+        // Offset by 1 byte so the slice starts at an odd address.
+        assert_eq!(super::decode_utf16_le_bytes(&backing[1..]).as_deref(), Some("RustyFiles"));
+        assert_eq!(super::decode_utf16_le_bytes(&[]), None);
+        assert_eq!(super::decode_utf16_le_bytes(&[0, 0]), None);
     }
 }

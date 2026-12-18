@@ -23,7 +23,7 @@ embed-resource = "3"
 # As small as it can be: std and one call of the windows crate. Antivirus engines judge a small unsigned launcher by what is in it,
 # so nothing goes in that it does not need.
 [dependencies]
-windows = { version = "0.62", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Foundation"] }
+windows = { version = "0.62", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Foundation", "Win32_System_Com"] }
 # rustyfiles-open only: the registry undo it shares with rf-win (default_fm_undo.rs, dialog_reg.rs)
 windows-registry = "0.6"
 anyhow.workspace = true

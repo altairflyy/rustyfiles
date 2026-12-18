@@ -595,9 +595,16 @@ impl Render {
             self.context.CopyResource(staging, &t.texture);
             let mut m = D3D11_MAPPED_SUBRESOURCE::default();
             self.context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut m)).map_err(|e| format!("Map: {e}"))?;
-            let mut bgra = Vec::with_capacity((t.width * t.height * 4) as usize);
+            let row_bytes = (t.width as usize).checked_mul(4);
+            let total = row_bytes.and_then(|rb| rb.checked_mul(t.height as usize));
+            let pitch_ok = t.height == 0 || (t.height as usize - 1).checked_mul(m.RowPitch as usize).and_then(|o| row_bytes.and_then(|rb| o.checked_add(rb))).is_some();
+            let Some((row_bytes, total)) = row_bytes.zip(total).filter(|_| pitch_ok && !(t.width > 0 && t.height > 0 && m.pData.is_null())) else {
+                self.context.Unmap(staging, 0);
+                return Err("invalid capture readback layout".into());
+            };
+            let mut bgra = Vec::with_capacity(total);
             for row in 0..t.height as usize {
-                bgra.extend_from_slice(std::slice::from_raw_parts((m.pData as *const u8).add(row * m.RowPitch as usize), t.width as usize * 4));
+                bgra.extend_from_slice(std::slice::from_raw_parts((m.pData as *const u8).add(row * m.RowPitch as usize), row_bytes));
             }
             self.context.Unmap(staging, 0);
             Ok(Capture { width: t.width, height: t.height, bgra })

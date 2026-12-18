@@ -134,16 +134,20 @@ pub fn network_shortcuts() -> Vec<(String, PathBuf)> {
 /// WHY (issue 751: with rustyfiles as the Windows shell, a VMware shared folder mapped as Z: was missing and its "network location"
 /// led nowhere). Explorer connects them again at every sign-in ("Restoring network connections"); with rustyfiles as the shell,
 /// Explorer does not start, so nothing did.
-pub fn restore_remembered_drives() -> Vec<(char, u32)> {
-    // (in mpr.dll but not in the SDK's import library: looked up at run time)
-    type Restore = unsafe extern "system" fn(*mut std::ffi::c_void, *const u16, i32) -> u32;
-    let restore: Option<Restore> = unsafe {
-        windows::Win32::System::LibraryLoader::LoadLibraryW(windows::core::w!("mpr.dll"))
+type RestoreSingleConnectionFn = unsafe extern "system" fn(*mut std::ffi::c_void, *const u16, i32) -> u32;
+
+fn restore_single_connection_fn() -> Option<RestoreSingleConnectionFn> {
+    unsafe {
+        crate::load_system_dll(windows::core::w!("mpr.dll"))
             .ok()
             .and_then(|m| windows::Win32::System::LibraryLoader::GetProcAddress(m, windows::core::s!("WNetRestoreSingleConnectionW")))
-            .map(|f| std::mem::transmute::<unsafe extern "system" fn() -> isize, Restore>(f))
-    };
-    let Some(restore) = restore else { return Vec::new() };
+            .map(|f| std::mem::transmute::<unsafe extern "system" fn() -> isize, RestoreSingleConnectionFn>(f))
+    }
+}
+
+pub fn restore_remembered_drives() -> Vec<(char, u32)> {
+    // (in mpr.dll but not in the SDK's import library: looked up at run time)
+    let Some(restore) = restore_single_connection_fn() else { return Vec::new() };
     let remembered: Vec<char> = windows_registry::CURRENT_USER
         .open("Network")
         .and_then(|k| k.keys().map(|it| it.filter_map(|n| drive_letter_key(&n)).collect()))
@@ -225,14 +229,7 @@ pub fn sign_in(place: &SignInPlace) -> bool {
     match place {
         SignInPlace::Drive(letter) => {
             // (in mpr.dll but not in the SDK's import library: looked up at run time, as in `restore_remembered_drives`)
-            type Restore = unsafe extern "system" fn(*mut std::ffi::c_void, *const u16, i32) -> u32;
-            let restore: Option<Restore> = unsafe {
-                windows::Win32::System::LibraryLoader::LoadLibraryW(windows::core::w!("mpr.dll"))
-                    .ok()
-                    .and_then(|m| windows::Win32::System::LibraryLoader::GetProcAddress(m, windows::core::s!("WNetRestoreSingleConnectionW")))
-                    .map(|f| std::mem::transmute::<unsafe extern "system" fn() -> isize, Restore>(f))
-            };
-            let Some(restore) = restore else { return false };
+            let Some(restore) = restore_single_connection_fn() else { return false };
             let device = wide(format!("{letter}:"));
             // (TRUE: Windows may show its sign-in window)
             let rc = unsafe { restore(std::ptr::null_mut(), device.as_ptr(), 1) };

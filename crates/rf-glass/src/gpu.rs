@@ -783,11 +783,21 @@ impl Region {
         g.ctx.CopySubresourceRegion(&self.staging, 0, 0, 0, 0, &self.tex, l, None);
         let mut m = D3D11_MAPPED_SUBRESOURCE::default();
         g.ctx.Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+        if m.pData.is_null() {
+            g.ctx.Unmap(&self.staging, 0);
+            return Err(fail());
+        }
         let (lw, lh) = ((self.w >> l).max(1), (self.h >> l).max(1));
         let (x0, x1, y0, y1) = fingerprint_texels(glass, self.pad, l, (lw, lh));
+        let pitch = m.RowPitch as usize;
+        let row_span = ((x1 - x0) as usize).saturating_mul(4);
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         for y in y0..y1 {
-            let row = std::slice::from_raw_parts((m.pData as *const u8).add((y * m.RowPitch) as usize + (x0 * 4) as usize), ((x1 - x0) * 4) as usize);
+            let Some(off) = (y as usize).checked_mul(pitch).and_then(|r| r.checked_add((x0 as usize) * 4)) else {
+                g.ctx.Unmap(&self.staging, 0);
+                return Err(fail());
+            };
+            let row = std::slice::from_raw_parts((m.pData as *const u8).add(off), row_span);
             let (words, _) = row.as_chunks::<4>();
             for px in words {
                 h = (h ^ u32::from_le_bytes(*px) as u64).wrapping_mul(0x0100_0000_01b3);
@@ -795,9 +805,11 @@ impl Region {
         }
         // the glass's own texels, from the rows already in the cache: the block ends where the last row we need ends
         let rect = luma::glass_texels(l, self.pad, glass, lw, lh);
-        let pitch = m.RowPitch as usize;
         let luma = if rect.2 > rect.0 && rect.3 > rect.1 {
-            let len = pitch * (rect.3 as usize - 1) + rect.2 as usize * 4;
+            let Some(len) = pitch.checked_mul(rect.3 as usize - 1).and_then(|r| r.checked_add(rect.2 as usize * 4)) else {
+                g.ctx.Unmap(&self.staging, 0);
+                return Err(fail());
+            };
             luma::mean_luma(std::slice::from_raw_parts(m.pData as *const u8, len), pitch, rect)
         } else {
             None
@@ -957,9 +969,16 @@ pub(super) unsafe fn readback(g: &Gpu, tex: &ID3D11Texture2D, w: u32, h: u32, bp
     g.ctx.CopyResource(&st, tex);
     let mut m = D3D11_MAPPED_SUBRESOURCE::default();
     g.ctx.Map(&st, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
-    let mut out = Vec::with_capacity((w * h * bpp) as usize);
-    for y in 0..h {
-        out.extend_from_slice(std::slice::from_raw_parts((m.pData as *const u8).add((y * m.RowPitch) as usize), (w * bpp) as usize));
+    let row_bytes = (w as usize).checked_mul(bpp as usize);
+    let total = row_bytes.and_then(|rb| rb.checked_mul(h as usize));
+    let pitch_ok = h == 0 || (h as usize - 1).checked_mul(m.RowPitch as usize).and_then(|o| row_bytes.and_then(|rb| o.checked_add(rb))).is_some();
+    let Some((row_bytes, total)) = row_bytes.zip(total).filter(|_| pitch_ok && !(w > 0 && h > 0 && m.pData.is_null())) else {
+        g.ctx.Unmap(&st, 0);
+        return Err(fail());
+    };
+    let mut out = Vec::with_capacity(total);
+    for y in 0..h as usize {
+        out.extend_from_slice(std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), row_bytes));
     }
     g.ctx.Unmap(&st, 0);
     Ok(out)

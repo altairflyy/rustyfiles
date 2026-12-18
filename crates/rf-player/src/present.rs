@@ -254,8 +254,10 @@ impl Gpu {
         }
         let t = self.textures.as_ref().unwrap();
         for (i, (pw, ph, _, bps, ptr, len)) in planes.iter().enumerate() {
-            let pitch = pw * bps;
-            if (*len as u64) < pitch as u64 * *ph as u64 {
+            let pitch_u64 = u64::from(*pw).checked_mul(u64::from(*bps)).ok_or_else(|| anyhow!("plane {i}: pitch overflow"))?;
+            let pitch = u32::try_from(pitch_u64).map_err(|_| anyhow!("plane {i}: pitch overflow"))?;
+            let need = pitch_u64.checked_mul(u64::from(*ph)).ok_or_else(|| anyhow!("plane {i}: plane size overflow"))?;
+            if (*len as u64) < need || (need > 0 && ptr.is_null()) {
                 return Err(anyhow!("plane {i}: {len} bytes < {pitch}x{ph}"));
             }
             unsafe { self.ctx.UpdateSubresource(&t.tex[i], 0, None, *ptr as *const _, pitch, 0) };
@@ -384,9 +386,16 @@ pub fn render_offscreen(frame: &Frame, w: u32, h: u32) -> anyhow::Result<Vec<u8>
         gpu.ctx.CopyResource(&staging, &target);
         let mut map = D3D11_MAPPED_SUBRESOURCE::default();
         gpu.ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
-        let mut out = Vec::with_capacity((w * h * 4) as usize);
-        for y in 0..h {
-            let row = std::slice::from_raw_parts((map.pData as *const u8).add((y * map.RowPitch) as usize), (w * 4) as usize);
+        let row_bytes = (w as usize).checked_mul(4);
+        let total = row_bytes.and_then(|rb| rb.checked_mul(h as usize));
+        let pitch_ok = h == 0 || (h as usize - 1).checked_mul(map.RowPitch as usize).and_then(|o| row_bytes.and_then(|rb| o.checked_add(rb))).is_some();
+        let Some((row_bytes, total)) = row_bytes.zip(total).filter(|_| pitch_ok && !(w > 0 && h > 0 && map.pData.is_null())) else {
+            gpu.ctx.Unmap(&staging, 0);
+            return Err(anyhow!("invalid D3D11 readback layout"));
+        };
+        let mut out = Vec::with_capacity(total);
+        for y in 0..h as usize {
+            let row = std::slice::from_raw_parts((map.pData as *const u8).add(y * map.RowPitch as usize), row_bytes);
             out.extend_from_slice(row);
         }
         gpu.ctx.Unmap(&staging, 0);

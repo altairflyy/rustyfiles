@@ -128,17 +128,23 @@ impl PcmSink for MfSink {
         if interleaved.is_empty() {
             return Ok(());
         }
-        let bytes = interleaved.len() * 2;
+        let bytes_usize = interleaved.len().checked_mul(2).ok_or_else(|| anyhow::anyhow!("audio buffer too large"))?;
+        let bytes = u32::try_from(bytes_usize).map_err(|_| anyhow::anyhow!("audio buffer too large"))?;
         unsafe {
-            let buffer = MFCreateMemoryBuffer(bytes as u32)?;
+            let buffer = MFCreateMemoryBuffer(bytes)?;
             let mut data = std::ptr::null_mut();
             buffer.Lock(&mut data, None, None)?;
-            let dst = std::slice::from_raw_parts_mut(data as *mut i16, interleaved.len());
-            for (d, &x) in dst.iter_mut().zip(interleaved) {
-                *d = (x * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
+            if data.is_null() {
+                let _ = buffer.Unlock();
+                anyhow::bail!("MF buffer lock returned null");
+            }
+            let dst = std::slice::from_raw_parts_mut(data as *mut u8, bytes_usize);
+            for (pair, &x) in dst.chunks_exact_mut(2).zip(interleaved) {
+                let sample = (x * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
+                pair.copy_from_slice(&sample.to_le_bytes());
             }
             buffer.Unlock()?;
-            buffer.SetCurrentLength(bytes as u32)?;
+            buffer.SetCurrentLength(bytes)?;
             let sample = MFCreateSample()?;
             sample.AddBuffer(&buffer)?;
             let frames = (interleaved.len() / self.channels) as u64;

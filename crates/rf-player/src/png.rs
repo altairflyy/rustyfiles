@@ -49,6 +49,19 @@ thread_local! {
     };
 }
 
+/// Hard cap on decoded RGBA PNG frame dimensions / buffer size (256 MiB) to stop malformed IHDR OOMs.
+const MAX_PNG_DIM: u32 = 16_384;
+const MAX_PNG_BYTES: usize = 256 * 1024 * 1024;
+
+fn checked_rgba_layout(w: u32, h: u32) -> Option<(u32, usize)> {
+    if w == 0 || h == 0 || w > MAX_PNG_DIM || h > MAX_PNG_DIM {
+        return None;
+    }
+    let stride = w.checked_mul(4)?;
+    let total = (stride as usize).checked_mul(h as usize)?;
+    (total <= MAX_PNG_BYTES).then_some((stride, total))
+}
+
 /// One PNG picture as 8-bit RGBA (alpha not premultiplied), any bit depth or colour type.
 fn decode(png: &[u8]) -> windows::core::Result<(u32, u32, Vec<u8>)> {
     let Some(f) = FACTORY.with(|f| f.clone()) else { return Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL)) };
@@ -59,10 +72,13 @@ fn decode(png: &[u8]) -> windows::core::Result<(u32, u32, Vec<u8>)> {
         let frame = dec.GetFrame(0)?;
         let (mut w, mut h) = (0u32, 0u32);
         frame.GetSize(&mut w, &mut h)?;
+        let Some((stride, total)) = checked_rgba_layout(w, h) else {
+            return Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_INVALIDARG));
+        };
         let conv = f.CreateFormatConverter()?;
         conv.Initialize(&frame, &GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
-        let mut data = vec![0u8; w as usize * h as usize * 4];
-        conv.CopyPixels(std::ptr::null(), w * 4, &mut data)?;
+        let mut data = vec![0u8; total];
+        conv.CopyPixels(std::ptr::null(), stride, &mut data)?;
         Ok((w, h, data))
     }
 }
@@ -93,5 +109,13 @@ mod tests {
     #[test]
     fn a_broken_sample_is_an_error() {
         assert!(PngDecoder.decode(&TWO_PIXELS[..40], 0).is_err());
+    }
+
+    #[test]
+    fn rejects_oversized_or_wrapping_png_dimensions() {
+        assert_eq!(checked_rgba_layout(2, 1), Some((8, 8)));
+        assert_eq!(checked_rgba_layout(0, 10), None);
+        assert_eq!(checked_rgba_layout(0x4000_0001, 1), None);
+        assert_eq!(checked_rgba_layout(16_384, 16_384), None);
     }
 }
