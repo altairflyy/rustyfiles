@@ -1875,6 +1875,13 @@ pub(crate) fn names_no_folder(msg: &str) -> bool {
     t.is_empty() || t == WIN_E_ARG || t == rf_core::history::HOME_SHELL_PARSING
 }
 
+/// [`names_no_folder`], and with Settings → `this_pc_opens_home` on also a request for This PC (the Dock's This PC and File Explorer
+/// buttons, a shortcut to `shell:MyComputerFolder` or `::{20D04FE0-...}`): This PC opens as Home then, so such a request has nothing
+/// to show that Home does not, and it got a Home tab per start.
+pub(crate) fn names_no_folder_for(msg: &str, this_pc_opens_home: bool) -> bool {
+    names_no_folder(msg) || (this_pc_opens_home && parse_launch(msg).0.is_this_pc())
+}
+
 pub fn route_ipc(msg: String, cx: &mut App) {
     route_ipc_shown(msg, cx);
 }
@@ -1952,7 +1959,7 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
         None => (msg, false),
     };
     // Settings → `reuse_window_on_launch`: a start with no folder only brings the open window forward, no new tab
-    if names_no_folder(&msg) && !ours && cx.global::<crate::settings::Settings>().reuse_window_on_launch && bring_forward_open_window(cx) {
+    if names_no_folder_for(&msg, cx.global::<crate::settings::Settings>().this_pc_opens_home) && !ours && cx.global::<crate::settings::Settings>().reuse_window_on_launch && bring_forward_open_window(cx) {
         crate::shell::desktop::open::mark("main: the open window was brought forward, no tab");
         return true;
     }
@@ -13662,6 +13669,26 @@ mod launch_reuse_tests {
         }
         for m in [r"C:\Users", "shell:RecycleBinFolder", "--quick-search", "\u{1}select:C:/a.txt"] {
             assert!(!names_no_folder(m), "{m:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod this_pc_start_tests {
+    use super::{WIN_E_PLACE, names_no_folder_for};
+
+    #[test]
+    fn a_request_for_this_pc_names_no_folder_when_this_pc_opens_home() {
+        let this_pc = [WIN_E_PLACE, "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", "shell:::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"];
+        for m in this_pc {
+            assert!(names_no_folder_for(m, true), "{m:?}: This PC is Home, the open window shows it");
+            assert!(!names_no_folder_for(m, false), "{m:?}: This PC stays a place of its own: a tab, as before");
+        }
+        for m in ["", "--win-e", "shell:Home"] {
+            assert_eq!(names_no_folder_for(m, true), names_no_folder_for(m, false), "{m:?}");
+        }
+        for m in ["C:/Users", "shell:RecycleBinFolder", "--quick-search"] {
+            assert!(!names_no_folder_for(m, true), "{m:?}");
         }
     }
 }
