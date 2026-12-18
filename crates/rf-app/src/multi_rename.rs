@@ -101,12 +101,14 @@ impl FolderView {
         // different lengths
         let e = self.entry(lead);
         let at = if e.is_dir() || self.hidden_extension(lead, cx).is_some() { lead_text.len() } else { e.stem_len().min(lead_text.len()) };
+        // the leading box holds the name in the isolate the row shows it in (issue 3527)
+        let (lead_shown, name_at) = crate::rtl::edit_text(&lead_text);
         let (input, sub) = if self.uses_multiline_rename() {
             let inp = cx.new(|cx| {
                 TextareaState::new(window, cx)
                     .auto_grow(1, crate::folder_view::grid_rename_max_rows())
                     .submit_on_enter(true)
-                    .default_value(lead_text.clone())
+                    .default_value(lead_shown.clone())
             });
             let sub = cx.subscribe_in(&inp, window, |this, state, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Change => {
@@ -120,7 +122,7 @@ impl FolderView {
             });
             (RenameInput::Multi(inp), sub)
         } else {
-            let inp = cx.new(|cx| InputState::new(window, cx).default_value(lead_text.clone()));
+            let inp = cx.new(|cx| InputState::new(window, cx).default_value(lead_shown.clone()));
             let sub = cx.subscribe_in(&inp, window, |this, _, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Change => this.multi_sync(cx),
                 InputEvent::PressEnter { .. } => this.commit_multi_rename(window, cx),
@@ -132,7 +134,7 @@ impl FolderView {
         };
         input.set_context_menu_enabled(false, cx);
         input.focus(window, cx);
-        input.set_selected_range(at..at, cx);
+        input.set_selected_range(name_at + at..name_at + at, cx);
         self.set_renaming(Some((lead, input)), Some(sub));
         self.multi = Some(Multi { lead, items, before: lead_text, tokens: false });
         cx.notify();
@@ -141,7 +143,7 @@ impl FolderView {
 
     /// The leading box changed: the same edit is made in the other names.
     fn multi_sync(&mut self, cx: &mut Context<Self>) {
-        let Some(now) = self.renaming.as_ref().map(|(_, i)| crate::folder_view::strip_rename_newlines(&i.value(cx))) else { return };
+        let Some(now) = self.renaming.as_ref().map(|(_, i)| crate::rtl::strip_edit_marks(&crate::folder_view::strip_rename_newlines(&i.value(cx)))) else { return };
         let Some(m) = self.multi.as_mut() else { return };
         if now == m.before {
             return;
