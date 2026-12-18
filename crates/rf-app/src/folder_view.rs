@@ -5790,10 +5790,12 @@ impl FolderView {
             return vec![f32::from(self.grid_tile_w()); cols];
         }
         let font_px = crate::settings::list_text_px(window);
+        // Widths are measured with this font, not just this size (issue 797).
+        let style = window.text_style();
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (self.entries_gen, rows, ext, f32::from(font_px).to_bits(), chrome.to_bits(), &self.visible).hash(&mut h);
+            (self.entries_gen, rows, ext, style.font(), f32::from(font_px).to_bits(), chrome.to_bits(), &self.visible).hash(&mut h);
             self.renamed.as_ref().map(|(a, b)| (a.to_string(), b.to_string())).hash(&mut h);
             h.finish()
         };
@@ -5802,7 +5804,6 @@ impl FolderView {
         {
             return w.clone();
         }
-        let style = window.text_style();
         let mut widths = Vec::with_capacity(cols);
         for c in 0..cols {
             let mut most = 0f32;
@@ -5836,10 +5837,12 @@ impl FolderView {
             return LIST_COL_MAX;
         }
         let font_px = crate::settings::list_text_px(window);
+        // Widths are measured with this font, not just this size (issue 797).
+        let style = window.text_style();
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (self.entries_gen, ext, f32::from(font_px).to_bits(), chrome.to_bits(), &self.visible).hash(&mut h);
+            (self.entries_gen, ext, style.font(), f32::from(font_px).to_bits(), chrome.to_bits(), &self.visible).hash(&mut h);
             self.renamed.as_ref().map(|(a, b)| (a.to_string(), b.to_string())).hash(&mut h);
             h.finish()
         };
@@ -5848,7 +5851,6 @@ impl FolderView {
         {
             return w;
         }
-        let style = window.text_style();
         let mut most = 0f32;
         for &ei in &self.visible {
             let name = self.row_label(&self.entries[ei as usize], ext, self.renamed.as_ref());
