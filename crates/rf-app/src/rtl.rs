@@ -35,6 +35,26 @@ pub fn strip_edit_marks(text: &str) -> String {
     text.chars().filter(|c| !matches!(c, '\u{2066}' | '\u{2067}' | '\u{2069}')).collect()
 }
 
+/// Puts the isolate of [`edit_text`] back around a rename box text that an edit left without it. Typing a Persian name
+/// over a Latin stem is that edit. The selection keeps its place in the name. (issue 3527)
+pub fn keep_edit_isolate<M: InputModeKind>(state: &Entity<InputBaseState<M>>, window: &mut Window, cx: &mut App) {
+    let val = state.read(cx).value();
+    let plain = strip_edit_marks(&val);
+    let (shown, offset) = edit_text(&plain);
+    if shown == val.to_string() {
+        return;
+    }
+    let range = state.read(cx).selected_range();
+    let reversed = state.read(cx).is_selection_reversed();
+    let had = if val.starts_with('\u{2067}') { '\u{2067}'.len_utf8() } else { 0 };
+    let at = |i: usize| (i + offset).saturating_sub(had).min(shown.len());
+    let range = at(range.start)..at(range.end);
+    state.update(cx, |s, cx| {
+        s.set_value(shown, window, cx);
+        s.set_selected_range_with_direction(range, reversed, cx);
+    });
+}
+
 /// The drive card capacity line with its free word between the two sizes. The line opens with the free size and its Latin unit is the first strong character. A plain line is then laid out left to right and the Arabic free word pulls the number and unit pairs apart. Each pair keeps its own left to right isolate here. The whole line takes a right to left isolate when the free word needs one so it reads in Arabic order. (issue 2588)
 pub fn capacity_line(free: &str, free_word: &str, total: &str) -> String {
     if has_rtl(free_word) {
