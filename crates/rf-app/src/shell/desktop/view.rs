@@ -1,7 +1,8 @@
 //! The GPUI view of the desktop: state, what arrives from the worker threads, and drawing. The mouse and keyboard are `input.rs`, the
 //! operations on files are `operations.rs`, the menus are `menus.rs`; all of them are `impl DesktopView`.
 //!
-//! COST. Nothing runs at rest: no timer, no per-frame work. The view repaints when something changed (a message from a worker, a
+//! COST. Nothing runs at rest: no timer, no per-frame work, unless the seasonal falling snow is on (`seasonal`): then one
+//! 33 ms timer asks for frames while the desktop is not covered by a full-screen program, and stops with the switch. The view repaints when something changed (a message from a worker, a
 //! mouse or key event, an icon that arrived). The wallpaper is one bitmap, made on a worker thread for the size it is shown at and
 //! uploaded once. Icons are asked of the shared `ImageCache` as they are drawn, which fetches them lazily and keeps them under its
 //! own budget, as the file list does. A label's line breaking is worked out once per (name, width, font size) and remembered.
@@ -300,6 +301,11 @@ pub struct DesktopView {
     /// Whether a file operation was running at the last Status Center change (the bin's icon is read again when this turns off).
     pub(super) ops_busy: bool,
     save_task: Option<Task<()>>,
+    /// The falling snow's frame timer (`seasonal`), running only while its switch and the season hold.
+    snow_task: Option<Task<()>>,
+    /// Whether a full-screen program covered this monitor at the last look, and when that look was (the snow pauses).
+    snow_covered: bool,
+    snow_checked: Option<Instant>,
     pub(super) load_note: Option<String>,
     pub(super) tx: mpsc::UnboundedSender<Msg>,
 }
@@ -474,9 +480,52 @@ impl DesktopView {
             ops_busy: false,
             ops_failure: 0,
             save_task: None,
+            snow_task: None,
+            snow_covered: false,
+            snow_checked: None,
             load_note: None,
             tx,
         }
+    }
+
+    /// The falling snow's timer, kept in line with its switch: started when the snow should fall, dropped when it should
+    /// not. The timer asks for a frame every 33 ms (about 30 a second, half the usual refresh: snow does not need more),
+    /// except while a full-screen program covers this monitor, looked at twice a second instead of every frame.
+    fn sync_snow(&mut self, cx: &mut Context<Self>) {
+        let want = crate::seasonal::desktop_snow_on(cx) && crate::settings::animations();
+        if !want {
+            self.snow_task = None;
+            return;
+        }
+        if self.snow_task.is_some() {
+            return;
+        }
+        self.snow_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(33)).await;
+                let more = this.update(cx, |v, cx| {
+                    if !crate::seasonal::desktop_snow_on(cx) || !crate::settings::animations() {
+                        v.snow_task = None;
+                        cx.notify();
+                        return false;
+                    }
+                    if v.cover.is_some() && v.snow_checked.is_none_or(|at| at.elapsed() >= Duration::from_millis(500)) {
+                        v.snow_checked = Some(Instant::now());
+                        v.snow_covered = v.backend.as_ref().and_then(|b| b.specs.get(b.canvas)).is_some_and(|spec| {
+                            let r = spec.rect;
+                            rf_win::dock::fullscreen::on_monitor(rf_win::dock::layout::Rect::new(r.left, r.top, r.right, r.bottom))
+                        });
+                    }
+                    if !v.snow_covered {
+                        cx.notify();
+                    }
+                    true
+                });
+                if !matches!(more, Ok(true)) {
+                    break;
+                }
+            }
+        }));
     }
 
     /// Height of the strip under the canvas: the preview has one, the cover has none (it IS the desktop; a notice floats over it).
@@ -1286,6 +1335,7 @@ impl Render for DesktopView {
             let settings = cx.global::<crate::settings::Settings>();
             (settings.show_extensions, settings.show_thumbnails, f32::from(settings.desktop_corner_radius))
         };
+        self.sync_snow(cx);
         let live_wallpaper = self.cover.is_some() && self.live_active;
         if live_wallpaper {
             self.drop_wallpaper(cx);
@@ -1309,6 +1359,10 @@ impl Render for DesktopView {
             Some(w) => img(w.image.clone()).absolute().left(px(0.)).top(px(0.)).w(px(sw)).h(px(sh)).object_fit(ObjectFit::Fill).rounded(px(radius)).into_any_element(),
             None => div().absolute().left(px(0.)).top(px(0.)).w(px(sw)).h(px(sh)).bg(rgb_of(bg)).rounded(px(radius)).into_any_element(),
         });
+        // the season's falling snow, over the wallpaper and under the icons; the time is the view's own clock, so the
+        // flakes are where they should be after a pause instead of jumping
+        let snow: Option<AnyElement> = (crate::seasonal::desktop_snow_on(cx) && crate::settings::animations())
+            .then(|| crate::seasonal::falling_snow(cx.global::<crate::settings::Settings>().snow(), self.boot.elapsed().as_secs_f32()));
         // (what shows behind a rounded corner: black, as a screen's own corner would be)
         let behind = (!live_wallpaper && radius > 0.0).then(|| div().absolute().left(px(0.)).top(px(0.)).w(px(sw)).h(px(sh)).bg(gpui_kit::black()));
 
@@ -1460,6 +1514,7 @@ impl Render for DesktopView {
             .child(events)
             .children(behind)
             .children(wallpaper)
+            .children(snow)
             .children(tiles)
             .children(outline)
             .children(ghosts)

@@ -470,6 +470,9 @@ pub mod dock {
         #[derive(Debug, Clone, Copy, Default)]
         pub struct Rect { pub left: i32, pub top: i32, pub right: i32, pub bottom: i32 }
         impl Rect {
+            pub fn new(left: i32, top: i32, right: i32, bottom: i32) -> Self {
+                Self { left, top, right, bottom }
+            }
             pub fn from_xywh(x: i32, y: i32, w: i32, h: i32) -> Self {
                 Self { left: x, top: y, right: x + w, bottom: y + h }
             }
@@ -521,6 +524,7 @@ pub mod dock {
         pub const DEFAULT: &[&str] = &[];
     }
     pub mod fullscreen {
+        pub fn on_monitor(_monitor: super::layout::Rect) -> bool { false }
         pub fn set_ignored_apps(_list: &str) {}
         pub fn is_capture_overlay(_hwnd: isize) -> bool { false }
         pub fn is_capture_window(_hwnd: isize) -> bool { false }

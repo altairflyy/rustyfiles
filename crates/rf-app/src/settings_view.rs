@@ -406,6 +406,11 @@ const SEARCH_WORDS: &[(&str, &str)] = &[
     ("Windows kabuğu olarak rustyfiles (deneysel)", "shell explorer.exe replace explorer desktop taskbar start menu kabuk masaüstü görev çubuğu başlat"),
     ("Pencere kapatılınca arka planda çalışmaya devam et", "background tray fast start win+e speed arka plan tepsi hızlı açılış"),
     ("Windows başladığında rustyfiles'ı aç", "startup autostart boot sign in başlangıç otomatik başlat açılış"),
+    ("Snow falling on the desktop", "snow falling desktop wallpaper new year christmas winter flakes kar masaüstü yılbaşı снег рабочий стол новый год снежинки"),
+    ("How many flakes", "snow flakes amount density many thick kar yoğunluk снег снежинки количество густота плотность"),
+    ("Flake size", "snow flake size big small kar büyüklük снег размер снежинок крупные мелкие"),
+    ("Falling speed", "snow falling speed fast slow kar hız снег скорость падения быстро медленно"),
+    ("Sideways sway", "snow sway wind sideways drift kar rüzgar снег ветер качание вбок"),
     ("Ses simgesine sağ tık menüyü açsın", "sound volume right click menu output devices speakers mixer ses sağ tık menü çıkış aygıtı hoparlör karıştırıcı"),
     ("Yeniden başlat ve kapat sormadan çalışsın", "shutdown power confirm confirmation restart yeniden başlat kapat onay"),
 ];
@@ -2584,7 +2589,124 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         Some(t!("The Dock and its Start menu stay without snow and frost, while the file manager's windows and HyperSearch keep the decorations.")),
         sw("seasonal-decor-no-dock", p, s.seasonal_decor_no_dock, |s, v| s.seasonal_decor_no_dock = v),
     ));
+    // snow falling over the desktop (seasonal.rs): its own switch, off by default, because it moves and asks for frames
+    v.push(seasonal_snow_card(p, s, cx));
     v
+}
+
+/// One falling-snow slider: which setting, its slider id (0..=4 HyperGlass, 5 and 6 the Dock's, 7..=9 the pointer
+/// blur's), its range and step. The slider's positions are the steps between the ends.
+#[derive(Clone, Copy)]
+enum SnowKnob {
+    Amount,
+    Size,
+    Speed,
+    Sway,
+}
+
+impl SnowKnob {
+    const ALL: [SnowKnob; 4] = [SnowKnob::Amount, SnowKnob::Size, SnowKnob::Speed, SnowKnob::Sway];
+
+    fn id(self) -> usize {
+        10 + self as usize
+    }
+
+    fn range(self) -> (u16, u16, u16) {
+        use crate::settings::SnowConfig;
+        match self {
+            SnowKnob::Amount => (SnowConfig::AMOUNT.0, SnowConfig::AMOUNT.1, 10),
+            SnowKnob::Size => (SnowConfig::SIZE.0, SnowConfig::SIZE.1, 5),
+            SnowKnob::Speed => (SnowConfig::SPEED.0, SnowConfig::SPEED.1, 5),
+            SnowKnob::Sway => (SnowConfig::SWAY.0, SnowConfig::SWAY.1, 5),
+        }
+    }
+
+    fn get(self, s: &Settings) -> u16 {
+        let snow = s.snow();
+        match self {
+            SnowKnob::Amount => snow.amount,
+            SnowKnob::Size => snow.size,
+            SnowKnob::Speed => snow.speed,
+            SnowKnob::Sway => snow.sway,
+        }
+    }
+
+    fn set(self, s: &mut Settings, v: u16) {
+        match self {
+            SnowKnob::Amount => s.seasonal_snow_amount = v,
+            SnowKnob::Size => s.seasonal_snow_size = v,
+            SnowKnob::Speed => s.seasonal_snow_speed = v,
+            SnowKnob::Sway => s.seasonal_snow_sway = v,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            SnowKnob::Amount => t!("How many flakes"),
+            SnowKnob::Size => t!("Flake size"),
+            SnowKnob::Speed => t!("Falling speed"),
+            SnowKnob::Sway => t!("Sideways sway"),
+        }
+    }
+
+    fn desc(self) -> &'static str {
+        match self {
+            SnowKnob::Amount => t!("Flakes on a 1920x1080 desktop. Bigger desktops get more by area, never more than 320."),
+            SnowKnob::Size => t!("How big the flakes are, as a percent of the usual snow."),
+            SnowKnob::Speed => t!("How fast the snow falls, as a percent of the usual snow."),
+            SnowKnob::Sway => t!("How far flakes drift from side to side as they fall. At zero they fall straight."),
+        }
+    }
+
+    fn shown(self, v: u16) -> String {
+        match self {
+            SnowKnob::Amount => v.to_string(),
+            _ => crate::i18n::pct(f32::from(v)),
+        }
+    }
+}
+
+/// "Snow falling on the desktop": the switch, and its four sliders under it, shown whether the switch is on or not, so
+/// the snow can be set up before it is turned on. A step applies at once (`update_live`): the desktop reads the file
+/// again once the steps settle, as the pointer blur's sliders do.
+fn seasonal_snow_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
+    let toggle = sw("seasonal-desktop-snow", p, s.seasonal_desktop_snow, |s, v| s.seasonal_desktop_snow = v);
+    let mut rows: Vec<AnyElement> = Vec::new();
+    for knob in SnowKnob::ALL {
+        let (lo, hi, step) = knob.range();
+        let value = knob.get(s);
+        let spec = SliderSpec {
+            id: knob.id(),
+            max: ((hi - lo) / step) as u8,
+            big: 5,
+            get: std::rc::Rc::new(move |cx| ((knob.get(cx.global::<Settings>()) - lo) / step) as u8),
+            apply: std::rc::Rc::new(move |pos, cx| {
+                let v = (lo + u16::from(pos) * step).min(hi);
+                if knob.get(cx.global::<Settings>()) != v {
+                    settings::update_live(cx, move |s| knob.set(s, v));
+                }
+            }),
+            release: Some(std::rc::Rc::new(|cx| settings::update(cx, |_| {}))),
+        };
+        let control = h_flex()
+            .gap_3()
+            .items_center()
+            .child(slider_for(spec, p, ((value - lo) / step) as u8, hg_focus(cx, knob.id()), slider_dragged(cx, knob.id())))
+            .child(div().w(px(40.)).flex_shrink_0().text_right().text_sm().text_color(p.text_secondary).child(knob.shown(value)))
+            .into_any_element();
+        rows.push(sub(p, knob.title(), Some(knob.desc()), control));
+    }
+    shell(p)
+        .child(card_body(
+            p,
+            L::Snowflake,
+            t!("Snow falling on the desktop").into(),
+            Some(t!("While the season holds, snow falls over the wallpaper, behind the icons. It pauses while a full-screen program covers the desktop, and it follows the Animations setting.").into()),
+            Some(toggle),
+        ))
+        .child(div().h(px(1.)).bg(p.divider))
+        .child(v_flex().py_1().children(rows))
+        .into_any_element()
 }
 
 /// Background tint presets (Files' "Background color").

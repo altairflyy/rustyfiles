@@ -68,7 +68,7 @@ const ONLY_RESET_ALL: &[&str] = &[
 
     "dock_hide_places", "drive_place_icons", "drive_places", "explorer_sidebar_width", 
     "hd_pinned_top", "own_thumbnails", "restore_session", "sidebar_bin_in_list", 
-    "accent_active_tab", "accent_address_bar", "accent_commandbar", "archive_choices", "details_name_only", "dialog_placement", "dock_backdrop_hide_maximized", "dock_bar_app_theme", "dock_hyperisland", "dock_icon_shadow", "dock_keep_thin_on_hover", "dock_language_hint", "dock_left_centre", "dock_left_centre_space", "dock_reveal_delay", "dock_show_task_manager", "dock_start_app_overview", "dock_start_icon", "dock_tray_all_icons", "dock_volume_mixer", "dock_win_search", "dock_window_titles", "folder_animations", "folder_size_on_hover", "heatmap_style", "hg_flat_maximized", "home_drives_list", "paste_image_format", "quicklook_path", "seasonal_decor_no_dock", "seasonal_reset_done", "shell_volume_keys", "snip_sound", "space_seer", "usb_stop_hotkey", "usb_stop_hotkey_keys", "vertical_tabs_width",
+    "accent_active_tab", "accent_address_bar", "accent_commandbar", "archive_choices", "details_name_only", "dialog_placement", "dock_backdrop_hide_maximized", "dock_bar_app_theme", "dock_hyperisland", "dock_icon_shadow", "dock_keep_thin_on_hover", "dock_language_hint", "dock_left_centre", "dock_left_centre_space", "dock_reveal_delay", "dock_show_task_manager", "dock_start_app_overview", "dock_start_icon", "dock_tray_all_icons", "dock_volume_mixer", "dock_win_search", "dock_window_titles", "folder_animations", "folder_size_on_hover", "heatmap_style", "hg_flat_maximized", "home_drives_list", "paste_image_format", "quicklook_path", "seasonal_reset_done", "shell_volume_keys", "snip_sound", "space_seer", "usb_stop_hotkey", "usb_stop_hotkey_keys", "vertical_tabs_width",
 ];
 
 /// The fields drawn on a sub-page: resetting that page puts exactly these back to their defaults.
@@ -193,7 +193,7 @@ const FIELD_NAMES: &[&str] = &[
     "tile_size_line", "video_badge", "video_badge_corner", "thumb_app_badge", "backdrop", 
     "solid_cleartype", "tint", "background_image", "background_opacity", "hg_frost", "hg_tint", 
     "hg_refraction", "hg_saturation", "hg_surface", "hg_freeze_behind", "font", "text_percent", 
-    "seasonal_decor", "seasonal_notice", "seasonal_strip_seen", "show_toolbar", "show_statusbar", 
+    "seasonal_decor", "seasonal_desktop_snow", "seasonal_snow_density", "seasonal_snow_amount", "seasonal_snow_size", "seasonal_snow_speed", "seasonal_snow_sway", "seasonal_notice", "seasonal_strip_seen", "show_toolbar", "show_statusbar", 
     "statusbar_media_duration", "sync_layout", "default_sort", "default_sort_desc", "default_sort_then", 
     "default_group", "folders_first", "files_first", "columns", "show_system_files", 
     "show_dot_files", "show_thumbnails", "list_thumbnails", "windows_placeholder_icons", 
@@ -254,7 +254,7 @@ const FIELDS_ON: &[(Sub, &[&str])] = &[
     (Sub::GeneralStartup, &["quick_setup_closed", "run_in_background", "startup", "startup_pages", "tips_off"]),
     (Sub::GeneralOps, &["notify_long_ops", "sound_long_ops", "status_clear_hours", "transfer_progress"]),
     (Sub::GeneralBackup, &[]),
-    (Sub::GeneralSeasonal, &["seasonal_decor"]),
+    (Sub::GeneralSeasonal, &["seasonal_decor", "seasonal_decor_no_dock", "seasonal_desktop_snow", "seasonal_snow_density", "seasonal_snow_amount", "seasonal_snow_size", "seasonal_snow_speed", "seasonal_snow_sway"]),
     (Sub::AppearanceTheme, &["accent_color", "app_icon", "backdrop", "background_image", "background_opacity", "font", "hg_freeze_behind", "hg_frost", "hg_refraction", "hg_saturation", "hg_surface", "hg_tint", "icon_theme", "icon_theme_pack", "menu_material", "solid_cleartype", "text_percent", "theme", "theme_folder", "tint"]),
     (Sub::AppearanceWindow, &["animations", "compact_menus", "compact_window", "explorer_metrics", "scrollbar_always", "show_scrollbar", "show_statusbar", "statusbar_media_duration", "windows_file_explorer_theme"]),
     (Sub::AppearanceBars, &["bookmarks_bar", "bookmarks_bar_tab_height", "bookmarks_live_drag", "command_bar_height", "commandbar_on_home", "commandbar_on_home_explorer_look", "commandbar_over_list", "show_toolbar", "toolbar_accent_icons", "toolbar_commands", "toolbar_extra", "toolbar_hidden", "toolbar_icon_size", "toolbar_look", "toolbar_order", "toolbar_right_order", "toolbar_windows_icons"]),

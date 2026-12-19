@@ -255,6 +255,60 @@ pub enum AnimPref {
     Off,
 }
 
+/// Settings > General > Seasonal: how thick the falling snow on the desktop is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SnowDensity {
+    Light,
+    #[default]
+    Normal,
+    Heavy,
+}
+
+impl SnowDensity {
+    /// Flakes on a 1920x1080 desktop; other sizes scale by area (`seasonal::flakes`).
+    pub fn flakes(self) -> u16 {
+        match self {
+            SnowDensity::Light => 60,
+            SnowDensity::Normal => 120,
+            SnowDensity::Heavy => 220,
+        }
+    }
+}
+
+/// The falling snow as the user set it: how many flakes on a 1920x1080 desktop, and size, speed and sway as percents of
+/// the shipped snow. Every value is cut to its range when read (`Settings::snow`), so a hand-edited file cannot ask for
+/// more than the desktop can draw cheaply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnowConfig {
+    pub amount: u16,
+    pub size: u16,
+    pub speed: u16,
+    pub sway: u16,
+}
+
+impl Default for SnowConfig {
+    fn default() -> Self {
+        SnowConfig { amount: 180, size: 100, speed: 100, sway: 100 }
+    }
+}
+
+impl SnowConfig {
+    pub const AMOUNT: (u16, u16) = (20, 320);
+    pub const SIZE: (u16, u16) = (50, 200);
+    pub const SPEED: (u16, u16) = (25, 250);
+    pub const SWAY: (u16, u16) = (0, 200);
+
+    pub fn clamped(self) -> Self {
+        SnowConfig {
+            amount: self.amount.clamp(Self::AMOUNT.0, Self::AMOUNT.1),
+            size: self.size.clamp(Self::SIZE.0, Self::SIZE.1),
+            speed: self.speed.clamp(Self::SPEED.0, Self::SPEED.1),
+            sway: self.sway.clamp(Self::SWAY.0, Self::SWAY.1),
+        }
+    }
+}
+
 /// Settings → Appearance → Window → Folder transition animations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -1547,6 +1601,20 @@ pub struct Settings {
     /// and HyperSearch keep theirs. Off by default: the Dock is decorated as before. Issues 2525 and 2667 disliked the snow on the
     /// taskbar, and turning `seasonal_decor` off took the frost away from the windows too. Settings > General > Seasonal.
     pub seasonal_decor_no_dock: bool,
+    /// Snow falling over the desktop wallpaper (behind the icons), only while a season holds (`seasonal::SEASON`). Its own
+    /// switch, off by default: unlike the resting snow it moves, so it asks for frames while it is on. Settings > General > Seasonal.
+    pub seasonal_desktop_snow: bool,
+    /// How thick that snow was, before the sliders below: kept so a file that chose Light or Heavy keeps its amount
+    /// (`migrate` moves it into `seasonal_snow_amount` once and puts this back to Normal).
+    pub seasonal_snow_density: SnowDensity,
+    /// Flakes on a 1920x1080 desktop (20 to 320, 180 by default); other sizes scale by area, never past 320 drawn.
+    pub seasonal_snow_amount: u16,
+    /// Flake size, percent of the shipped snow (50 to 200, 100 by default: radii about 1.5 to 5 px).
+    pub seasonal_snow_size: u16,
+    /// Falling speed, percent of the shipped snow (25 to 250, 100 by default).
+    pub seasonal_snow_speed: u16,
+    /// How far flakes sway sideways, percent of the shipped snow (0 to 200, 100 by default; 0 falls straight).
+    pub seasonal_snow_sway: u16,
     /// No longer read: the first day of the season whose Windows notification was sent ("2026-12-10"). Kept so that files that carry it
     /// load as they are.
     pub seasonal_notice: String,
@@ -2469,6 +2537,12 @@ impl Default for Settings {
             text_percent: 100,
             seasonal_decor: false,
             seasonal_decor_no_dock: false,
+            seasonal_desktop_snow: false,
+            seasonal_snow_density: SnowDensity::Normal,
+            seasonal_snow_amount: SnowConfig::default().amount,
+            seasonal_snow_size: SnowConfig::default().size,
+            seasonal_snow_speed: SnowConfig::default().speed,
+            seasonal_snow_sway: SnowConfig::default().sway,
             seasonal_notice: String::new(),
             seasonal_strip_seen: String::new(),
             seasonal_reset_done: false,
@@ -3210,6 +3284,26 @@ impl Settings {
             self.seasonal_decor = false;
             self.seasonal_reset_done = true;
         }
+        // The falling snow's density preset became sliders: a file that chose Light or Heavy keeps that amount, a file
+        // that left Normal (or never had the switch) gets the new default amount. The preset goes back to Normal so
+        // this runs once and a later slider choice of exactly the default amount is not undone on the next load.
+        if self.seasonal_snow_density != SnowDensity::Normal {
+            if self.seasonal_snow_amount == SnowConfig::default().amount {
+                self.seasonal_snow_amount = self.seasonal_snow_density.flakes();
+            }
+            self.seasonal_snow_density = SnowDensity::Normal;
+        }
+    }
+
+    /// The falling snow as set, every value cut to its range.
+    pub fn snow(&self) -> SnowConfig {
+        SnowConfig {
+            amount: self.seasonal_snow_amount,
+            size: self.seasonal_snow_size,
+            speed: self.seasonal_snow_speed,
+            sway: self.seasonal_snow_sway,
+        }
+        .clamped()
     }
 
     /// Field by field: a value this version doesn't understand (a newer build's theme, a
@@ -3800,6 +3894,28 @@ mod tests {
         assert_eq!(renderer_mode(P::Gpu, true), M::Gpu);
         assert_eq!(renderer_mode(P::Gpu, false), M::Gpu);
         assert_eq!(renderer_mode(P::Cpu, false), M::Cpu);
+    }
+
+    #[test]
+    fn the_snow_density_preset_becomes_the_amount_slider_once() {
+        // a file that chose a preset keeps that amount; the preset itself goes back to Normal
+        let light = super::Settings::parse_migrated("seasonal_snow_density = \"light\"\n").unwrap();
+        assert_eq!(light.snow().amount, 60);
+        assert_eq!(light.seasonal_snow_density, super::SnowDensity::Normal);
+        let heavy = super::Settings::parse_migrated("seasonal_snow_density = \"heavy\"\n").unwrap();
+        assert_eq!(heavy.snow().amount, 220);
+        // Normal, or no preset at all, gets the new default snow
+        let plain = super::Settings::parse_migrated("seasonal_snow_density = \"normal\"\n").unwrap();
+        assert_eq!(plain.snow(), super::SnowConfig::default());
+        assert_eq!(super::Settings::parse_migrated("").unwrap().snow(), super::SnowConfig::default());
+        // a slider choice already in the file wins over the preset, and survives a save and a load
+        let set = super::Settings::parse_migrated("seasonal_snow_density = \"light\"\nseasonal_snow_amount = 250\nseasonal_snow_size = 150\n").unwrap();
+        assert_eq!((set.snow().amount, set.snow().size), (250, 150));
+        let back = super::Settings::parse_migrated(&toml::to_string_pretty(&set).unwrap()).unwrap();
+        assert_eq!(back.snow(), set.snow());
+        // values past the ranges are cut when read, not when saved
+        let wild = super::Settings::parse_migrated("seasonal_snow_amount = 9000\nseasonal_snow_speed = 9000\n").unwrap();
+        assert_eq!((wild.snow().amount, wild.snow().speed), (320, 250));
     }
 
     #[test]
