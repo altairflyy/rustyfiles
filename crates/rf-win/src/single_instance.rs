@@ -201,6 +201,15 @@ fn elevation_of(pid: Option<u32>) -> Option<bool> {
     }
 }
 
+/// Whether the process serving the pipe `h` runs as this account. Pipe names are one namespace for the whole PC, so another account
+/// signed in at the same time could take one of these names first and receive what is sent to it: the folders and arguments of a
+/// start, the Dock's search answers (a private security report, 2026-12-15). The server's token names its account. An elevated
+/// rustyfiles' token may not be readable from a normal process (see [`same_program_runs_elevated`]); then the server must run a
+/// program file from this program's own folder, in this session. What cannot be told is no.
+pub(crate) fn server_is_this_user(h: HANDLE) -> bool {
+    crate::statepipe::verified_pipe_server_pid(h).is_some()
+}
+
 /// Another process of this very program file, in this session, that runs elevated (or whose token this process may not read).
 fn same_program_runs_elevated() -> bool {
     use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
