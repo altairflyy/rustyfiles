@@ -294,6 +294,13 @@ pub fn get_image(path: &Path, size: u32, kind: Kind) -> anyhow::Result<Bgra> {
                 Ok(answer) => answer,
                 Err(why) => {
                     log::warn!("thumbnail: the shell gave no answer for {} ({why:?})", path.display());
+                    // a common picture still gets its thumbnail from our own decoders: left to the icon, every picture
+                    // asked after a stuck provider showed none, while the preview pane drew the same file
+                    if is_common_picture(path)
+                        && let Some(b) = crate::look::decode::own_picture_thumbnail(path, size)
+                    {
+                        return Ok(b);
+                    }
                     Err(anyhow::anyhow!("the shell thumbnail did not answer: {why:?}"))
                 }
             }
