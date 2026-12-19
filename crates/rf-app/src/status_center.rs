@@ -3178,7 +3178,15 @@ fn open_popup(ops: &Entity<Ops>, owner: AnyWindowHandle, cx: &mut App) -> Option
     // on HyperGlass the panel is on the same glass as the menus (it was Acrylic there)
     let (liquid, bg) = material.resolve(crate::glass::liquid(owner_hwnd), explorer_style, crate::settings::materials_available(), crate::settings::glass_available());
     let explorer_style = bg == WindowBackgroundAppearance::Opaque;
-    let backdrop = if bg == WindowBackgroundAppearance::Blurred { crate::theme::window_material(bg) } else { bg };
+    // Use Transparent for the window background when drawing a rounded card (explorer style),
+    // so the corners outside the rounded shape are transparent instead of white.
+    let backdrop = if explorer_style {
+        WindowBackgroundAppearance::Transparent
+    } else if bg == WindowBackgroundAppearance::Blurred {
+        crate::theme::window_material(bg)
+    } else {
+        bg
+    };
     let top = theme::titlebar_h() + px(theme::address_row_h(false) - 4.);
     let x = origin.x + width - px(8. + FLYOUT_W);
     let bounds = Bounds::new(point(x, origin.y + top), size(px(FLYOUT_W), px(120.)));
