@@ -615,6 +615,8 @@ fn apply(cx: &mut App, role: Role) {
     let win_search = cx.try_global::<Settings>().is_some_and(|s| s.dock_win_search);
     let host = cx.global_mut::<KeysHost>();
     host.service.set_combos(combos);
+    // (the same chord as a registered hotkey: the hook does not see keys pressed over a program running as administrator)
+    crate::snip::set_backup_hotkey(combos, cx);
     host.service.set_win_e(win_e);
     // (the dock stands in for Windows' taskbar, whose Win+1 .. Win+9 then do nothing: issue 91, beside Explorer too)
     host.service.set_digits(role == Role::Dock && win && dock_enabled);
@@ -678,6 +680,7 @@ fn stop_because(cx: &mut App, why: &str) {
     }
     let mut host = cx.remove_global::<KeysHost>();
     host.service.stop_because(why);
+    crate::snip::set_backup_hotkey(false, cx);
     // (the panel's keys went with the layer: the panel goes too, and the history stops listening, since nothing can open it now)
     crate::clip_panel::close(cx);
     crate::clip_panel::sync(cx);
