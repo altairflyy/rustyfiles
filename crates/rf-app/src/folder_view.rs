@@ -10087,7 +10087,7 @@ impl FolderView {
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                        if !names_only || renaming_row || this.hits_name(ei, ev.position) {
+                        if details_right_click_hits_item(names_only, renaming_row, this.hits_name(ei, ev.position)) {
                             this.on_row_right_down(vi, Some(ev.position), window, cx);
                         }
                     }),
@@ -10130,16 +10130,20 @@ impl FolderView {
                         .children(compare_marks.as_ref().and_then(|m| self.compare_mark_of(m, ei)).map(|m| compare::badge(m, vi)))
                         // (not while the rename box is there: it took half the column with the box, which then showed only part
                         // of the name and scrolled it, issue 449)
-                        // Right-clicking the blank space to the right of the name opens the folder's background menu, like File Explorer (issue 2553).
+                        // Right-clicking the blank space to the right of the name opens the folder's background menu only when
+                        // selection is limited to name and icon (issues 2553, 3711); with full-row selection the whole row belongs
+                        // to the item.
                         .when(!renaming_row, |d| {
                             d.child(
                                 div()
                                     .flex_1()
                                     .h_full()
-                                    .on_mouse_down(
-                                        MouseButton::Right,
-                                        cx.listener(|this, _: &MouseDownEvent, window, cx| this.on_background_right_down(window, cx)),
-                                    ),
+                                    .when(names_only, |d| {
+                                        d.on_mouse_down(
+                                            MouseButton::Right,
+                                            cx.listener(|this, _: &MouseDownEvent, window, cx| this.on_background_right_down(window, cx)),
+                                        )
+                                    }),
                             )
                         })
                         .children(cloud_badge),
@@ -13821,8 +13825,30 @@ fn row_press_band(mode: ViewMode, on_item: bool, was_selected: bool, boxes_from_
     (boxes_from_rows && matches!(mode, ViewMode::Details | ViewMode::Columns) && !takes_item).then_some(!plain)
 }
 
+/// Whether a right-click on a Details row opens the item's menu (`true`) or falls through to the folder's background menu (`false`).
+fn details_right_click_hits_item(names_only: bool, renaming_row: bool, hits_name: bool) -> bool {
+    !names_only || renaming_row || hits_name
+}
+
 #[cfg(test)]
 mod row_press_tests {
+    #[test]
+    fn details_blank_right_click_follows_names_only() {
+        use super::details_right_click_hits_item;
+        for renaming in [false, true] {
+            for hits_name in [false, true] {
+                assert!(
+                    details_right_click_hits_item(false, renaming, hits_name),
+                    "with full-row selection the whole row opens the item menu",
+                );
+            }
+        }
+        assert!(!details_right_click_hits_item(true, false, false));
+        assert!(details_right_click_hits_item(true, false, true));
+        assert!(details_right_click_hits_item(true, true, false));
+        assert!(details_right_click_hits_item(true, true, true));
+    }
+
     #[test]
     fn details_box_must_reach_the_icon_or_the_visible_label() {
         use super::{Bounds, NameTargets, point, px};
