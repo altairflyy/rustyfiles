@@ -560,7 +560,7 @@ pub fn heal(path: &Path) -> usize {
     let list_dirs = |d: &Path| -> Vec<PathBuf> {
         std::fs::read_dir(d).map(|r| r.flatten().filter(|e| e.path().is_dir()).map(|e| e.path()).collect()).unwrap_or_default()
     };
-    let mut changed = 0;
+    let mut changed = repair_store_pins(&mut file.pins, super::identity::store_id);
     for pin in file.pins.iter_mut().chain(file.left.iter_mut()) {
         if repair_taskbar_tab_icon(pin) {
             log::info!("dock: the pin of {} got its own icon back", pin.name);
@@ -593,6 +593,33 @@ pub fn heal(path: &Path) -> usize {
         log::warn!("dock: the healed pins could not be written: {e}");
     }
     changed
+}
+
+/// Older pins made from a running Store window kept its versioned executable and lost the window icon on close (#3961).
+/// Only repair plain executable pins. If Start already supplied the same pin, keep its position and picture.
+fn repair_store_pins(pins: &mut Vec<OwnPin>, resolve: impl Fn(&Path) -> Option<String>) -> usize {
+    let mut known: Vec<String> = pins.iter().filter_map(|p| match &p.launch {
+        LaunchRec::Packaged { id } => Some(id.to_lowercase()),
+        _ => None,
+    }).collect();
+    let mut count = 0;
+    pins.retain_mut(|pin| {
+        let LaunchRec::Exe { path, args } = &pin.launch else { return true };
+        if !args.is_empty() || pin.aumid.is_some() || !matches!(&pin.icon, IconRec::File { path: icon } if icon == path) {
+            return true;
+        }
+        let Some(id) = resolve(path) else { return true };
+        count += 1;
+        let key = id.to_lowercase();
+        if known.contains(&key) { return false; }
+        known.push(key.clone());
+        pin.aumid = Some(key);
+        pin.exe = None;
+        pin.launch = LaunchRec::Packaged { id: id.clone() };
+        pin.icon = IconRec::Packaged { id };
+        true
+    });
+    count
 }
 
 /// Why a change was not made.
@@ -703,6 +730,26 @@ mod tests {
         let d = std::env::temp_dir().join(format!("rf-dockpins-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn only_a_plain_store_exe_pin_is_repaired_and_the_original_start_pin_wins() {
+        let id = "Demo_publisher!App";
+        let path = PathBuf::from(r"C:\Apps\sample.exe");
+        let plain = OwnPin { name: "Sample".into(), aumid: None, exe: Some(path.to_string_lossy().to_lowercase()),
+            launch: LaunchRec::Exe { path: path.clone(), args: String::new() }, icon: IconRec::File { path: path.clone() } };
+        let mut pins = vec![plain.clone()];
+        assert_eq!(repair_store_pins(&mut pins, |_| Some(id.into())), 1);
+        assert_eq!(pins[0].icon, IconRec::Packaged { id: id.into() });
+        assert_eq!(pins[0].launch, LaunchRec::Packaged { id: id.into() });
+        let mut start = pins[0].clone();
+        start.name = "From Start".into();
+        let custom = OwnPin { icon: IconRec::File { path: "chosen.ico".into() }, ..plain.clone() };
+        let args = OwnPin { launch: LaunchRec::Exe { path, args: "--profile work".into() }, ..plain.clone() };
+        let mut pins = vec![plain, custom.clone(), start.clone(), args.clone()];
+        assert_eq!(repair_store_pins(&mut pins, |_| Some(id.into())), 1);
+        assert_eq!(pins, [custom, start, args]);
+        assert_eq!(repair_store_pins(&mut pins, |_| panic!("nothing to repair")), 0);
     }
 
     #[test]
