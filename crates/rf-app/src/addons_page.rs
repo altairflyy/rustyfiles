@@ -54,6 +54,13 @@ struct State {
     theme_shown: usize,
     /// Each theme's name and author, folded, in the list's order: what the search looks in (made once when the list arrives).
     theme_hay: Vec<String>,
+    /// The store's themes that are in the themes folder, by id: read with the list (off the interface thread), then kept up to date
+    /// by Install and Remove.
+    theme_installed: std::collections::HashSet<String>,
+    /// [`Self::theme_installed`] and the applied theme as they were when the list last started over (read, searched, filtered):
+    /// those come first ([`installed_first`]). A copy, not the live set, so a card does not jump to the top from under the pointer
+    /// as soon as its Install is clicked, while its Apply is the next click.
+    theme_first: (std::collections::HashSet<String>, String),
     /// Each add-on's logo once read (`None`: there is none, it could not be read: the card keeps its symbol).
     logos: HashMap<String, Option<Arc<RenderImage>>>,
     logo_loading: std::collections::HashSet<String>,
@@ -240,6 +247,29 @@ fn matching_themes(list: &[ThemeInfo], hay: &[String], query: &str, filter: Them
     (0..list.len())
         .filter(|&i| filter.admits(list[i].appearance.as_deref()) && hay.get(i).is_some_and(|h| words.iter().all(|w| h.contains(w.as_str()))))
         .collect()
+}
+
+/// `hits` (indexes into the list) with the applied theme first, then the other installed ones, then the rest, each part in the list's
+/// order. The store lists about 2000 themes, twelve at a time: a theme installed from far down the list had to be looked for again
+/// (pressing Show more page after page) to apply it again after trying another one.
+fn installed_first(list: &[ThemeInfo], mut hits: Vec<usize>, installed: &std::collections::HashSet<String>, applied: &str) -> Vec<usize> {
+    // (sort_by_key is stable: within each part the list's order stays)
+    hits.sort_by_key(|&i| {
+        let id = list[i].id.as_str();
+        match (installed.contains(id), id == applied) {
+            (true, true) => 0,
+            (true, false) => 1,
+            (false, _) => 2,
+        }
+    });
+    hits
+}
+
+/// The order's copy of the installed themes and the applied one is taken again from the live set (see `State::theme_first`).
+fn start_theme_order(cx: &mut App) {
+    let applied = cx.global::<crate::settings::Settings>().theme_folder.clone();
+    let st = state(cx);
+    st.theme_first = (st.theme_installed.clone(), applied);
 }
 
 /// The indexes (into the list) of the add-ons that match the typed words: every word has to be somewhere in what the page says
@@ -1519,8 +1549,22 @@ fn load_themes(cx: &mut App) {
     }
     st.themes_loading = true;
     cx.spawn(async move |cx| {
-        let got = cx.background_spawn(async { themes_market::fetch_list() }).await;
+        // (which of them are installed is read here too: it is a look in the themes folder for each, not for the interface thread)
+        let got = cx
+            .background_spawn(async {
+                themes_market::fetch_list().map(|l| {
+                    let root = crate::themes::dir();
+                    let have: std::collections::HashSet<String> =
+                        l.themes.iter().filter(|t| root.as_deref().is_some_and(|r| themes_market::installed_in(r, &t.id))).map(|t| t.id.clone()).collect();
+                    (l, have)
+                })
+            })
+            .await;
         cx.update(|cx| {
+            let (got, have) = match got {
+                Ok((l, have)) => (Ok(l), have),
+                Err(e) => (Err(e), Default::default()),
+            };
             let st = cx.global_mut::<State>();
             st.themes_loading = false;
             st.theme_hay = match &got {
@@ -1528,6 +1572,8 @@ fn load_themes(cx: &mut App) {
                 Err(_) => Vec::new(),
             };
             st.themes = Some(got);
+            st.theme_installed = have;
+            start_theme_order(cx);
             cx.refresh_windows();
         });
     })
@@ -1557,8 +1603,13 @@ fn install_theme(info: ThemeInfo, cx: &mut App) {
             }
             let st = cx.global_mut::<State>();
             st.busy.remove(&key);
-            if let Err(e) = got {
-                st.errors.insert(key, e);
+            match got {
+                Ok(_) => {
+                    st.theme_installed.insert(id);
+                }
+                Err(e) => {
+                    st.errors.insert(key, e);
+                }
             }
             cx.refresh_windows();
         });
@@ -1572,6 +1623,7 @@ fn remove_theme(id: String, cx: &mut App) {
         crate::settings::update(cx, |s| s.theme_folder.clear());
     }
     let key = theme_key(&id);
+    let gone = id.clone();
     let task = cx.background_spawn(async move {
         let root = crate::themes::dir().ok_or("no folder for themes")?;
         themes_market::remove_in(&root, &id)
@@ -1583,6 +1635,7 @@ fn remove_theme(id: String, cx: &mut App) {
             match got {
                 Ok(()) => {
                     st.errors.remove(&key);
+                    st.theme_installed.remove(&gone);
                 }
                 Err(e) => {
                     st.errors.insert(key, e);
@@ -1601,6 +1654,7 @@ fn theme_toolbar(p: &Palette, search: Option<&Entity<InputState>>, filter: Theme
             let st = state(cx);
             st.theme_filter = me;
             st.theme_shown = THEMES_AT_FIRST;
+            start_theme_order(cx);
             cx.refresh_windows();
         })
     };
@@ -1663,16 +1717,24 @@ fn themes_section(p: &Palette, cols: usize, cx: &mut App) -> Vec<AnyElement> {
             let total = list.themes.len();
             let search = state(cx).theme_search.clone();
             let query = search.as_ref().map(|e| e.read(cx).value().trim().to_string()).unwrap_or_default();
-            let (filter, shown) = {
+            let (filter, shown, restarted) = {
                 let st = state(cx);
                 // (a new search starts at the first cards again)
-                if query != st.theme_query {
+                let restarted = query != st.theme_query;
+                if restarted {
                     st.theme_query = query.clone();
                     st.theme_shown = THEMES_AT_FIRST;
                 }
-                (st.theme_filter, st.theme_shown.max(THEMES_AT_FIRST))
+                (st.theme_filter, st.theme_shown.max(THEMES_AT_FIRST), restarted)
             };
+            if restarted {
+                start_theme_order(cx);
+            }
             let hits = matching_themes(&list.themes, &state(cx).theme_hay, &query, filter);
+            let hits = {
+                let (installed, applied) = &state(cx).theme_first;
+                installed_first(&list.themes, hits, installed, applied)
+            };
             let note = match total {
                 0 => None,
                 n if hits.len() == n => Some(n.to_string()),
@@ -1861,7 +1923,7 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ThemeFilter, ThemeInfo, decode_logo, downloading, has_settings, matching_addons, matching_themes};
+    use super::{ThemeFilter, ThemeInfo, decode_logo, downloading, has_settings, installed_first, matching_addons, matching_themes};
     use serde_json::json;
 
     #[test]
@@ -1939,6 +2001,21 @@ mod tests {
         assert_eq!(matching_themes(&list, &hay, "", ThemeFilter::Light), vec![1, 2]);
         assert_eq!(matching_themes(&list, &hay, "NORD lee", ThemeFilter::All), vec![0]);
         assert!(matching_themes(&list, &hay, "nord", ThemeFilter::Light).is_empty());
+    }
+
+    /// The applied theme comes first, then the other installed ones, then the rest, each part in the list's order; a search or a
+    /// filter keeps that order among its matches, and a theme in use that is not installed (a folder of one's own) is not lifted.
+    #[test]
+    fn installed_themes_come_first_and_the_applied_one_before_them() {
+        let list: Vec<ThemeInfo> = ["a", "b", "c", "d", "e", "f"].iter().map(|n| theme(n, "x", None)).collect();
+        let set = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<std::collections::HashSet<String>>();
+        let all: Vec<usize> = (0..list.len()).collect();
+        assert_eq!(installed_first(&list, all.clone(), &set(&[]), ""), [0, 1, 2, 3, 4, 5], "nothing installed: the list's order");
+        assert_eq!(installed_first(&list, all.clone(), &set(&["e", "b"]), ""), [1, 4, 0, 2, 3, 5]);
+        assert_eq!(installed_first(&list, all.clone(), &set(&["e", "b"]), "e"), [4, 1, 0, 2, 3, 5]);
+        assert_eq!(installed_first(&list, all.clone(), &set(&["e"]), "mine"), [4, 0, 1, 2, 3, 5]);
+        assert_eq!(installed_first(&list, all, &set(&["b"]), "c"), [1, 0, 2, 3, 4, 5], "applied but not installed stays in place");
+        assert_eq!(installed_first(&list, vec![0, 2, 5], &set(&["f", "b"]), "f"), [5, 0, 2], "among a search's matches");
     }
 
     /// The add-ons' search: every typed word has to be in what the page says about the add-on, in any case; nothing typed shows all.
