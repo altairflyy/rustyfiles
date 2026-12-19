@@ -5419,7 +5419,7 @@ impl Workspace {
             let shell_tab_icon = if windows_icons && matches!(&location, Location::Path(_)) {
                 tab_dir.as_ref().and_then(|path| {
                     self.images.update(cx, |images, cx| {
-                        images.shell_icon_ui(&path.to_string_lossy(), 16, cx)
+                        images.tab_icon(path.clone(), 16, cx)
                     })
                 })
             } else {
@@ -6071,7 +6071,7 @@ impl Workspace {
         let windows_theme = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
         let shell_tab_icon = if windows_theme && matches!(&location, Location::Path(_)) {
             tab_dir.as_ref().and_then(|path| {
-                self.images.update(cx, |images, cx| images.shell_icon_ui(&path.to_string_lossy(), 16, cx))
+                self.images.update(cx, |images, cx| images.tab_icon(path.clone(), 16, cx))
             })
         } else {
             None

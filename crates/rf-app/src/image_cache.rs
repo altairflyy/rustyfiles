@@ -903,6 +903,18 @@ impl ImageCache {
         r
     }
 
+    /// A folder's icon for its tab, `px` big in the interface's pixels. Never its preview: that of a big folder takes seconds,
+    /// and the tab showed the stand-in picture meanwhile.
+    pub fn tab_icon(&mut self, path: PathBuf, px: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+        let px = ui_px(px);
+        let generation = FOLDER_ICON_GEN.load(std::sync::atomic::Ordering::Relaxed);
+        let key = key_of(&[&"tab-icon", &path, &px, &generation]);
+        let r = self.lookup(key, || Request::new(key, path, px, Kind::Icon), true);
+        self.evict_over_budget();
+        self.release_evicted(cx);
+        r
+    }
+
     pub fn thumbnail(&mut self, dir: &Path, e: &Entry, size: u32, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
         self.thumbnail_as(dir, e, size, false, None, cx)
     }
