@@ -16,13 +16,24 @@ mkdir -p "$TOOLS"
 TOOL="$TOOLS/appimagetool-x86_64.AppImage"
 RUNTIME="$TOOLS/runtime-x86_64"
 
-if [ ! -x "$TOOL" ]; then
-  curl -fsSL -o "$TOOL" "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
-  chmod +x "$TOOL"
-fi
-if [ ! -f "$RUNTIME" ]; then
-  curl -fsSL -o "$RUNTIME" "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64"
-fi
+# The AppImage tool and the runtime it puts in front of the image: each a named release, checked against its SHA-256. The tool
+# runs in the release build and the runtime ships inside the AppImage, so neither may change under us (their "continuous"
+# downloads are replaced in place). To move to a newer one, change the address and the sum together.
+TOOL_URL="https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
+TOOL_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+RUNTIME_URL="https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64"
+RUNTIME_SHA256="2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
+
+# fetch <address> <file> <sha256>: a cached file with the right sum is kept; anything else is downloaded and must match.
+fetch() {
+  if [ ! -f "$2" ] || ! echo "$3  $2" | sha256sum -c --status; then
+    curl -fsSL -o "$2" "$1"
+    echo "$3  $2" | sha256sum -c
+  fi
+}
+fetch "$TOOL_URL" "$TOOL" "$TOOL_SHA256"
+chmod +x "$TOOL"
+fetch "$RUNTIME_URL" "$RUNTIME" "$RUNTIME_SHA256"
 
 cargo build --release --locked -p rf-app --bin rustyfiles --bin directlook
 
