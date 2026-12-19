@@ -23,9 +23,6 @@ use super::model::{DockApp, IconSource, Launch, PinnedApp, looks_packaged};
 /// The file's name in the config folder.
 pub const FILE: &str = "dock-pins.json";
 
-/// Most pins the first seeding takes from the taskbar.
-pub const SEED_MAX: usize = 32;
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum LaunchRec {
@@ -223,13 +220,14 @@ impl PinFile {
         })
     }
 
-    /// Copies the taskbar's pins in and marks the file seeded. Done once; an already seeded file is left alone.
+    /// Copies the taskbar's pins in and marks the file seeded. Done once; an already seeded file is left alone. Every pin the read
+    /// returned is kept. A cap here would make the first change from the dock menu drop pins the mirror was showing (#4012).
     pub fn seed(&mut self, taskbar: &[PinnedApp]) {
         if self.seeded {
             return;
         }
         if self.pins.is_empty() {
-            self.pins = taskbar.iter().take(SEED_MAX).map(OwnPin::from_pinned).collect();
+            self.pins = taskbar.iter().map(OwnPin::from_pinned).collect();
         }
         self.seeded = true;
     }
@@ -863,11 +861,12 @@ mod tests {
     }
 
     #[test]
-    fn the_seed_is_capped() {
-        let many: Vec<PinnedApp> = (0..SEED_MAX + 10).map(|i| pinned(&format!("A{i}"), None, Some(&format!("a{i}.exe")))).collect();
+    fn the_seed_keeps_every_pin_the_taskbar_returned() {
+        let many: Vec<PinnedApp> = (0..42).map(|i| pinned(&format!("A{i}"), None, Some(&format!("a{i}.exe")))).collect();
         let mut f = PinFile::default();
         f.seed(&many);
-        assert_eq!(f.pins.len(), SEED_MAX);
+        assert_eq!(f.pins.len(), many.len());
+        assert_eq!(f.pins[41].name, "A41");
     }
 
     #[test]
