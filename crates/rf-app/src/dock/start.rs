@@ -250,6 +250,8 @@ pub struct StartView {
     /// The keyboard is on "Evet" (it starts on "Hayır").
     confirm_yes: bool,
     _grace: Option<Task<()>>,
+    /// The power menu is to open as soon as the panel is on the screen (asked for from the desktop's Alt+F4, issue 4166).
+    power_on_shown: bool,
     /// Keyboard stops (Tab goes field, "Tümü" or "Geri", the gear, power).
     page_focus: FocusHandle,
     settings_focus: FocusHandle,
@@ -490,6 +492,7 @@ impl StartView {
             power_since: None,
             confirm_yes: false,
             _grace: None,
+            power_on_shown: false,
             page_focus: cx.focus_handle(),
             settings_focus: cx.focus_handle(),
             power_focus: cx.focus_handle(),
@@ -608,6 +611,18 @@ impl StartView {
         }
     }
 
+    /// The power menu opens as the panel does (the desktop's Alt+F4, issue 4166). Open already: it opens now; still coming up: it
+    /// opens when the panel is on the screen (`on_shown`), because opening starts from a clean state.
+    pub fn show_power_menu(&mut self, cx: &mut Context<Self>) {
+        if self.open() && self.shown {
+            self.app_menu = None;
+            self.power_hi = 0;
+            self.set_power(PowerMenu::Open, cx);
+        } else {
+            self.power_on_shown = true;
+        }
+    }
+
     /// Opens the text-box right-click menu for the search field at `screen_pos` (logical screen coords).
     pub fn open_field_menu(&mut self, screen_pos: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         if self.open() {
@@ -629,6 +644,10 @@ impl StartView {
         }
         self.sync_placeholder(window, cx);
         self.focus_field(window, cx);
+        if std::mem::take(&mut self.power_on_shown) {
+            self.power_hi = 0;
+            self.set_power(PowerMenu::Open, cx);
+        }
         cx.notify();
     }
 
@@ -647,6 +666,7 @@ impl StartView {
         self.app_menu = None;
         self.folder = None;
         self.power = PowerMenu::Closed;
+        self.power_on_shown = false;
         cx.notify();
     }
 

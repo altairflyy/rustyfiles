@@ -92,6 +92,8 @@ trait Hooks {
     fn focus_field(&self, _cx: &mut App) {}
     /// Opens the text right-click menu on the view's text field at `screen_pos` (logical screen coords).
     fn field_context_menu(&self, _screen_pos: Point<Pixels>, _cx: &mut App) {}
+    /// The Start panel's power menu opens with it (the desktop's Alt+F4, issue 4166); only the Start panel has one.
+    fn show_power_menu(&self, _cx: &mut App) {}
     /// The dock ends: the window goes with it.
     fn remove(&self, cx: &mut App);
 }
@@ -249,6 +251,9 @@ impl Hooks for StartHooks {
     }
     fn field_context_menu(&self, screen_pos: Point<Pixels>, cx: &mut App) {
         let _ = self.handle.update(cx, |v, window, cx| v.open_field_menu(screen_pos, window, cx));
+    }
+    fn show_power_menu(&self, cx: &mut App) {
+        let _ = self.handle.update(cx, |v, _, cx| v.show_power_menu(cx));
     }
     fn remove(&self, cx: &mut App) {
         let _ = self.handle.update(cx, |v, window, cx| {
@@ -412,6 +417,18 @@ pub fn focus_start_field(cx: &mut App) {
 pub fn start_field_context_menu(screen_pos: Point<Pixels>, cx: &mut App) {
     let Some(hooks) = panel(cx).and_then(|p| p.slot(PanelId::START)).map(|s| s.hooks.clone()) else { return };
     hooks.field_context_menu(screen_pos, cx);
+}
+
+/// Opens the Start panel with its power menu showing (Alt+F4 on our own desktop, issue 4166, when Explorer is not there to show
+/// Windows' "Shut Down Windows" box). Open already, it only shows the menu. False: Start could not open (see `toggle_start_reported`).
+pub fn open_start_power_menu(cx: &mut App) -> bool {
+    let open = panel(cx).is_some_and(|p| p.open == Some(PanelId::START));
+    if !open && !toggle_start_reported(cx) {
+        return false;
+    }
+    let Some(hooks) = panel(cx).and_then(|p| p.slot(PanelId::START)).map(|s| s.hooks.clone()) else { return false };
+    hooks.show_power_menu(cx);
+    true
 }
 
 /// The island button's click on this monitor's dock: opens the Start panel there, closes it when it is the open one there (open on
