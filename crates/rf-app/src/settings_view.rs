@@ -391,6 +391,7 @@ const SEARCH_WORDS: &[(&str, &str)] = &[
     ("Dock boyutu", "size bigger smaller icons tray scale boyut büyük küçük simge tepsi"),
     ("Sıkışık tepsi", "tray icons spacing system tray notification area tepsi simge aralık bildirim alanı"),
     ("Windows Görev Yöneticisi yerine HyperTask'ı aç", "task manager taskmgr ctrl shift esc görev yöneticisi"),
+    ("Ctrl+Shift+Esc HyperTask'i açsın", "task manager taskmgr ctrl shift esc shortcut keyboard görev yöneticisi kısayol tuş"),
     ("Klasör boyutlarını hesapla", "folder size sizes size column klasör boyutu boyut sütunu"),
     ("Küçük resimleri göster", "thumbnails previews pictures images önizleme resim görsel"),
     ("Boşluk QuickLook'u açsın", "space spacebar preview quick look boşluk tuşu önizleme"),

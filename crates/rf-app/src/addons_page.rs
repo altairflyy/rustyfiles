@@ -852,6 +852,15 @@ fn addon_settings(id: &str, info: Option<&AddonInfo>, p: &Palette, cx: &mut App)
                 Some(t!("Dock'un sağ tık menüsündeki ve Başlat'taki Görev Yöneticisi, HyperTask kuruluysa onu açar (Ayarlar › Eklentiler). Kurulu değilse Windows'un Görev Yöneticisi eskisi gibi açılır.")),
                 crate::settings_view::switch("addon-hypertask-dock", p, on, move |_, cx| crate::settings::update(cx, |s| s.dock_hypertask = !on)),
             ));
+            // (no administrator right and no registry change: rustyfiles' own keyboard layer catches the keys, so it works while rustyfiles runs)
+            let key_on = cx.global::<crate::settings::Settings>().hypertask_key;
+            out.push(card(
+                p,
+                L::Keyboard,
+                t!("Ctrl+Shift+Esc HyperTask'i açsın"),
+                Some(t!("Ctrl+Shift+Esc tuşlarına basınca Windows'un Görev Yöneticisi yerine HyperTask açılır. Yönetici izni ya da kayıt defteri değişikliği gerekmez; rustyfiles çalışırken geçerlidir. HyperTask kurulu değilse ya da açılamazsa Windows'un Görev Yöneticisi açılır.")),
+                crate::settings_view::switch("addon-hypertask-key", p, key_on, move |_, cx| crate::settings::update(cx, |s| s.hypertask_key = !key_on)),
+            ));
         }
         _ => {}
     }

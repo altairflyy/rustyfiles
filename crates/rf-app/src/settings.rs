@@ -1937,6 +1937,10 @@ pub struct Settings {
     /// Task Manager from the Dock (the menu of a right click on an island's empty glass, Start) is the HyperTask add-on when it is
     /// installed, not Windows' own (off; issue 1096).
     pub dock_hypertask: bool,
+    /// Ctrl+Shift+Esc opens the HyperTask add-on instead of Windows' Task Manager, caught by the keyboard layer, so that no
+    /// administrator right or registry change is needed (off). Only while the add-on is installed; Windows' Task Manager is the way
+    /// out when it fails to start.
+    pub hypertask_key: bool,
     /// The Dock's clock shows the seconds, and is then drawn again every second (off by default).
     pub dock_clock_seconds: bool,
     /// The Dock's clock is the time alone, one line, without the date under it (off). A user wanted the bar as quiet as a clock
@@ -2585,6 +2589,7 @@ impl Default for Settings {
             dock_performance: false,
             dock_show_desktop: false,
             dock_hypertask: false,
+            hypertask_key: false,
             dock_clock_seconds: false,
             dock_clock_hide_date: false,
             dock_battery_level: false,
