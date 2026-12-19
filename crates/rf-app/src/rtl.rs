@@ -24,15 +24,22 @@ pub fn display_text(text: &str) -> String {
 /// committed row shows the name in. Without it a Persian name put its Latin extension on the left in the box and on the
 /// right in the row. Every F2 flipped the name. (issue 3527)
 pub fn edit_text(name: &str) -> (String, usize) {
-    let shown = display_text(name);
-    let offset = if shown.len() > name.len() { '\u{2067}'.len_utf8() } else { 0 };
-    (shown, offset)
+    // The box always adds its own pair around a right-to-left name, even when the name carries a pair of its own:
+    // that is what lets strip_edit_marks take out exactly the pair added here and leave the name's own marks alone.
+    if first_strong_is_rtl(name) {
+        (format!("\u{2067}{name}\u{2069}"), '\u{2067}'.len_utf8())
+    } else {
+        (name.to_owned(), 0)
+    }
 }
 
-/// `text` from a rename box with the isolate marks of [`edit_text`] taken out. The marks guide the layout only.
-/// They must never reach the file name itself.
+/// `text` from a rename box with the isolate pair of [`edit_text`] taken out. The pair guides the layout only and
+/// must never reach the file name itself; isolate marks that are part of the name stay.
 pub fn strip_edit_marks(text: &str) -> String {
-    text.chars().filter(|c| !matches!(c, '\u{2066}' | '\u{2067}' | '\u{2069}')).collect()
+    match text.strip_prefix('\u{2067}').and_then(|rest| rest.strip_suffix('\u{2069}')) {
+        Some(name) => name.to_owned(),
+        None => text.to_owned(),
+    }
 }
 
 /// Puts the isolate of [`edit_text`] back around a rename box text that an edit left without it. Typing a Persian name
@@ -450,6 +457,21 @@ mod tests {
         let (shown, offset) = edit_text("clip.mp4");
         assert_eq!((shown.as_str(), offset), ("clip.mp4", 0));
         assert_eq!(strip_edit_marks(&shown), "clip.mp4");
+    }
+
+    #[test]
+    fn a_rename_box_gives_back_a_name_with_its_own_isolate_marks() {
+        // F2 then Enter without typing must not rename the file: only the pair the box added comes out,
+        // the marks that are part of the name itself stay, wherever they sit in it
+        for name in [
+            "\u{2067}سلام\u{2069}.mp4",
+            "سلام \u{2066}clip\u{2069}.mp4",
+            "clip \u{2067}سلام\u{2069}.mp4",
+            "\u{2066}clip\u{2069}.mp4",
+        ] {
+            let (shown, _) = edit_text(name);
+            assert_eq!(strip_edit_marks(&shown), name, "{name:?}");
+        }
     }
 
     #[test]
