@@ -337,6 +337,14 @@ pub struct WindowGlass {
 }
 
 impl WindowGlass {
+    /// Tells the glass engine that this window was just brought back to view, so its capture
+    /// exclusion is resent before the next frame (#2780, #4147).
+    pub fn notify_shown(&self) {
+        if self.attached && self.hwnd != 0 {
+            rf_win::glass::shown(self.hwnd);
+        }
+    }
+
     /// One look from the view's render. `want`: the window should have glass (`theme::window_glass`); `base`: the material the window
     /// has without it (what it opened with). Starts the glass, follows the theme, takes it off when no longer wanted.
     pub fn sync<T: 'static>(

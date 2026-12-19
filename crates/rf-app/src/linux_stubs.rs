@@ -288,6 +288,7 @@ pub mod glass_watch {
     #[derive(Default)]
     pub struct WindowGlass;
     impl WindowGlass {
+        pub fn notify_shown(&self) {}
         pub fn sync<T: 'static>(&mut self, _want: bool, _dark: bool, _base: WindowBackgroundAppearance, _window: &mut Window, _cx: &mut Context<T>, _field: fn(&mut T) -> &mut WindowGlass) {}
     }
     pub fn watch<T: 'static>(_cx: &mut Context<T>, _glass: fn(&mut T) -> Option<&mut PopupGlass>) -> Task<()> {
