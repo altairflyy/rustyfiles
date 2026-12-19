@@ -1284,6 +1284,12 @@ pub fn toggle(cx: &mut App) {
         }
         host(cx).window = None;
     }
+    // A full screen game or video keeps the screen: the hotkey stays closed over it (issue 4248). Closing an open
+    // window above still works. A maximised window is not full screen and still opens the search.
+    if rf_win::dock::fullscreen::foreground_is_fullscreen() {
+        log::info!("quick search: a full screen program is in front and the window stays closed");
+        return;
+    }
     let images = match host(cx).images.clone() {
         Some(i) => i,
         None => {
