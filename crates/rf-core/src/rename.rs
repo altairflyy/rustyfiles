@@ -180,10 +180,11 @@ fn expand_pattern(pattern: &str, n: i64, stem: &str, ext: &str, dates: &Dates) -
     })
 }
 
-// Win32 also recognizes the three ISO-8859-1 superscript digits in COM/LPT names.
-const RESERVED: [&str; 28] = [
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1",
-    "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³",
+// CONIN$/CONOUT$ and COM/LPT with the three ISO-8859-1 superscript digits are reserved device names too.
+const RESERVED: [&str; 30] = [
+    "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "COM¹", "COM²", "COM³", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹",
+    "LPT²", "LPT³",
 ];
 
 /// Validates a single file name against Windows rules.
@@ -654,6 +655,8 @@ mod tests {
         assert_eq!(compute(&items(&["a.txt"]), &pat("x:y", 1, 1))[0], Err(RenameError::InvalidChars));
         assert_eq!(compute(&items(&["a"]), &pat("con", 1, 1))[0], Err(RenameError::Reserved));
         assert_eq!(validate("NUL.txt"), Err(RenameError::Reserved));
+        assert_eq!(validate("CONIN$"), Err(RenameError::Reserved));
+        assert_eq!(validate("conout$.txt"), Err(RenameError::Reserved));
         assert_eq!(validate("console"), Ok(()));
         assert_eq!(compute(&items(&["a"]), &pat("", 1, 1))[0], Err(RenameError::Empty));
         assert_eq!(validate("a."), Err(RenameError::TrailingDotSpace));

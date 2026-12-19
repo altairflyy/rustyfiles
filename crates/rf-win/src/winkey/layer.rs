@@ -363,7 +363,6 @@ impl KeyLayer {
         Some(!log_only)
     }
 
-<<<<<<< HEAD
     fn observe_native_alt_hold(&mut self, k: &RawKey) {
         if k.injected() {
             return;
@@ -389,7 +388,8 @@ impl KeyLayer {
             self.native_alt_tab = false;
             self.given_up = false;
         }
-=======
+    }
+
     /// Ctrl+Shift+Esc (rule 10). `Some(swallow)` when the event is the Esc of that chord (or the follow-up of one taken) and was decided
     /// here, `None` otherwise.
     fn task_manager_step(&mut self, k: &RawKey, stand_down: bool, log_only: bool) -> Option<bool> {
@@ -418,7 +418,6 @@ impl KeyLayer {
         self.task_manager_down = true;
         self.shared.post(Posted::TaskManager);
         Some(!log_only)
->>>>>>> 9a39ed52 (Ctrl+Shift+Esc can open HyperTask)
     }
 
     fn chord_step(&mut self, k: &RawKey, stand_down: bool, log_only: bool) -> bool {
