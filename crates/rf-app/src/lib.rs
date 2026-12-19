@@ -1851,6 +1851,7 @@ pub fn main() {
         if !elevated_one_shot {
             background::init(cx);
         }
+        last_window::start_gpu_log();
         quick_search::init(cx);
         usb_hotkey::init(cx);
         // GPUI would quit by itself when the last window closes (QuitMode::Default on Windows):

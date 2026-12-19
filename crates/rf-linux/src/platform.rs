@@ -3709,6 +3709,14 @@ pub mod look {
 
 pub mod memory {
     pub fn trim_working_set() {}
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct GpuMemory {
+        pub dedicated: u64,
+        pub shared: u64,
+    }
+
+    pub fn gpu_memory() -> Option<GpuMemory> { None }
 }
 
 pub mod openrules {
