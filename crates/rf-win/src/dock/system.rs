@@ -277,6 +277,59 @@ struct OtherBar {
     monitor: String,
     hwnd: isize,
     band: Band,
+    recovery: BandRecovery,
+}
+
+// Explorer can lose just one appbar when a display reconnects, without restarting
+// its main tray. The normal set-position retries then run out against a stale
+// registration. Check the actual work area twice before renewing that one bar.
+#[derive(Default)]
+struct BandRecovery {
+    missing: bool,
+    next: Duration,
+}
+
+impl BandRecovery {
+    fn due(&mut self, now: Duration, missing: bool) -> bool {
+        let again = self.missing && missing && now >= self.next;
+        self.missing = missing;
+        if again {
+            self.next = now + Duration::from_secs(30);
+        }
+        again
+    }
+}
+
+fn band_missing(info: MonitorInfo, edge: DockEdge, thickness: i32) -> bool {
+    use super::layout::edge_axes;
+    let screen = edge_axes(info.rect, edge);
+    let work = edge_axes(info.work, edge);
+    thickness > 0 && screen.bottom - work.bottom < thickness
+}
+
+fn renew_lost_bands(ctx: &mut Ctx, displays: &[super::monitors::Display]) -> bool {
+    if ctx.others.is_empty() || ctx.retry_armed || ctx.layout_pending || APPBAR_SUPPRESSED.load(Ordering::SeqCst) {
+        return false;
+    }
+    let edge = ctx.shared().edge;
+    let now = ctx.started.elapsed();
+    let want = other_want();
+    let mut renew = false;
+    for o in &mut ctx.others {
+        let display = displays.iter().find(|d| !d.primary && d.name == o.monitor);
+        let size = want.iter().find(|(name, _)| *name == o.monitor);
+        let missing = match (display, size) {
+            (Some(d), Some((_, px))) => band_missing(d.info, edge, *px)
+                && !ctx.fullscreen.load(Ordering::Relaxed) && !super::fullscreen::on_monitor(d.info.rect),
+            _ => false,
+        };
+        if o.recovery.due(now, missing) {
+            log::warn!("dock: renewing missing appbar on {}", o.monitor);
+            o.band.announced();
+            renew = true;
+        }
+    }
+    renew
 }
 
 /// Which of the held bands go (their monitor is no longer wanted or no longer there) and which monitors need a new one. Pure, so that
@@ -913,7 +966,7 @@ unsafe fn apply_other_bands(system: windows::Win32::Foundation::HWND, ctx: &mut 
     }
     for m in come {
         match unsafe { other_bar_window(system) } {
-            Some(hwnd) => ctx.others.push(OtherBar { monitor: m, hwnd, band: Band::new() }),
+            Some(hwnd) => ctx.others.push(OtherBar { monitor: m, hwnd, band: Band::new(), recovery: BandRecovery::default() }),
             None => log::warn!("dock: no window for the band on {m}; that monitor's work area stays as it is"),
         }
     }
@@ -1322,7 +1375,11 @@ unsafe extern "system" fn wndproc(hwnd: windows::Win32::Foundation::HWND, msg: u
                             }
                             // the other monitors (a DPI change of one of them is not told to this window): only with docks on them
                             if WATCH_ALL.load(Ordering::Relaxed) {
-                                let all: Vec<MonitorInfo> = super::monitors::displays().into_iter().map(|d| d.info).collect();
+                                let displays = super::monitors::displays();
+                                if renew_lost_bands(ctx, &displays) {
+                                    apply_reservation(hwnd, ctx);
+                                }
+                                let all: Vec<MonitorInfo> = displays.into_iter().map(|d| d.info).collect();
                                 if all != ctx.last_all {
                                     let first = ctx.last_all.is_empty();
                                     ctx.last_all = all;
@@ -1372,6 +1429,23 @@ fn check_fullscreen(ctx: &mut Ctx) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secondary_appbar_recovers_only_after_a_persistent_loss_and_backs_off() {
+        let rect = Rect::new(2560, -361, 4480, 719);
+        let mut m = MonitorInfo { handle: 1, rect, work: rect, dpi: 96 };
+        assert!(band_missing(m, DockEdge::Bottom, 72));
+        m.work.bottom = 647;
+        assert!(!band_missing(m, DockEdge::Bottom, 72));
+        assert!(band_missing(m, DockEdge::Right, 72));
+        m.work.right -= 72;
+        assert!(!band_missing(m, DockEdge::Right, 72));
+        let mut r = BandRecovery::default();
+        for (t, missing, due) in [(0,true,false),(2,false,false),(4,true,false),(6,true,true),
+            (8,true,false),(34,true,false),(36,true,true),(70,false,false),(72,true,false)] {
+            assert_eq!(r.due(Duration::from_secs(t), missing), due);
+        }
+    }
 
     #[test]
     fn the_primary_monitor_is_readable() {
