@@ -3189,6 +3189,8 @@ mod tests {
         let read = std::cell::Cell::new(0u64);
         let begun = std::time::Instant::now();
         let r = compress(&[src.clone()], &out.join("big.7z"), Format::SevenZ, 5, &mut |p| read.set(p.done_bytes), &|| read.get() > 1 << 20);
+        // (only the early cancel is timed: the late one below reads the whole file first, which takes long on a slow runner)
+        let took = begun.elapsed();
         // and when every byte was read already: the encoder is still at work on its last chunks (the card shows 100 %)
         // (the first check after the last byte is the readers' own, at the end of the file: Cancel is pressed after it, as on the card)
         read.set(0);
@@ -3204,7 +3206,6 @@ mod tests {
         let late = r2.expect_err("a cancel after the last read still ends the compression");
         assert!(late.downcast_ref::<Cancelled>().is_some(), "{late:#}");
         assert!(!out.join("late.7z").exists(), "no archive is left");
-        let took = begun.elapsed();
         let err = r.expect_err("a cancelled compression ends with an error");
         assert!(err.downcast_ref::<Cancelled>().is_some() || format!("{err:#}").contains("iptal"), "{err:#}");
         assert!(took < std::time::Duration::from_secs(10), "the cancel took {took:?}");
