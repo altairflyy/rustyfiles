@@ -1519,6 +1519,22 @@ impl QuickSearch {
         let Some(item) = self.items.get(self.selected).cloned() else { return };
         let engine = cx.global::<Settings>().web_search;
         match (&item.target, how) {
+            (Target::App { id, name }, How::ShowInFolder) => {
+                // Ctrl+Enter on an app shows its program in its folder, as Start does (issue 4096: it started the app). The program
+                // is found on the shell thread; a Store app has none to show, and is not started instead
+                let app = rf_win::apps::App { id: id.clone(), name: name.clone() };
+                cx.spawn(async move |_, cx| {
+                    let loc = cx.background_executor().spawn(async move { rf_win::dock::startapps::location(&app) }).await;
+                    match loc {
+                        Some(p) => {
+                            let msg = format!("{}{}", crate::workspace::SELECT_HERE_PREFIX, p.display());
+                            let _ = cx.update(|cx| crate::workspace::route_ipc(msg, cx));
+                        }
+                        None => log::info!("quick search: the app has no program to show in its folder"),
+                    }
+                })
+                .detach();
+            }
             (Target::App { id, name }, _) => {
                 let app = rf_win::apps::App { id: id.clone(), name: name.clone() };
                 launch(move || {
