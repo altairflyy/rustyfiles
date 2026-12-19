@@ -6571,6 +6571,20 @@ impl Workspace {
                 crate::properties_view::open(vec![p], ws.images.clone(), cx);
             }))
             .hint(crate::keymap_editor::menu_keys("Alt+Enter", cx)),
+        ]);
+        // Windows' own property sheet (General, Sharing, Security, Location, Previous versions, Customize). A known folder (Downloads,
+        // Pictures, Music, Videos...) is opened by the shell's item for it, so its Location tab is there. Not for a server's folder or
+        // the inside of an archive: Windows has nothing to show for them.
+        if !rf_win::ftp::is_remote(&path) && crate::archive_view::split_inside(&path).is_none() {
+            items.push(Item::action(t!("Windows özellikleri…"), MenuIcon::Lucide(L::ExternalLink), with(|_, p, _, _| {
+                std::thread::spawn(move || {
+                    if let Err(e) = rf_win::shell::properties(&p) {
+                        log::warn!("Windows properties of {}: {e:#}", p.display());
+                    }
+                });
+            })));
+        }
+        items.extend([
             Item::Separator,
             Item::Sub { hint: None, mnemonic: None, label: t!("Diğer seçenekleri göster").into(), icon: MenuIcon::Lucide(L::Ellipsis), items: Sub::Pending { key: "more", fallback: None }, click: None },
         ]);
