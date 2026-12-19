@@ -1881,7 +1881,7 @@ fn convert_menu(items: &[PathBuf], targets: &[rf_convert::PictureFormat]) -> Vec
                     convert_options_dialog(items.clone(), format, window, cx);
                 } else {
                     let options = crate::convert_defaults::rows(cx, &format!("picture:{}", format.label()), 4)
-                        .map(|v| convert_options(v[0], v[1], v[2], v[3]))
+                        .map(|v| convert_options(format, v[0], v[1], v[2], v[3]))
                         .unwrap_or_default();
                     crate::status_center::convert_pictures(cx, items.clone(), format, options);
                 }
@@ -1896,14 +1896,21 @@ fn convert_menu(items: &[PathBuf], targets: &[rf_convert::PictureFormat]) -> Vec
 /// The qualities and the longest sides the options dialog offers.
 const CONVERT_QUALITIES: [u8; 6] = [60, 75, 85, 90, 95, 100];
 const CONVERT_SIDES: [u32; 5] = [4000, 2560, 1920, 1280, 800];
+/// The sizes an icon file can hold (issue 2947): the dialog offered 4000 px for ICO, which no icon file can mean.
+const CONVERT_ICO_SIDES: [u32; 7] = [256, 128, 64, 48, 32, 24, 16];
+
+/// The longest sides the dialog offers for `format`: an ICO gets only the sizes an icon file can hold.
+fn convert_sides(format: rf_convert::PictureFormat) -> &'static [u32] {
+    if format == rf_convert::PictureFormat::Ico { &CONVERT_ICO_SIDES } else { &CONVERT_SIDES }
+}
 
 /// What the options dialog's two rows stand for: the quality at `quality` (the usual 90 when out of range) and the longest side at
 /// `side` (0: the picture's own size).
-fn convert_options(quality: usize, side: usize, metadata: usize, frames: usize) -> rf_convert::PictureOptions {
+fn convert_options(format: rf_convert::PictureFormat, quality: usize, side: usize, metadata: usize, frames: usize) -> rf_convert::PictureOptions {
     use rf_convert::Metadata;
     rf_convert::PictureOptions {
         quality: CONVERT_QUALITIES.get(quality).copied().unwrap_or(90),
-        max_side: side.checked_sub(1).and_then(|i| CONVERT_SIDES.get(i)).copied(),
+        max_side: side.checked_sub(1).and_then(|i| convert_sides(format).get(i)).copied(),
         metadata: match metadata {
             1 => Metadata::KeepWithoutLocation,
             2 => Metadata::Keep,
@@ -1916,7 +1923,7 @@ fn convert_options(quality: usize, side: usize, metadata: usize, frames: usize) 
 
 #[cfg(test)]
 mod convert_tests {
-    use super::{archive_convert_targets, convert_options};
+    use super::{archive_convert_targets, convert_options, convert_sides};
 
     #[test]
     fn archives_are_offered_the_other_archive_formats() {
@@ -1932,19 +1939,24 @@ mod convert_tests {
 
     #[test]
     fn the_options_rows_stand_for_a_quality_and_a_longest_side() {
-        let plain = convert_options(3, 0, 0, 0);
+        use rf_convert::PictureFormat as F;
+        let plain = convert_options(F::Png, 3, 0, 0, 0);
         assert_eq!((plain.quality, plain.max_side), (90, None), "the rows as the dialog opens: what a plain click does");
         assert_eq!(plain, rf_convert::PictureOptions::default());
-        let small = convert_options(0, 3, 0, 0);
+        let small = convert_options(F::Png, 0, 3, 0, 0);
         assert_eq!((small.quality, small.max_side), (60, Some(1920)));
-        assert_eq!(convert_options(5, 5, 0, 0).max_side, Some(800));
+        assert_eq!(convert_options(F::Png, 5, 5, 0, 0).max_side, Some(800));
+        // an ICO is offered only the sizes an icon file can hold, never 4000 (issue 2947)
+        assert_eq!(convert_sides(F::Ico), [256, 128, 64, 48, 32, 24, 16]);
+        assert_eq!(convert_options(F::Ico, 3, 1, 0, 0).max_side, Some(256));
+        assert_eq!(convert_options(F::Ico, 3, 7, 0, 0).max_side, Some(16));
         // (a row out of range: the usual quality, the picture's own size, no notes)
-        let odd = convert_options(99, 99, 99, 0);
+        let odd = convert_options(F::Png, 99, 99, 99, 0);
         assert_eq!((odd.quality, odd.max_side, odd.metadata), (90, None, rf_convert::Metadata::Remove));
         // the notes and the frames
-        assert_eq!(convert_options(3, 0, 1, 0).metadata, rf_convert::Metadata::KeepWithoutLocation);
-        assert_eq!(convert_options(3, 0, 2, 1).metadata, rf_convert::Metadata::Keep);
-        assert!(convert_options(3, 0, 0, 1).first_frame_only && !convert_options(3, 0, 0, 0).first_frame_only);
+        assert_eq!(convert_options(F::Png, 3, 0, 1, 0).metadata, rf_convert::Metadata::KeepWithoutLocation);
+        assert_eq!(convert_options(F::Png, 3, 0, 2, 1).metadata, rf_convert::Metadata::Keep);
+        assert!(convert_options(F::Png, 3, 0, 0, 1).first_frame_only && !convert_options(F::Png, 3, 0, 0, 0).first_frame_only);
     }
 }
 
@@ -1965,7 +1977,7 @@ fn convert_options_dialog(items: Vec<PathBuf>, format: rf_convert::PictureFormat
     }
     choices.push(Choice {
         label: t!("En uzun kenar").into(),
-        options: std::iter::once(SharedString::from(t!("Asıl boyut"))).chain(CONVERT_SIDES.iter().map(|s| SharedString::from(format!("{s} px")))).collect(),
+        options: std::iter::once(SharedString::from(t!("Asıl boyut"))).chain(convert_sides(format).iter().map(|s| SharedString::from(format!("{s} px")))).collect(),
         selected: side.clone(),
     });
     // the camera's notes, for the formats that can hold them
@@ -1990,7 +2002,7 @@ fn convert_options_dialog(items: Vec<PathBuf>, format: rf_convert::PictureFormat
         if keep.get() {
             crate::convert_defaults::save(cx, &key, &[&quality, &side, &metadata, &frames]);
         }
-        crate::status_center::convert_pictures(cx, items.clone(), format, convert_options(quality.get(), side.get(), metadata.get(), frames.get()));
+        crate::status_center::convert_pictures(cx, items.clone(), format, convert_options(format, quality.get(), side.get(), metadata.get(), frames.get()));
         Ok(())
     });
     let cancel = Button::new(t!("İptal"), Kind::Normal, |_, _, _| Ok(()));
