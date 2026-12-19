@@ -56,7 +56,7 @@ pub struct SearchStats {
 /// and decomposed names fold the way the folder filter folds them, so a name found there is found
 /// here too.
 fn fold(s: &str) -> Vec<char> {
-    rf_core::entry::fold_search(s).chars().collect()
+    rf_core::entry::fold_search_chars(s)
 }
 
 pub(crate) enum Matcher {
