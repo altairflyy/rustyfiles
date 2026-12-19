@@ -155,6 +155,8 @@ thread_local! {
     /// How many settings were picked from the search so far (names each pick's pulse).
     static FIND_PICKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static PAGE_SCROLL: std::cell::RefCell<Option<ScrollHandle>> = const { std::cell::RefCell::new(None) };
+    /// Last painted scroll offset of the Settings page, to dismiss an open dropdown popup when the page scrolls.
+    static SETTINGS_SCROLL_Y: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
 }
 
 struct FindTarget {
@@ -1460,18 +1462,44 @@ pub fn render(p: &Palette, window: &mut Window, cx: &mut App, lens_owner: bool, 
                 .min_w_0()
                 .h_full()
                 .child(
-                    div().id("settings-page").size_full().overflow_y_scroll().track_scroll(scroll).child(
-                        v_flex()
-                            .w_full()
-                            .max_w(px(980.))
-                            .px_6()
-                            .pt_5()
-                            .pb_8()
-                            .gap_2()
-                            .children(path)
-                            .child(div().pb_2().text_xl().font_weight(FontWeight::SEMIBOLD).child(title))
-                            .children(body),
-                    ),
+                    {
+                        let scroll_seen = scroll.clone();
+                        div().id("settings-page").size_full().overflow_y_scroll().track_scroll(scroll).child(
+                            v_flex()
+                                .relative()
+                                .w_full()
+                                .max_w(px(980.))
+                                .px_6()
+                                .pt_5()
+                                .pb_8()
+                                .gap_2()
+                                // Close any open dropdown popup if the page scrolls (wheel, scrollbar drag, or keyboard),
+                                // even when the trigger scrolled completely out of view.
+                                .child(
+                                    canvas(
+                                        move |_, window, cx| {
+                                            let y = f32::from(scroll_seen.offset().y);
+                                            let moved = SETTINGS_SCROLL_Y.with(|c| {
+                                                let prev = c.get();
+                                                c.set(Some(y));
+                                                prev.is_some_and(|p| (p - y).abs() > 1.0)
+                                            });
+                                            if moved {
+                                                crate::select_box::close_open_for(window.window_handle(), cx);
+                                            }
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .size_full(),
+                                )
+                                .children(path)
+                                .child(div().pb_2().text_xl().font_weight(FontWeight::SEMIBOLD).child(title))
+                                .children(body),
+                        )
+                    },
                 )
                 .child(
                     // Always drawn while the page is longer than the window (issue 3175: "show a scroll bar at the right side"): the
