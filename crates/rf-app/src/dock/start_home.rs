@@ -446,7 +446,7 @@ impl StartView {
             "start-all-apps",
             n,
             cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
-                let pal = this.island.borrow().palette(super::super::backdrop::now_ms());
+                let pal = super::super::panel::palette(cx);
                 let theme = theme_of(pal);
                 let (hover, sel_fill) = (pal.hover_fill().hsla(), theme.selection);
                 let wanted: Vec<(usize, Row)> = range.filter_map(|r| this.rows.get(r).cloned().map(|row| (r, row))).collect();

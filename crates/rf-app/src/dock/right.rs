@@ -1113,6 +1113,8 @@ impl Render for RightIsland {
         // the panel's glass: the island paints no fill of its own over it (nothing of the row fades, so no frames are asked for).
         let grown = super::grow_host::island_fade(self.mon, Kind::Right, cx);
         let fallback = fallback && grown.is_none();
+        // (the row stands on the panel's glass then, and takes the panel's tone; issue 4160)
+        let pal = if grown.is_some() { super::panel::palette(cx) } else { pal };
         let (hover, pressed) = (pal.hover_fill().hsla(), pal.press_plate().hsla());
         // every length below is a dock unit (the default size's logical px) times the side islands' size factor
         let k = super::host::side_size_on(self.mon, cx);

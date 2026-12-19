@@ -88,7 +88,6 @@ enum Switch {
 use rf_win::sysstatus::toggles::{self, PowerMode};
 use rf_win::sysstatus::wifi::{self, Listing, WifiSnapshot};
 
-use super::backdrop::IslandGlass;
 use super::cc_model::{self, Area, Detail, Quick, QuickState, Section, Shown, Swap, Tile, Unfold, Words};
 use super::icons::{self, IconCache};
 use super::look::{Env, Palette};
@@ -193,7 +192,6 @@ impl Render for Ghost {
 }
 
 pub struct CcView {
-    island: Rc<RefCell<IslandGlass>>,
     hwnd: isize,
     popup: Option<PopupGlass>,
     _watch: Option<Task<()>>,
@@ -302,7 +300,7 @@ pub fn ask_detail(detail: Detail, cx: &mut App) {
 }
 
 impl CcView {
-    pub fn new(island: Rc<RefCell<IslandGlass>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         // the sound and the network change under the open panel (the keyboard's volume keys, a cable pulled): redraw
         let mut subs = vec![cx.observe_global::<SysState>(|this, cx| {
             if !this.dragging_speaker(cx) {
@@ -322,7 +320,6 @@ impl CcView {
             }
         }));
         CcView {
-            island,
             hwnd: crate::look::window::hwnd_of(window),
             popup: None,
             _watch: None,
@@ -2399,7 +2396,7 @@ impl Render for CcView {
         if !self.shown {
             return div().size_full().into_any_element();
         }
-        let (pal, _) = super::host::frame_palette(&self.island, window);
+        let pal = super::panel::palette(cx);
         let dark = pal.mix < 0.5;
         // the app's own palette for the tone: its accent (lifted on dark, as everywhere in the app) and the text colour that goes on it
         let theme = if super::look::follows_app_theme() {
