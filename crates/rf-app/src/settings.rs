@@ -866,6 +866,11 @@ pub struct ColumnPrefs {
     /// the Type column's width because the two columns stand in the same place in different listings.
     #[serde(skip_serializing_if = "is_zero_u16")]
     pub location_width: u16,
+    /// This folder chose which columns are on in it from the header menu or the property chooser. It stays false in Settings
+    /// and in a folder entry a resize made. The widths and the order stay with the folder and which columns are on follows
+    /// Settings until the folder makes that choice itself (issue 4053).
+    #[serde(skip_serializing_if = "is_false")]
+    pub chosen_in_folder: bool,
 }
 
 fn is_hundred(v: &u16) -> bool {
@@ -879,6 +884,10 @@ pub fn rem_for(percent: u16) -> f32 {
 
 fn is_zero_u16(v: &u16) -> bool {
     *v == 0
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 pub const DEFAULT_SEARCH_MAX_RESULTS: usize = 50_000;
@@ -913,6 +922,46 @@ impl Default for ColumnPrefs {
             properties: Vec::new(),
             name_width: 0,
             location_width: 0,
+            chosen_in_folder: false,
+        }
+    }
+}
+
+impl ColumnPrefs {
+    /// Which columns are on follows Settings until this folder chose them itself. The widths and the order and the chosen
+    /// property columns stay as the folder has them (issue 4053).
+    pub fn follow_settings(&mut self, settings: &Self) {
+        if self.chosen_in_folder {
+            return;
+        }
+        self.modified = settings.modified;
+        self.created = settings.created;
+        self.kind = settings.kind;
+        self.size = settings.size;
+        self.tags = settings.tags;
+        self.git = settings.git;
+        self.sync = settings.sync;
+        self.git_message = settings.git_message;
+        self.git_author = settings.git_author;
+        self.git_date = settings.git_date;
+        self.git_hash = settings.git_hash;
+    }
+
+    /// A change to which columns are on is the choice of that folder from then on. A width or order change alone is not.
+    pub fn note_folder_choice(&mut self, before: &Self) {
+        let shown = |c: &Self| {
+            (
+                c.modified, c.created, c.kind, c.size, c.tags, c.git, c.sync, c.git_message, c.git_author, c.git_date,
+                c.git_hash,
+            )
+        };
+        let names = |c: &Self| {
+            let mut names: Vec<&str> = c.properties.iter().map(|p| p.split(':').next().unwrap_or(p)).collect();
+            names.sort_unstable();
+            names
+        };
+        if shown(self) != shown(before) || names(self) != names(before) {
+            self.chosen_in_folder = true;
         }
     }
 }
@@ -3595,6 +3644,35 @@ pub fn update_live(cx: &mut App, f: impl FnOnce(&mut Settings)) {
 
 #[cfg(test)]
 mod tests {
+    /// Issue 4053: a resize saved the whole column set for the folder and Settings toggles stopped reaching it. The folder
+    /// keeps its widths and follows Settings for which columns are on until it chooses them itself.
+    #[test]
+    fn a_resized_folder_follows_settings_for_which_columns_are_on() {
+        let mut settings = super::ColumnPrefs::default();
+        settings.created = true;
+        settings.git = false;
+        let mut folder = super::ColumnPrefs::default();
+        folder.widths[1] = 220;
+        folder.follow_settings(&settings);
+        assert!(folder.created && !folder.git);
+        assert_eq!(folder.widths[1], 220);
+
+        let before = folder.clone();
+        folder.widths[1] = 240;
+        folder.properties = vec!["System.Media.Duration:180".into()];
+        folder.note_folder_choice(&before);
+        assert!(folder.chosen_in_folder);
+
+        let mut resized = before.clone();
+        resized.widths[1] = 240;
+        resized.note_folder_choice(&before);
+        assert!(!resized.chosen_in_folder);
+
+        folder.created = false;
+        folder.follow_settings(&settings);
+        assert!(!folder.created);
+    }
+
     #[test]
     fn hypersearch_file_result_limit_defaults_and_survives_save_and_load() {
         let mut settings = super::Settings::parse_lenient("quick_search = true\n").unwrap();

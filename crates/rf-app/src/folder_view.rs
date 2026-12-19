@@ -2178,6 +2178,7 @@ impl FolderView {
             if std::mem::replace(&mut folder_order, order) != order {
                 this.folder_order_changed(order, cx);
             }
+            this.follow_settings_columns(cx);
             let s = cx.global::<crate::settings::Settings>();
             let (hidden, system, dot) = (s.show_hidden, s.show_system_files, !s.show_dot_files);
             if (this.filter.show_hidden, this.filter.show_system, this.filter.dot_hidden) != (hidden, system, dot) {
@@ -9516,7 +9517,11 @@ impl FolderView {
         self.own_cols = (!shared)
             .then(|| own_layout_key(self.location()))
             .flatten()
-            .and_then(|p| crate::layouts::columns(&p, cx));
+            .and_then(|p| crate::layouts::columns(&p, cx))
+            .map(|mut c| {
+                c.follow_settings(&cx.global::<crate::settings::Settings>().columns);
+                c
+            });
     }
 
     /// A header dropped on another: the dragged column takes that one's place, and the order is kept in Settings.
@@ -9526,14 +9531,24 @@ impl FolderView {
         self.own_cols.as_ref().unwrap_or(&cx.global::<crate::settings::Settings>().columns)
     }
 
+    /// Settings changed which columns are on. A folder that only resized its columns follows it at once (issue 4053).
+    fn follow_settings_columns(&mut self, cx: &mut Context<Self>) {
+        if let Some(c) = &mut self.own_cols {
+            c.follow_settings(&cx.global::<crate::settings::Settings>().columns);
+        }
+    }
+
     /// Changes the Details columns: with each folder keeping its own layout, those of this folder (from Settings' the first time);
-    /// with one layout everywhere, or where the place is not a folder (a search, a tag), those of Settings.
+    /// with one layout everywhere, or where the place is not a folder (a search, a tag), those of Settings. A resize keeps
+    /// only the widths for the folder. Which columns are on follows Settings until the folder chooses them itself.
     pub(crate) fn update_cols(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut crate::settings::ColumnPrefs)) {
         let own = (!cx.global::<crate::settings::Settings>().sync_layout).then(|| own_layout_key(self.location())).flatten();
         match own {
             Some(dir) => {
-                let mut c = self.col_prefs(cx).clone();
+                let before = self.col_prefs(cx).clone();
+                let mut c = before.clone();
                 f(&mut c);
+                c.note_folder_choice(&before);
                 crate::layouts::set_columns(&dir, c.clone(), cx);
                 self.own_cols = Some(c);
             }
