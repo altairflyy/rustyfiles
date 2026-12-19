@@ -66,6 +66,45 @@ pub(super) struct Band {
     pub additive: bool,
 }
 
+/// The rubber band after the button comes up: the rectangle it had, fading out instead of vanishing at once. The look follows
+/// KDE Plasma's desktop FolderView rubber band (behaviour only, no KDE code): Kirigami corner radius, the highlight colour as
+/// the border, that colour at 0.3 alpha as the fill, and an opacity fade over Kirigami's short duration with a cubic bezier
+/// of (0.4, 0, 1, 1), an ease-in that holds most of the band early and lets it go at the end.
+pub(super) struct BandFade {
+    pub rect: Rect,
+    pub started: Instant,
+}
+
+/// How long the released rubber band takes to fade (Kirigami's short duration).
+pub(super) const BAND_FADE_MS: f32 = 100.0;
+
+/// The corner radius of the rubber band (Kirigami's corner radius), never more than half the smaller side.
+fn band_radius(w: f32, h: f32) -> f32 {
+    4.0_f32.min(w / 2.0).min(h / 2.0).max(0.0)
+}
+
+/// How much of the rubber band is left `elapsed_ms` into its fade: 1 at the release, 0 at the end, along KDE's cubic bezier
+/// (0.4, 0, 1, 1). Pure.
+fn band_fade_left(elapsed_ms: f32) -> f32 {
+    let x = (elapsed_ms / BAND_FADE_MS).clamp(0.0, 1.0);
+    if x <= 0.0 {
+        return 1.0;
+    }
+    if x >= 1.0 {
+        return 0.0;
+    }
+    // invert the bezier's x(t) by bisection, then read y(t): the progress of the fade
+    let (mut lo, mut hi) = (0.0_f32, 1.0_f32);
+    for _ in 0..24 {
+        let t = (lo + hi) / 2.0;
+        let bx = 1.2 * (1.0 - t).powi(2) * t + 3.0 * (1.0 - t) * t * t + t.powi(3);
+        if bx < x { lo = t } else { hi = t }
+    }
+    let t = (lo + hi) / 2.0;
+    let progress = 3.0 * (1.0 - t) * t * t + t.powi(3);
+    1.0 - progress
+}
+
 /// The box that shows where a dragged icon would land. It is ONE box that glides from cell to cell (the user, 2026-12-18: it was
 /// drawn anew in each cell, with an outline): where it started from, where it goes, and when it set off.
 pub(super) struct Landing {
@@ -216,6 +255,8 @@ pub struct DesktopView {
     /// The press now being handled fell on an icon's name, not on its picture (set by the name's own handler, which runs first).
     pub(super) label_hit: bool,
     pub(super) band: Option<Band>,
+    /// The released rubber band, fading out (`None` at rest: no timer, no frames asked for).
+    pub(super) band_fade: Option<BandFade>,
     pub(super) drag: Option<Drag>,
     /// Where the dragged icon would land, as the one box that glides there (`None`: no such box now).
     pub(super) landing: Option<Landing>,
@@ -405,6 +446,7 @@ impl DesktopView {
             slow_serial: 0,
             label_hit: false,
             band: None,
+            band_fade: None,
             drag: None,
             landing: None,
             ext_hover: None,
@@ -1331,15 +1373,43 @@ impl Render for DesktopView {
         self.refresh_hits();
         self.tell_window_where_the_icons_are();
 
-        // the rubber band
-        let band: Option<AnyElement> = self.band.as_ref().and_then(|b| {
-            let r = rect_of(b.start, b.cur);
-            if r.width() < 3 && r.height() < 3 {
-                return None;
-            }
-            let (x, y, w, h) = self.map.rect(r);
-            Some(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).bg(Hsla { a: 0.22, ..p.accent }).border_1().border_color(p.selection_border).into_any_element())
-        });
+        // the rubber band, and its fade after the button comes up: rounded corners, the accent as border and at 0.3 as fill,
+        // as KDE Plasma's desktop selection rectangle is drawn; the fade asks for frames only while it lasts
+        let band: Option<AnyElement> = {
+            let live = self.band.as_ref().map(|b| (rect_of(b.start, b.cur), 1.0));
+            let fading = match (&self.band_fade, live.is_none()) {
+                (Some(f), true) => {
+                    let left = band_fade_left(f.started.elapsed().as_secs_f32() * 1000.0);
+                    if left > 0.0 {
+                        window.request_animation_frame();
+                        Some((f.rect, left))
+                    } else {
+                        self.band_fade = None;
+                        None
+                    }
+                }
+                _ => None,
+            };
+            live.or(fading).and_then(|(r, left)| {
+                if r.width() < 3 && r.height() < 3 {
+                    return None;
+                }
+                let (x, y, w, h) = self.map.rect(r);
+                Some(
+                    div()
+                        .absolute()
+                        .left(px(x))
+                        .top(px(y))
+                        .w(px(w))
+                        .h(px(h))
+                        .rounded(px(band_radius(w, h)))
+                        .bg(Hsla { a: 0.3 * left, ..p.accent })
+                        .border_1()
+                        .border_color(Hsla { a: 0.85 * left, ..p.accent })
+                        .into_any_element(),
+                )
+            })
+        };
 
         // window-level mouse listeners: a drag or a rubber band goes on while the pointer is outside the window (the window holds the
         // mouse from the press), which element listeners would not hear
@@ -1424,7 +1494,7 @@ impl Drop for DesktopView {
 
 #[cfg(test)]
 mod landing_tests {
-    use super::{Landing, landing_progress};
+    use super::{BAND_FADE_MS, Landing, band_fade_left, band_radius, landing_progress};
     use std::time::{Duration, Instant};
 
     /// The landing box glides: it starts where it was, is most of the way soon, and arrives; with no time to glide in it is there
@@ -1452,5 +1522,20 @@ mod landing_tests {
         b.head_for((0.0, 80.0), turn + Duration::from_millis(55), 110.0);
         let ((x, y), _) = b.at(turn + Duration::from_millis(55), 110.0);
         assert!(x == 100.0 && y > 60.0 && y < 80.0, "it turns from ({x}, {y})");
+    }
+
+    /// The released rubber band fades along KDE's bezier: whole at the release, gone at the end, most of it still there
+    /// at half time (the ease-in), and never back. Its corners round by 4 px, less on a thin band.
+    #[test]
+    fn the_released_rubber_band_fades_out_and_its_corners_round() {
+        assert_eq!(band_fade_left(0.0), 1.0);
+        assert_eq!(band_fade_left(BAND_FADE_MS), 0.0);
+        assert_eq!(band_fade_left(BAND_FADE_MS * 2.0), 0.0);
+        assert!(band_fade_left(BAND_FADE_MS / 2.0) > 0.5, "the ease-in holds it early");
+        let steps: Vec<f32> = (0..=10).map(|i| band_fade_left(BAND_FADE_MS * i as f32 / 10.0)).collect();
+        assert!(steps.windows(2).all(|w| w[0] >= w[1]), "never back: {steps:?}");
+        assert_eq!(band_radius(200.0, 100.0), 4.0);
+        assert_eq!(band_radius(200.0, 4.0), 2.0);
+        assert_eq!(band_radius(0.0, 100.0), 0.0);
     }
 }
