@@ -1880,7 +1880,7 @@ fn convert_menu(items: &[PathBuf], targets: &[rf_convert::PictureFormat]) -> Vec
                 if shift_down() {
                     convert_options_dialog(items.clone(), format, window, cx);
                 } else {
-                    let options = crate::convert_defaults::rows(cx, &format!("picture:{}", format.label()), 4)
+                    let options = crate::convert_defaults::rows(cx, &convert_key(format), 4)
                         .map(|v| convert_options(format, v[0], v[1], v[2], v[3]))
                         .unwrap_or_default();
                     crate::status_center::convert_pictures(cx, items.clone(), format, options);
@@ -1898,6 +1898,12 @@ const CONVERT_QUALITIES: [u8; 6] = [60, 75, 85, 90, 95, 100];
 const CONVERT_SIDES: [u32; 5] = [4000, 2560, 1920, 1280, 800];
 /// The sizes an icon file can hold (issue 2947): the dialog offered 4000 px for ICO, which no icon file can mean.
 const CONVERT_ICO_SIDES: [u32; 7] = [256, 128, 64, 48, 32, 24, 16];
+
+/// Where a format's kept dialog rows live. The ICO key is its own: rows kept under the old key name the old
+/// longest sides (4000 and down) and would read as icon sizes at the same places (issue 2947).
+fn convert_key(format: rf_convert::PictureFormat) -> String {
+    if format == rf_convert::PictureFormat::Ico { "picture:ICO:icon".to_string() } else { format!("picture:{}", format.label()) }
+}
 
 /// The longest sides the dialog offers for `format`: an ICO gets only the sizes an icon file can hold.
 fn convert_sides(format: rf_convert::PictureFormat) -> &'static [u32] {
@@ -1967,7 +1973,7 @@ fn convert_options_dialog(items: Vec<PathBuf>, format: rf_convert::PictureFormat
     let side = std::rc::Rc::new(std::cell::Cell::new(0usize));
     let metadata = std::rc::Rc::new(std::cell::Cell::new(0usize));
     let frames = std::rc::Rc::new(std::cell::Cell::new(0usize));
-    let key = format!("picture:{}", format.label());
+    let key = convert_key(format);
     let (check, keep, reset) = crate::convert_defaults::prepare(cx, &key, &[&quality, &side, &metadata, &frames]);
     let mut choices = Vec::new();
     if format.lossy() {
