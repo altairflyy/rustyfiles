@@ -327,7 +327,11 @@ fn datetime_with(ms: i64, style: DateStyle, now: i64, en: bool) -> String {
             let (kind, n) = match secs {
                 s if s < 0 => return local(&dt),
                 s if s < 45 => return relative(Relative::Now, 0, en),
-                s if s < 3600 => (Relative::Minute, ((s + 30) / 60).max(1)),
+                // (rounded to the nearest minute, and 60 of them is the hour it rounds to)
+                s if s < 3600 => match ((s + 30) / 60).max(1) {
+                    60 => (Relative::Hour, 1),
+                    n => (Relative::Minute, n),
+                },
                 s if s < 86_400 => (Relative::Hour, s / 3600),
                 s if s < 7 * 86_400 => (Relative::Day, s / 86_400),
                 _ => return local(&dt),
@@ -385,6 +389,10 @@ mod tests {
         assert_eq!(datetime_with(now - 10_000, DateStyle::Relative, now, false), "az önce");
         assert_eq!(datetime_with(now - 5 * 60_000, DateStyle::Relative, now, false), "5 dakika önce");
         assert_eq!(datetime_with(now - 3 * 3_600_000, DateStyle::Relative, now, true), "3 h ago");
+        // minutes are rounded to the nearest one, so the last half minute of the hour is an hour, not "60 min ago"
+        assert_eq!(datetime_with(now - 3_569_000, DateStyle::Relative, now, true), "59 min ago");
+        assert_eq!(datetime_with(now - 3_570_000, DateStyle::Relative, now, true), "1 h ago");
+        assert_eq!(datetime_with(now - 3_599_000, DateStyle::Relative, now, true), "1 h ago");
         assert_eq!(datetime_with(now - 2 * 86_400_000, DateStyle::Relative, now, false), "2 gün önce");
         assert!(datetime_with(now - 30 * 86_400_000, DateStyle::Relative, now, false).contains('.'));
         assert_eq!(datetime_with(now, DateStyle::Universal, now, false).len(), 16);
