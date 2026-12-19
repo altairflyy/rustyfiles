@@ -338,6 +338,14 @@ impl DesktopView {
     }
 
     pub(super) fn on_background_right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The press did not activate the cover (see activation.rs). There is no marquee or drag to wait for with this button: as in
+        // Explorer the desktop comes forward with its menu, so the menu and what it starts (Paste, New) act here and not in the
+        // program that had the keyboard.
+        if let Some(hwnd) = self.cover.filter(|h| *h != 0)
+            && !rf_win::window::is_foreground(hwnd)
+        {
+            rf_win::desktop::cover::activate(hwnd);
+        }
         window.focus(&self.focus, cx);
         self.press = None;
         self.band = None;
