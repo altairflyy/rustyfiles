@@ -6027,7 +6027,9 @@ impl Workspace {
             location: location.clone(),
             icon,
             windows_home: windows_home_tab,
-            pinned,
+            // The drag pill draws a "pinned" tab as its icon alone, centred. In the column that is what a collapsed row shows, while a
+            // pinned row of the open column shows its name too, so the pill follows the row's look rather than the pin.
+            pinned: collapsed,
             pill: size(px(width), px(VTAB_ROW_H)),
         };
         let accent = p.accent;
@@ -6169,13 +6171,23 @@ impl Workspace {
                 let over = ev.bounds.contains(&ev.event.position);
                 this.drag_over_tab(i, over, window, cx);
             }))
-            .on_drag(drag, |d: &TabDrag, _, _, cx| {
+            // The dragged tab is drawn only by the floating popup (`TabDrag`'s own view is empty), so a column tab opens it as the strip's
+            // tabs do: without it nothing at all followed the pointer while a tab of the column was dragged.
+            .on_drag(drag, |d: &TabDrag, cursor_offset, window, cx| {
                 TAB_DRAGGED.store(d.ix as isize, std::sync::atomic::Ordering::Relaxed);
+                let dark = Palette::for_window(window).dark;
+                let owner_hwnd = crate::look::window::hwnd_of(window);
+                let owner_handle = window.window_handle();
+                let display_id = window.display(cx).map(|disp| disp.id());
+                show_tab_drag_popup(d.clone(), cursor_offset, owner_hwnd, owner_handle, display_id, dark, cx);
                 cx.new(|_| d.clone())
             })
             // a tab dragged onto another takes its place; in a column the line goes above the tab
             .drag_over::<TabDrag>(move |s, _, _, _| s.border_t_2().border_color(accent))
-            .on_drop(cx.listener(move |this, d: &TabDrag, window, cx| this.move_tab(d.ix, i, window, cx)))
+            .on_drop(cx.listener(move |this, d: &TabDrag, window, cx| {
+                hide_tab_drag_popup(cx);
+                this.move_tab(d.ix, i, window, cx)
+            }))
             .when_some(tab_dir, |d, dir| {
                 d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(drop_bg))
                     .on_drag_move::<ExternalPaths>(crate::folder_view::drop_effect_over(dir.clone()))
