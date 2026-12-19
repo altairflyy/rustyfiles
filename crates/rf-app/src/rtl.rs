@@ -36,10 +36,26 @@ pub fn edit_text(name: &str) -> (String, usize) {
 /// `text` from a rename box with the isolate pair of [`edit_text`] taken out. The pair guides the layout only and
 /// must never reach the file name itself; isolate marks that are part of the name stay.
 pub fn strip_edit_marks(text: &str) -> String {
-    match text.strip_prefix('\u{2067}').and_then(|rest| rest.strip_suffix('\u{2069}')) {
-        Some(name) => name.to_owned(),
-        None => text.to_owned(),
+    if let Some(name) = text.strip_prefix('\u{2067}').and_then(|rest| rest.strip_suffix('\u{2069}')) {
+        return name.to_owned();
     }
+    // The pair is broken: an edit took one of the box's two marks out (End, then Backspace, deletes the closing one and nothing
+    // on the screen changes). The half that is left is still the box's and must not reach the name. It is told from a mark of
+    // the name's own by having no partner: an opening mark at the very start of a text with more openers than closers, or a
+    // closing mark at the very end of one with more closers than openers.
+    let opens = text.chars().filter(|c| matches!(c, '\u{2066}' | '\u{2067}' | '\u{2068}')).count();
+    let closes = text.chars().filter(|c| *c == '\u{2069}').count();
+    if opens > closes
+        && let Some(rest) = text.strip_prefix('\u{2067}')
+    {
+        return rest.to_owned();
+    }
+    if closes > opens
+        && let Some(rest) = text.strip_suffix('\u{2069}')
+    {
+        return rest.to_owned();
+    }
+    text.to_owned()
 }
 
 /// Puts the isolate of [`edit_text`] back around a rename box text that an edit left without it. Typing a Persian name
@@ -472,6 +488,19 @@ mod tests {
             let (shown, _) = edit_text(name);
             assert_eq!(strip_edit_marks(&shown), name, "{name:?}");
         }
+    }
+
+    #[test]
+    fn half_of_the_boxes_pair_never_reaches_the_name() {
+        // End, then Backspace: the closing mark is gone and the box looks the same. Enter must not leave the opening one in the name.
+        assert_eq!(strip_edit_marks("\u{2067}سلام.mp4"), "سلام.mp4");
+        // Home, then Delete: the opening mark is gone
+        assert_eq!(strip_edit_marks("سلام.mp4\u{2069}"), "سلام.mp4");
+        // the same with a name that has a pair of its own: only the box's half goes
+        assert_eq!(strip_edit_marks("\u{2067}سلام \u{2066}clip\u{2069}.mp4"), "سلام \u{2066}clip\u{2069}.mp4");
+        // and a text the box never wrapped is left as it is
+        assert_eq!(strip_edit_marks("clip.mp4"), "clip.mp4");
+        assert_eq!(strip_edit_marks("clip \u{2067}سلام\u{2069}.mp4"), "clip \u{2067}سلام\u{2069}.mp4");
     }
 
     #[test]
