@@ -466,6 +466,8 @@ pub struct PropsView {
     /// The page asked for at the opening (see `open_hashes`): shown as soon as the item is read and the page is there.
     start_page: Option<Page>,
     frame_dark: Option<bool>,
+    /// The window's HyperGlass when the backdrop setting is Glass (it opens on Mica and turns see-through once the engine runs).
+    glass: crate::glass_watch::WindowGlass,
     cancel: Arc<AtomicBool>,
     focus: FocusHandle,
 }
@@ -583,6 +585,7 @@ impl PropsView {
             error: None,
             busy: false,
             frame_dark: None,
+            glass: Default::default(),
             cancel: Default::default(),
             focus: cx.focus_handle(),
             locked: Lock::Open,
@@ -2340,6 +2343,15 @@ impl Render for PropsView {
                 rf_win::window::set_dark_mode(h, p.dark);
             }
         }
+        // (follows the setting both ways: glass when it is Glass, its Mica back when it is not or the engine gives up)
+        self.glass.sync(
+            crate::theme::window_glass(),
+            p.dark,
+            crate::theme::cleartype_material(WindowBackgroundAppearance::MicaBackdrop),
+            window,
+            cx,
+            |v: &mut PropsView| &mut v.glass,
+        );
         let title = match (self.single(), &self.drive) {
             (_, Some(d)) => format!("{} — {}", crate::places::drive_name(d), t!("Özellikler")),
             (Some(path), None) => format!("{} — {}", file_name(path), t!("Özellikler")),
