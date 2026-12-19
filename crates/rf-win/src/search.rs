@@ -52,26 +52,11 @@ pub struct SearchStats {
 }
 
 /// Lowercases and drops the combining dot above (U+0307) that `"İ".to_lowercase()` yields, so
-/// "İ" and "i" compare equal.
-/// Case-folded for matching. Dotless ı counts as i (and İ, lowered to i + combining dot, loses
-/// the dot), so "IŞIK", "ışık" and "Işık" find each other, as Windows' own comparison does.
-/// The other Turkish letters count as their plain ones too (ş = s, ğ = g, ü = u, ö = o, ç = c,
-/// and the circumflexed â î û): "sarki" finds "Şarkı", as people type on a keyboard without them.
+/// Case-folded for matching through the shared search folding: Turkish letters, Arabic vocalization
+/// and decomposed names fold the way the folder filter folds them, so a name found there is found
+/// here too.
 fn fold(s: &str) -> Vec<char> {
-    s.to_lowercase()
-        .chars()
-        .filter(|&c| c != '\u{307}')
-        .map(|c| match c {
-            'ı' | 'î' => 'i',
-            'ş' => 's',
-            'ğ' => 'g',
-            'ü' | 'û' => 'u',
-            'ö' => 'o',
-            'ç' => 'c',
-            'â' => 'a',
-            c => c,
-        })
-        .collect()
+    rf_core::entry::fold_search(s).chars().collect()
 }
 
 pub(crate) enum Matcher {
@@ -404,6 +389,13 @@ mod tests {
         assert_eq!(sizes.iter().sum::<usize>(), 450);
         assert!(sizes.iter().all(|&s| s <= BATCH) && sizes.len() >= 3);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn arabic_and_plain_spellings_match() {
+        assert!(Matcher::new("الكتاب").is_match("ٱلْكِتَاب.pdf"));
+        assert!(Matcher::new("sarki").is_match("Şarkı.mp3"));
+        assert!(Matcher::new("cafe").is_match("cafe\u{0301}.pdf"));
     }
 
     #[test]
