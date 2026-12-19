@@ -210,6 +210,15 @@ fn size_in(bytes: u64, en: bool, decimal: bool, iec: bool, own: Option<&Units>) 
         v /= base;
         u += 1;
     }
+    // The decimals follow the value as printed, not the value before rounding: 99.96 KB is
+    // "100 KB", not "100.0 KB", and 9.996 KB is "10.0 KB", not "10.00 KB".
+    let v = if v >= 100.0 {
+        v
+    } else if v >= 10.0 {
+        (v * 10.0).round() / 10.0
+    } else {
+        (v * 100.0).round() / 100.0
+    };
     let s = if v >= 100.0 {
         format!("{v:.0}")
     } else if v >= 10.0 {
@@ -262,6 +271,12 @@ mod units_tests {
         assert_eq!(size_in(999_960, true, true, false, None), "1.00 MB");
         // one that does not reach the base keeps its unit
         assert_eq!(size_in(1000 * 1024, true, false, false, None), "1000 KB");
+        // a value just under a decimal tier rounds into it, and then reads as that tier does:
+        // 99.96 KB is "100 KB", not "100.0 KB", and 9.996 KB is "10.0 KB", not "10.00 KB"
+        assert_eq!(size_in(102_359, true, false, false, None), "100 KB");
+        assert_eq!(size_in(10_236, true, false, false, None), "10.0 KB");
+        assert_eq!(size_in(99_960, true, true, false, None), "100 KB");
+        assert_eq!(size_in(9_996, true, true, false, None), "10.0 KB");
     }
 }
 
