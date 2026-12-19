@@ -7058,8 +7058,8 @@ impl Workspace {
         let has_settings_button = cx.global::<crate::settings::Settings>().toolbar_extra.iter().any(|k| k == "settings");
         let chrome = toolbar_chrome(available_width, explorer_look, has_settings_button);
         let tab = self.active_tab().read(cx);
-        let can_back = tab.history.can_back();
-        let can_fwd = tab.history.can_forward();
+        let can_back = tab.can_back(cx);
+        let can_fwd = tab.can_forward(cx);
         let loc = tab.location().clone();
         let can_up = loc.parent().is_some();
         // The Omnibar shows the search box only while it is being typed in; afterwards the path

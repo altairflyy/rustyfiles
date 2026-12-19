@@ -2613,6 +2613,14 @@ impl FolderView {
             cx.notify();
             return;
         }
+        // in Disk usage Back goes up the folder the map shows first, as the mouse's Back button there does (issue 4227)
+        if let (Location::DiskUsage(_), Some(dv)) = (self.location(), self.disk_usage.clone()) {
+            if dv.read(cx).can_back() {
+                dv.update(cx, |d, cx| d.back(cx));
+                cx.notify();
+                return;
+            }
+        }
         let from = self.location().clone();
         self.remember_scroll();
         if self.history.back().is_some() {
@@ -2685,6 +2693,13 @@ impl FolderView {
     }
 
     pub fn forward(&mut self, cx: &mut Context<Self>) {
+        if let (Location::DiskUsage(_), Some(dv)) = (self.location(), self.disk_usage.clone()) {
+            if dv.read(cx).can_forward() {
+                dv.update(cx, |d, cx| d.forward(cx));
+                cx.notify();
+                return;
+            }
+        }
         self.remember_scroll();
         if self.history.forward().is_some() {
             self.arm_nav_anim(Some(crate::nav_anim::NavTransition::RightToLeft));
@@ -3082,6 +3097,22 @@ impl FolderView {
     }
 
     /// The disk analysis made in this pane, if there is one.
+    /// Whether Back / Forward have somewhere to go: the tab's history, or in Disk usage the folders of its map (issue 4227).
+    pub(crate) fn can_back(&self, cx: &App) -> bool {
+        self.history.can_back() || self.disk_usage_shown(cx).is_some_and(|d| d.can_back())
+    }
+
+    pub(crate) fn can_forward(&self, cx: &App) -> bool {
+        self.history.can_forward() || self.disk_usage_shown(cx).is_some_and(|d| d.can_forward())
+    }
+
+    fn disk_usage_shown<'a>(&'a self, cx: &'a App) -> Option<&'a crate::disk_usage::DiskUsageView> {
+        match (self.location(), &self.disk_usage) {
+            (Location::DiskUsage(_), Some(dv)) => Some(dv.read(cx)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn analysis(&self) -> Option<Entity<crate::disk_usage::DiskUsageView>> {
         self.disk_usage.clone()
     }
