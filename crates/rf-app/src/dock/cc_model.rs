@@ -11,7 +11,7 @@ use rf_win::sysstatus::bluetooth::{BluetoothSnapshot, Power};
 use rf_win::sysstatus::inuse::InUse;
 use rf_win::sysstatus::toggles::PowerMode;
 use rf_win::sysstatus::media::{MediaSession, Timeline};
-use rf_win::sysstatus::network::{DnsOwner, Link, NetworkGlyph, NetworkSnapshot, Reach, dns_owner, router_page, wifi_steps};
+use rf_win::sysstatus::network::{DnsOwner, Link, NetworkGlyph, NetworkSnapshot, Reach, SIGN_IN_PAGE, dns_owner, router_page, wifi_steps};
 use rf_win::sysstatus::power::BatterySnapshot;
 use rf_win::sysstatus::wifi::{Listing, WifiSnapshot};
 
@@ -719,18 +719,28 @@ pub fn signal_word(bars: u8, w: Words) -> &'static str {
     }
 }
 
+/// What a connection that is there says of how far it reaches: connected, a sign-in wanted first (Windows' "Action needed"), or
+/// no internet.
+pub fn reach_word(reach: Reach, w: Words) -> &'static str {
+    match reach {
+        Reach::Internet => (w.tr)("Bağlı"),
+        Reach::SignIn => (w.tr)("Eylem gerekiyor"),
+        Reach::Local | Reach::None => (w.tr)("İnternet yok"),
+    }
+}
+
 pub fn network_text(s: &NetworkSnapshot, w: Words) -> TileText {
     let tr = w.tr;
     let t = |title: String, subtitle: String, active: bool| TileText { title, subtitle, active };
     match &s.link {
         Link::Disconnected => t(tr("Ağ").into(), tr("Bağlı değil").into(), false),
-        Link::Ethernet => t("Ethernet".into(), if s.reach == Reach::Internet { tr("Bağlı") } else { tr("İnternet yok") }.into(), true),
+        Link::Ethernet => t("Ethernet".into(), reach_word(s.reach, w).into(), true),
         Link::WiFi { name, bars } => {
             let title = if name.trim().is_empty() { "Wi-Fi".to_string() } else { name.clone() };
-            let state = if s.reach == Reach::Internet { signal_word(*bars, w) } else { tr("İnternet yok") };
+            let state = if s.reach == Reach::Internet { signal_word(*bars, w) } else { reach_word(s.reach, w) };
             t(title, format!("Wi-Fi · {state}"), true)
         }
-        Link::Cellular => t(tr("Hücresel").into(), if s.reach == Reach::Internet { tr("Bağlı") } else { tr("İnternet yok") }.into(), true),
+        Link::Cellular => t(tr("Hücresel").into(), reach_word(s.reach, w).into(), true),
         Link::Other => t(tr("Ağ").into(), tr("Bağlı").into(), true),
     }
 }
@@ -744,8 +754,7 @@ pub fn wired_text(enabled: bool, net: Option<&NetworkSnapshot>, w: Words) -> Til
         return t(tr("Kapalı"), false);
     }
     match net.map(|n| (&n.link, n.reach)) {
-        Some((Link::Ethernet, Reach::Internet)) => t(tr("Bağlı"), true),
-        Some((Link::Ethernet, _)) => t(tr("İnternet yok"), true),
+        Some((Link::Ethernet, reach)) => t(reach_word(reach, w), true),
         _ => t(tr("Bağlı değil"), true),
     }
 }
@@ -848,10 +857,11 @@ pub fn network_rows(s: &NetworkSnapshot, w: Words) -> Vec<NetRow> {
     let row = |name: &'static str, value: String, open: Option<String>| NetRow { name: tr(name).to_string(), value, open };
     let state = match (&s.link, s.reach) {
         (Link::Disconnected, _) => tr("Bağlı değil"),
-        (_, Reach::Internet) => tr("Bağlı"),
-        _ => tr("İnternet yok"),
+        (_, reach) => reach_word(reach, w),
     };
-    let mut rows = vec![row("Durum", state.to_string(), None)];
+    // (a network that wants a sign-in: its state is the way to the sign-in page, as Windows' "Open browser" is)
+    let sign_in = (s.link != Link::Disconnected && s.reach == Reach::SignIn).then(|| SIGN_IN_PAGE.to_string());
+    let mut rows = vec![row("Durum", state.to_string(), sign_in)];
     if let Some(a) = s.address.as_ref().filter(|a| !a.trim().is_empty()) {
         rows.push(row("IP adresi", a.clone(), None));
     }
@@ -1396,6 +1406,10 @@ mod tests {
         assert_eq!(pairs(&eth, EN), [pair("Status", "Connected"), pair("IP address", "192.168.1.20")]);
         assert_eq!(network_rows(&net(Link::Ethernet, Reach::Local), EN)[0].value, "No internet");
         assert_eq!(network_rows(&net(Link::Disconnected, Reach::None), TR)[0].value, "Bağlı değil");
+        // a network that wants a sign-in: the state says so and is the way to the sign-in page
+        let portal = network_rows(&net(Link::WiFi { name: "Train".into(), bars: 4 }, Reach::SignIn), EN);
+        assert_eq!((portal[0].value.as_str(), portal[0].open.as_deref()), ("Action needed", Some(SIGN_IN_PAGE)));
+        assert_eq!(network_rows(&net(Link::Ethernet, Reach::Local), EN)[0].open, None);
         // the modem (a click opens its own pages), whose the name servers are, the speed
         eth.gateway = Some("192.168.1.1".into());
         eth.dns = vec!["fe80::1".into(), "1.1.1.1".into(), "1.0.0.1".into(), "192.168.1.1".into()];
@@ -1656,6 +1670,11 @@ mod tests {
         assert_eq!(network_text(&net(Link::Ethernet, Reach::Local), EN).subtitle, "No internet");
         assert_eq!(network_text(&net(Link::Cellular, Reach::Internet), EN).title, "Mobile data");
         assert_eq!(network_text(&net(Link::Other, Reach::Internet), TR).subtitle, "Bağlı");
+        // a train's Wi-Fi before its sign-in page: Windows' "Action needed", not a strength that reads as connected
+        let train = net(Link::WiFi { name: "Train".into(), bars: 4 }, Reach::SignIn);
+        assert_eq!(network_text(&train, TR).subtitle, "Wi-Fi · Eylem gerekiyor");
+        assert_eq!(network_text(&train, EN).subtitle, "Wi-Fi · Action needed");
+        assert_eq!(wired_text(true, Some(&net(Link::Ethernet, Reach::SignIn)), EN).subtitle, "Action needed");
     }
 
     #[test]
@@ -1802,8 +1821,9 @@ mod tests {
     fn every_turkish_text_the_model_uses_has_an_english_pair() {
         // (tr_en panics on a missing pair; this walks every state)
         for link in [Link::Disconnected, Link::Ethernet, Link::WiFi { name: "a".into(), bars: 4 }, Link::Cellular, Link::Other] {
-            for reach in [Reach::None, Reach::Local, Reach::Internet] {
+            for reach in [Reach::None, Reach::Local, Reach::SignIn, Reach::Internet] {
                 let _ = network_text(&net(link.clone(), reach), EN);
+                let _ = network_rows(&net(link.clone(), reach), EN);
             }
         }
         for p in [Power::Off, Power::On, Power::Disabled] {

@@ -2011,6 +2011,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Bağlı değil", "Not connected"),
     ("Bağlı", "Connected"),
     ("İnternet yok", "No internet"),
+    ("Eylem gerekiyor", "Action needed"),
     ("Hücresel", "Mobile data"),
     ("Kullanılamıyor", "Unavailable"),
     ("Pil tasarrufu", "Battery saver"),

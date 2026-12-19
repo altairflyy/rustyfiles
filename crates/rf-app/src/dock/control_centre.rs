@@ -798,7 +798,11 @@ impl CcView {
             return;
         }
         let Some(n) = self.wifi.as_ref().and_then(|w| w.networks.iter().find(|n| n.ssid == ssid)).cloned() else { return };
-        if n.connected {
+        if n.connected && wants_sign_in(cx) {
+            // a train's or a hotel's network before its sign-in: the press is for its sign-in page, as in Windows' own list (it
+            // disconnected, and the row then said only "Saved")
+            self.open_link(network::SIGN_IN_PAGE.to_string(), cx);
+        } else if n.connected {
             self.joining = None;
             self.wifi_asking = None;
             wifi::disconnect();
@@ -2022,9 +2026,13 @@ impl CcView {
             }
             RadioPower::On if w.networks.is_empty() => rows.push(self.detail_line(t!("Ağlar aranıyor…"), look)),
             RadioPower::On => {
+                let sign_in = wants_sign_in(cx);
                 for (i, n) in w.networks.iter().enumerate() {
                     let joining = self.joining.as_ref().is_some_and(|(s, at)| *s == n.ssid && at.elapsed() < JOIN_WAIT);
-                    let note = if n.connected {
+                    let portal = n.connected && sign_in;
+                    let note = if portal {
+                        Some(t!("Eylem gerekiyor"))
+                    } else if n.connected {
                         Some(t!("Bağlı"))
                     } else if joining {
                         Some(t!("Bağlanıyor…"))
@@ -2035,7 +2043,9 @@ impl CcView {
                     };
                     let ssid = n.ssid.clone();
                     let click: RowClick = Rc::new(move |this, window, cx| this.choose_network(&ssid, window, cx));
-                    rows.push(self.detail_row(("cc-wifi-net", i), Some(cc_model::signal_icon(n.bars)), n.ssid.clone(), note.map(str::to_string), n.needs_password().then_some(L::Lock), look, Some(click), cx));
+                    // (the mark at the right: a way out to the browser for a network that wants a sign-in, else the lock of one with a password)
+                    let mark = if portal { Some(L::ExternalLink) } else { n.needs_password().then_some(L::Lock) };
+                    rows.push(self.detail_row(("cc-wifi-net", i), Some(cc_model::signal_icon(n.bars)), n.ssid.clone(), note.map(str::to_string), mark, look, Some(click), cx));
                     // the network whose password is asked for: the field, right under its row
                     if self.wifi_asking.as_deref() == Some(n.ssid.as_str()) {
                         rows.extend(self.wifi_password_row(look, cx));
@@ -2361,6 +2371,11 @@ struct Look {
 pub(crate) fn art_image(a: &Artwork) -> Option<Arc<RenderImage>> {
     let buf = image::RgbaImage::from_raw(a.size, a.size, a.bgra.clone())?;
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
+}
+
+/// The Wi-Fi in use wants a sign-in on its own page before it lets anything through (`Reach::SignIn`).
+fn wants_sign_in(cx: &App) -> bool {
+    sysstate::network(cx).is_some_and(|n| matches!(n.link, Link::WiFi { .. }) && n.reach == network::Reach::SignIn)
 }
 
 /// Opens a Windows page (`ms-settings:...`) through the shell, on the one shell thread and from a thread that may wait for it.
