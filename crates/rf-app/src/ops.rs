@@ -1786,8 +1786,23 @@ fn encode_pasted_image(img: &image::RgbaImage, format: crate::settings::PasteIma
 /// picture is saved in the format Settings names, PNG unless it says otherwise), then selects it with its rename box open, as a new
 /// file is.
 fn paste_as_file(what: Pasted, dir: PathBuf, view: WeakEntity<FolderView>, cx: &mut App) {
+    let task = write_pasted(what, dir, cx);
+    cx.spawn(async move |cx| match task.await {
+        Ok(path) => {
+            crate::undo::push(crate::undo::UndoOp::Created { path: path.clone() });
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+            let _ = view.update(cx, |v, cx| v.expect_new_item(name, cx));
+        }
+        Err(e) => log::warn!("paste as a file: {e:#}"),
+    })
+    .detach();
+}
+
+/// The file [`paste_as_file`] makes of the clipboard's text or picture, written on a background thread: its path. The desktop
+/// pastes the same way (`shell/desktop/operations.rs`).
+pub(crate) fn write_pasted(what: Pasted, dir: PathBuf, cx: &App) -> Task<anyhow::Result<PathBuf>> {
     let format = cx.global::<crate::settings::Settings>().paste_image_format;
-    let task = cx.background_spawn(async move {
+    cx.background_spawn(async move {
         let (label, ext, bytes) = match what {
             Pasted::Text(t) => (t!("Yapıştırılan metin"), ".txt", t.into_bytes()),
             Pasted::Png(png) if format == crate::settings::PasteImageFormat::Png => (t!("Yapıştırılan resim"), ".png", png),
@@ -1804,16 +1819,7 @@ fn paste_as_file(what: Pasted, dir: PathBuf, view: WeakEntity<FolderView>, cx: &
         let path = fileops::unique_name(&dir, &stem, ext);
         std::fs::OpenOptions::new().write(true).create_new(true).open(&path).and_then(|mut f| std::io::Write::write_all(&mut f, &bytes))?;
         anyhow::Ok(path)
-    });
-    cx.spawn(async move |cx| match task.await {
-        Ok(path) => {
-            crate::undo::push(crate::undo::UndoOp::Created { path: path.clone() });
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-            let _ = view.update(cx, |v, cx| v.expect_new_item(name, cx));
-        }
-        Err(e) => log::warn!("paste as a file: {e:#}"),
     })
-    .detach();
 }
 
 pub(crate) fn drag_archive_items_out(items: Vec<PathBuf>) {
