@@ -846,11 +846,12 @@ mod tests {
 
     #[test]
     fn a_chord_left_open_with_alt_up_on_the_keyboard_is_closed_after_two_beats_and_stops_swallowing() {
-        // Alt went down and came up where the hook cannot see (a window of a higher integrity level), and a Tab was seen in between
-        // with the "Alt is down" flag: the chord opens as held and its Alt release never comes. The keyboard says Alt is up.
+        // Alt went down, Tab opened the chord as held, and then Alt came up where the hook cannot see (a window of a higher
+        // integrity level): the Alt release never comes, while the keyboard says Alt is up.
         let mut r = rig();
         r.svc.set_wanted(false, true).unwrap();
         r.svc.heartbeat(false);
+        r.svc.feed_mut().push_raw(VK_LMENU, 0x38, LLKHF_ALTDOWN, true);
         assert!(r.svc.feed_mut().push_raw(VK_TAB, 0x0F, LLKHF_ALTDOWN, true), "opens");
         r.svc.feed_mut().push_raw(VK_TAB, 0x0F, LLKHF_ALTDOWN, false);
         r.clock.set(1_300);

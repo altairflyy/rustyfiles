@@ -436,6 +436,19 @@ impl KeyLayer {
             }
             return r.swallow;
         }
+        // If Alt is down (LLKHF_ALTDOWN) on a Tab press while no chord is open and the hook never saw Alt go down,
+        // Alt+Tab started in a window our hook could not see (such as an elevated app under UIPI), so Windows' own
+        // switcher is already open. Give the rest of this hold to Windows until Alt is released (issue 4128).
+        if !self.chord.is_open()
+            && !self.held.lalt
+            && !self.held.ralt
+            && input.key == Key::Tab
+            && k.flags & LLKHF_ALTDOWN != 0
+            && !input.injected
+        {
+            self.given_up = true;
+            return false;
+        }
         if self.shared.alt_on() && !stand_down && !self.given_up && !self.native_alt_tab {
             let r = self.chord.feed(input);
             if let Some(e) = r.effect {
@@ -868,6 +881,7 @@ mod tests {
     fn the_layer_comes_back_when_the_heartbeat_does() {
         let mut r = rig();
         r.clock.set(10_000 + STALE_AFTER_MS + 1);
+        r.alt_down();
         assert!(!r.tab_down());
         r.tab_up();
         r.shared.beat(false);
@@ -980,6 +994,24 @@ mod tests {
         // after Alt is let go the next Alt+Tab is ours again
         r.alt_down();
         assert!(r.tab_down());
+    }
+
+    #[test]
+    fn alt_tab_started_behind_uipi_gives_the_hold_to_windows_until_alt_is_released() {
+        let mut r = rig();
+        // Alt down and the first Tab were hidden by UIPI (elevated foreground window); Windows' own Alt+Tab opened
+        // and took focus, so the hook sees the second Tab with LLKHF_ALTDOWN while neither Alt key is tracked as held.
+        assert!(!r.tab_down(), "second Tab passes to Windows' switcher");
+        assert!(!r.tab_up());
+        assert!(!r.tab_down(), "further Tabs in the same hold also pass");
+        assert!(!r.tab_up());
+        assert_eq!(r.posted(), vec![], "our switcher is never opened");
+        assert_eq!(r.mask.sent(), 0);
+        // once Alt is released, the next ordinary Alt+Tab is ours again
+        assert!(!r.alt_up());
+        r.alt_down();
+        assert!(r.tab_down());
+        assert!(matches!(r.posted().as_slice(), [Posted::Chord { effect: Effect::Open { .. }, .. }]));
     }
 
     #[test]
