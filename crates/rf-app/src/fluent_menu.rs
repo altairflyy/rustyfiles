@@ -842,8 +842,10 @@ fn open_level(
     cx: &mut App,
 ) -> Option<AnyWindowHandle> {
     let opaque = matches!(background, WindowBackgroundAppearance::Opaque);
-    // Settings › "ClearType text": an opaque menu's window is opaque too
-    let os_corners = crate::settings::solid_cleartype();
+    // Settings › "ClearType text": an opaque menu's window is opaque too, and Windows rounds its corners. Only Windows 11 rounds a
+    // window's corners: on Windows 10 that opaque square window showed its four corners white around the rounded panel (issue 4333),
+    // so there the menu keeps the transparent window whose corners clear, as the flyouts do.
+    let os_corners = crate::settings::solid_cleartype() && rf_win::osver::build() >= 22000;
     let opts = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         display_id: display,
