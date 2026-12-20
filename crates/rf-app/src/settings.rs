@@ -2053,6 +2053,9 @@ pub struct Settings {
     pub dock_lock_icons: bool,
     /// The islands' corner radius in logical px (0 to 32; issue 463). 24 is the dock's own.
     pub dock_corner_radius: u8,
+    /// The distance of the islands from the edge the dock stands at, in logical px (0 to 16; issue 4359). 4 is the dock's own;
+    /// 0 stands flush with the screen edge.
+    pub dock_edge_gap: u8,
     /// The size of the window previews over the Dock's icons, in percent of the normal (issue 463): 80, 100, 130 or 160.
     pub dock_preview_size: u8,
     /// Apps never shown in the dock: program file names or app names, separated by commas (the same request).
@@ -2665,6 +2668,7 @@ impl Default for Settings {
             dock_lively: false,
             dock_lock_icons: false,
             dock_corner_radius: 24,
+            dock_edge_gap: 4,
             dock_preview_size: 100,
             dock_ignored_apps: String::new(),
             dock_fullscreen_ignored_apps: String::new(),
@@ -3310,6 +3314,7 @@ impl Settings {
 
     pub(crate) fn apply_side_effects(&self) {
         rf_win::dock::layout::set_radius(self.dock_corner_radius as f32);
+        rf_win::dock::layout::set_edge_gap(self.dock_edge_gap as f32);
         rf_win::dock::preview::set_size(self.dock_preview_size.max(1) as f32 / 100.0);
         rf_win::dock::fullscreen::set_ignored_apps(&self.dock_fullscreen_ignored_apps);
         sync_name_index(self.name_index, &self.index_excluded, self.index_hard_drives, &self.index_drives, &self.index_clouds);

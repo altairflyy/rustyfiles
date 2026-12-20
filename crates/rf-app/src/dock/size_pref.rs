@@ -80,7 +80,7 @@ pub fn side_permille(same: bool, side_size: u8, dock_size: DockSizePref) -> u16 
 pub fn band_thickness_for(unit: f32, side_unit: f32, vertical: bool, thin: bool) -> i32 {
     let middle = rf_win::dock::thin::reserved_thickness(unit, thin);
     let side_h = if vertical { rf_win::dock::layout::MIDDLE_HEIGHT } else { rf_win::dock::layout::SIDE_HEIGHT };
-    let side = rf_win::dock::layout::px(side_h, side_unit) + 2 * rf_win::dock::layout::px(rf_win::dock::layout::MARGIN_BOTTOM, unit);
+    let side = rf_win::dock::layout::px(side_h, side_unit) + 2 * rf_win::dock::layout::px(rf_win::dock::layout::margin_bottom(), unit);
     middle.max(side)
 }
 
