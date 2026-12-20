@@ -415,7 +415,7 @@ impl Actions for GpuiActions<'_> {
     }
 
     fn open_task_view(&mut self) -> bool {
-        crate::shell::switcher::open_preview(self.cx)
+        crate::shell::switcher::open_task_view(self.cx)
     }
 
     fn open_windows_settings(&mut self) {
