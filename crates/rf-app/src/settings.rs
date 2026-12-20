@@ -955,11 +955,11 @@ impl ColumnPrefs {
                 c.git_hash,
             )
         };
-        let names = |c: &Self| {
+        fn names(c: &ColumnPrefs) -> Vec<&str> {
             let mut names: Vec<&str> = c.properties.iter().map(|p| p.split(':').next().unwrap_or(p)).collect();
             names.sort_unstable();
             names
-        };
+        }
         if shown(self) != shown(before) || names(self) != names(before) {
             self.chosen_in_folder = true;
         }
