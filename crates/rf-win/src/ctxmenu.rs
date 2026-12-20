@@ -422,11 +422,29 @@ static NEXT_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 /// The folder a command of `target`'s menu runs in, as Explorer gives it: the items' folder, or the folder itself for its empty area.
 /// Without it a command line that works on the current folder ("Run with PowerShell", a script reading files beside it) ran in
 /// rustyfiles' own working folder (issue 290).
+///
+/// A single selected folder is its own: a registry verb written for folder items takes the selected folder from `%V`
+/// ("Open with Code", "Open with Zed"), and the shell can expand `%V` from this directory instead of from the item. With the
+/// folder above it there, those verbs opened the folder being viewed rather than the selected one (issue 4387). Files, several
+/// items and a folder's empty area keep the folder that contains them.
 fn working_dir(target: &ShellTarget) -> Option<PathBuf> {
+    // (the metadata is read only for a one-item selection: a single file's folder, or a folder itself. When it cannot be read
+    // there is no directory to name — guessing the folder above it was the wrong folder of issue 4387.)
+    let one = |p: &Path| match std::fs::metadata(p) {
+        Ok(meta) if meta.is_dir() => Some(p.to_path_buf()),
+        Ok(_) => p.parent().map(Path::to_path_buf),
+        Err(e) => {
+            log::debug!("working_dir: {p:?}: {e}; no directory");
+            None
+        }
+    };
     match target {
-        ShellTarget::Items(items) => items.first().and_then(|p| p.parent()).map(Path::to_path_buf),
-        // (a drive root has no parent: it is its own folder)
-        ShellTarget::One(item) => Some(item.parent().map_or_else(|| item.clone(), Path::to_path_buf)),
+        ShellTarget::Items(items) => match items.as_slice() {
+            [item] => one(item),
+            _ => items.first().and_then(|p| p.parent()).map(Path::to_path_buf),
+        },
+        // (a drive root has no parent and is its own folder: metadata says so, as for any folder)
+        ShellTarget::One(item) => one(item),
         ShellTarget::Background(dir) => Some(dir.clone()),
     }
 }
