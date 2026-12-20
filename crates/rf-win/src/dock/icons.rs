@@ -54,6 +54,15 @@ pub fn icon_bgra_chain(srcs: &[IconSource], px: u32) -> anyhow::Result<Bgra> {
     for src in srcs {
         let t = std::time::Instant::now();
         log::debug!("dock icon: asking {src:?} at {px} px on tid {}", unsafe { windows::Win32::System::Threading::GetCurrentThreadId() });
+        // A packaged app's own logo file first, its unplated form when the package has one, as the dock loads it
+        // (`iconload::fetch`): the shell's icon for `shell:AppsFolder\id` is the logo small on a plate of the accent colour
+        // (issue 3555, as "Open with" had in 1198). The shell stays the fallback for a package whose files cannot be read.
+        if let IconSource::Packaged(id) = src
+            && let Some(logo) = super::iconload::package_logo(id, px)
+        {
+            log::debug!("dock icon: {src:?} gave its package's logo in {:?}", t.elapsed());
+            return Ok(fit_square(&logo.bgra, px));
+        }
         match icon_bgra(src, px) {
             Ok(b) => {
                 log::debug!("dock icon: {src:?} gave a picture in {:?}", t.elapsed());
@@ -444,5 +453,18 @@ mod tests {
         if let Ok(img) = img {
             assert_eq!((img.width, img.height), (44, 44));
         }
+    }
+
+    #[test]
+    fn the_chain_draws_a_packaged_app_without_its_coloured_plate() {
+        // Issue 3555: the shell's icon for a package is the logo on an opaque plate of the accent colour; the chain takes the
+        // package's own file, which has transparent pixels. (Settings is on every Windows 10 and 11; skipped where it cannot be read.)
+        let id = "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
+        if super::super::iconload::package_logo(id, 48).is_none() {
+            return;
+        }
+        let img = icon_bgra_chain(&[IconSource::Packaged(id.into())], 48).unwrap();
+        assert_eq!((img.width, img.height), (48, 48));
+        assert!(img.data.as_chunks::<4>().0.iter().any(|p| p[3] == 0), "transparent around the logo, not a plate");
     }
 }
