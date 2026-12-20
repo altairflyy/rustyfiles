@@ -573,6 +573,15 @@ fn show_tab_drag_popup(
 /// The tab being dragged, while one is (index in its window): a release outside the window moves it (`Workspace::tab_released_outside`).
 static TAB_DRAGGED: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(-1);
 
+/// Whether a tab let go of over the rectangle of its own window (`own`) is let go of over another window all the same: the one it shows
+/// snapped into, or another rustyfiles window (one of `others`) lying on top of its own there (`on_top`, the window under the pointer).
+/// The window a tab is dragged from holds the mouse until the button comes up, so the release comes to it, and its own drop targets under
+/// the pointer took it though that window hid them: a snapped tab stayed in both windows (issue 4266). Another program's window on top is
+/// left out: it can be see-through where nothing is drawn, and this window's drop targets take the release there as before.
+fn tab_release_goes_elsewhere(snapped: bool, on_top: isize, own: isize, others: &[isize]) -> bool {
+    snapped || (on_top != 0 && on_top != own && others.contains(&on_top))
+}
+
 impl Render for TabDrag {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The pill is rendered in its own click-through popup window so it is never clipped at the top tab bar and can float outside the window.
@@ -6987,7 +6996,8 @@ impl Workspace {
 
     /// The button came up while a tab was dragged. Inside the window the drop targets take it as before; outside, the tab moves into the
     /// rustyfiles window under the pointer (it becomes that window's last tab, and a window left with no tab closes), or, over anything
-    /// else, into a new window where it was let go of (issue 305: "dragging a tab into another existing window does not snap").
+    /// else, into a new window where it was let go of (issue 305: "dragging a tab into another existing window does not snap"). Over the
+    /// window, a release where another rustyfiles window lies on top of it, or while the tab shows snapped into one, counts as outside.
     fn tab_released_outside(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (popup_hwnd, snapped) = take_tab_drag_state(cx);
         let ix = TAB_DRAGGED.swap(-1, std::sync::atomic::Ordering::Relaxed);
@@ -7003,7 +7013,27 @@ impl Workspace {
         let ix = ix as usize;
         let v = window.viewport_size();
         let inside = ev.position.x >= px(0.) && ev.position.y >= px(0.) && ev.position.x <= v.width && ev.position.y <= v.height;
-        if inside || ix >= self.tabs.len() {
+        // Over this window the release can still be another window's (issue 4266). The window under the pointer is found as the drag's
+        // pill finds it (`show_tab_drag_popup`): at the pointer, leaving the pill out, without a message to any window.
+        let on_top = if inside {
+            rf_win::dock::panel::cursor().map_or(0, |c| rf_win::window::root_window_at_screen_excluding(c.0, c.1, popup_hwnd.unwrap_or(0)))
+        } else {
+            0
+        };
+        let elsewhere = inside && {
+            let own = crate::look::window::hwnd_of(window);
+            let me = cx.entity();
+            let list = cx.try_global::<OpenWorkspaces>().map(|g| g.0.clone()).unwrap_or_default();
+            let others: Vec<isize> = list
+                .into_iter()
+                .filter_map(|(handle, ws)| {
+                    ws.upgrade().filter(|w| *w != me && w.read(cx).picker.is_none())?;
+                    handle.update(cx, |_, w, _| crate::look::window::hwnd_of(w)).ok()
+                })
+                .collect();
+            tab_release_goes_elsewhere(snapped.is_some(), on_top, own, &others)
+        };
+        if (inside && !elsewhere) || ix >= self.tabs.len() {
             if let Some(snap) = snapped {
                 revert_snapped_tab(snap, cx);
             }
@@ -7011,6 +7041,10 @@ impl Workspace {
                 cx.spawn(async move |_, _| rf_win::dock::panel::hide(hwnd)).detach();
             }
             return;
+        }
+        if inside {
+            // the release is the other window's: nothing of this one under the pointer takes it too
+            cx.stop_propagation();
         }
         cx.stop_active_drag(window);
         // If the tab already snapped live into another window's tab bar, keep it there and just remove it from this window.
@@ -7038,6 +7072,9 @@ impl Workspace {
                 rf_win::dock::panel::hide(hwnd);
             }
             let Some((under, at)) = rf_win::window::root_window_at(own, x, y) else { return };
+            // over this window, the tab goes to the window found on top of it above, the one its pill was over: WindowFromPoint can find
+            // another there, such as a cloaked window, which that search leaves out (issue 4266)
+            let under = if on_top != 0 { on_top } else { under };
             if under == own {
                 return;
             }
@@ -12244,6 +12281,13 @@ impl Render for Workspace {
             // a tab let go of outside the window goes into the window under the pointer, or into a new one (issue 305; the capture
             // phase's listeners run only for a pointer over the element, this one for a pointer outside it)
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, window, cx| this.tab_released_outside(ev, window, cx)))
+            // and so does one let go of over the window where another rustyfiles window lies on top of it, or while it shows snapped into
+            // one: this runs before the drop targets under the pointer, which leaves the release to them otherwise (issue 4266)
+            .capture_any_mouse_up(cx.listener(|this, ev: &MouseUpEvent, window, cx| {
+                if ev.button == MouseButton::Left && TAB_DRAGGED.load(std::sync::atomic::Ordering::Relaxed) >= 0 {
+                    this.tab_released_outside(ev, window, cx);
+                }
+            }))
             .size_full()
             .bg(p.window_bg)
             .text_color(p.text)
@@ -13866,6 +13910,22 @@ mod picker_single_pane_tests {
         // Currently at index 2 (140px); neighbor 3 (80px) starts at base + 36+4 + 36+4 + 140+4 = base + 224, midpoint = base + 264.
         assert_eq!(tab_snap_slot_from_widths(base + 250.0, &ws, Some(2), 2, 0.0), 2);
         assert_eq!(tab_snap_slot_from_widths(base + 270.0, &ws, Some(2), 2, 0.0), 3);
+    }
+
+    #[test]
+    fn a_tab_let_go_of_over_a_rustyfiles_window_on_top_of_its_own_goes_there() {
+        use super::tab_release_goes_elsewhere;
+        let (own, other, foreign) = (10, 20, 30);
+        // its own window is on top there: its drop targets take the tab
+        assert!(!tab_release_goes_elsewhere(false, own, own, &[other]));
+        // another rustyfiles window lies on top there: that window takes it
+        assert!(tab_release_goes_elsewhere(false, other, own, &[other]));
+        // it shows snapped into another window: it stays there, whichever window is under the pointer
+        assert!(tab_release_goes_elsewhere(true, own, own, &[other]));
+        assert!(tab_release_goes_elsewhere(true, 0, own, &[]));
+        // another program's window, or none found: as before
+        assert!(!tab_release_goes_elsewhere(false, foreign, own, &[other]));
+        assert!(!tab_release_goes_elsewhere(false, 0, own, &[other]));
     }
 
     #[test]
