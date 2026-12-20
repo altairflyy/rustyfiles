@@ -1439,14 +1439,16 @@ pub const SELECT_TAB_PREFIX: &str = "\u{1}select-tab:";
 /// prefix plus the folder's parsing name (and, in a saved session, a tab and its name).
 pub const SHELL_PREFIX: &str = "rustyfiles-shell:";
 
-/// How a tab is kept in the saved session: a folder's path, a search's folder, the Recycle Bin
-/// and shell folders (a phone…) by name; other places come back as Home ("").
+/// How a tab is kept in the saved session: a folder's path, a search's folder, the Recycle Bin,
+/// Downloads, Settings and shell folders (a phone…) by name; other places come back as Home ("").
 fn session_text(loc: &Location) -> String {
     match loc {
         Location::Path(p) => rf_core::history::redact_credentials(&p.to_string_lossy()),
         Location::Search { root, .. } => root.to_string_lossy().into_owned(),
         Location::RecycleBin => "shell:RecycleBinFolder".into(),
         Location::Downloads => "rustyfiles:downloads".into(),
+        // (a Settings tab came back as Home after a restart, Discord 2026-12-20)
+        Location::Settings => "rustyfiles:settings".into(),
         Location::Shell { parsing, name } => format!("{SHELL_PREFIX}{parsing}\t{name}"),
         _ => String::new(),
     }
@@ -12872,11 +12874,11 @@ mod launch_tests {
             parsing: r"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\?\usb#vid_04e8&pid_6860#r58n#{6ac27878-a6fa-4155-ba85-f98f491d4f33}".into(),
             name: "Galaxy S24".into(),
         };
-        for loc in [Location::Path(PathBuf::from(r"C:\Kullanıcılar\Özer")), Location::RecycleBin, Location::Downloads, phone] {
+        for loc in [Location::Path(PathBuf::from(r"C:\Kullanıcılar\Özer")), Location::RecycleBin, Location::Downloads, Location::Settings, phone] {
             assert_eq!(parse_launch(&super::session_text(&loc)).0, loc);
         }
         // places a session can't keep come back as Home
-        assert_eq!(super::session_text(&Location::Settings), "");
+        assert_eq!(super::session_text(&Location::Tag(3)), "");
     }
 
     #[test]
