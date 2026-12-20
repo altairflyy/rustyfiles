@@ -1028,6 +1028,8 @@ pub mod props {
 }
 
 pub mod recycle_settings {
+    // (Linux's trash asks nothing of its own: rustyfiles' setting decides)
+    pub fn windows_asks_before_recycling() -> bool { false }
     pub struct SystemBinSettings;
     impl rf_core::recycle_bin::BinSettingsStore for SystemBinSettings {
         fn read(&self) -> anyhow::Result<rf_core::recycle_bin::BinSettings> {
