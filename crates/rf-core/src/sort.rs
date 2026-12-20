@@ -730,14 +730,77 @@ fn rank(c: char) -> u32 {
         'ş' => r('s') + 2,
         'ü' => r('u') + 2,
         _ if l.is_ascii() => l as u32,
-        _ => OTHER + l as u32,
+        _ => match latin_base(l) {
+            Some(b) => r(b),
+            None => OTHER + l as u32,
+        },
     }
+}
+
+/// The letter an accented Latin letter is written on (`l` in lower case): á, ă, â, ạ are an a, đ a d, ơ an o, ư a u, é an e. Such a
+/// name sorts by its letters, as Explorer sorts it, where the weights above put every one of them after z (Vietnamese names,
+/// Discord, 2026-12-20; French and German names the same). The Turkish letters keep their own places above. `None` for anything
+/// else, which the collation orders.
+fn latin_base(l: char) -> Option<char> {
+    const GROUPS: [(&str, char); 19] = [
+        ("àáâãäåāăą", 'a'),
+        ("ćĉċč", 'c'),
+        ("ðďđ", 'd'),
+        ("èéêëēĕėęě", 'e'),
+        ("ĝġģ", 'g'),
+        ("ĥħ", 'h'),
+        ("ìíîïĩīĭį", 'i'),
+        ("ĵ", 'j'),
+        ("ķ", 'k'),
+        ("ĺļľŀł", 'l'),
+        ("ñńņňŉ", 'n'),
+        ("òóôõøōŏőơ", 'o'),
+        ("ŕŗř", 'r'),
+        ("śŝš", 's'),
+        ("ţťŧ", 't'),
+        ("ùúûũūŭůűųư", 'u'),
+        ("ŵ", 'w'),
+        ("ýÿŷ", 'y'),
+        ("źżž", 'z'),
+    ];
+    // Vietnamese: the block of letters with a tone mark (Ạ U+1EA0 to ỹ U+1EF9) runs a, e, i, o, u, y in order
+    match l as u32 {
+        0x1EA0..=0x1EB7 => return Some('a'),
+        0x1EB8..=0x1EC7 => return Some('e'),
+        0x1EC8..=0x1ECB => return Some('i'),
+        0x1ECC..=0x1EE3 => return Some('o'),
+        0x1EE4..=0x1EF1 => return Some('u'),
+        0x1EF2..=0x1EF9 => return Some('y'),
+        _ => {}
+    }
+    GROUPS.iter().find(|(letters, _)| letters.contains(l)).map(|&(_, base)| base)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::entry::EntryKind;
+
+    #[test]
+    fn an_accented_latin_letter_sorts_by_its_letter_not_after_z() {
+        // Vietnamese (Discord, 2026-12-20), with a French one among them: each by the letter it is written on
+        let mut v = vec!["Zoo", "bình", "ăn", "an", "đá", "dê", "ước", "uống", "ơi", "ở", "éclair", "em"];
+        v.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(v, vec!["an", "ăn", "bình", "đá", "dê", "éclair", "em", "ở", "ơi", "ước", "uống", "Zoo"]);
+        assert_eq!(natural_cmp("Ạn", "b"), Ordering::Less);
+        assert_eq!(natural_cmp("Đà Nẵng", "Dz"), Ordering::Less);
+        assert_eq!(natural_cmp("Ỹ", "z"), Ordering::Less);
+        // the Turkish letters keep their places
+        assert_eq!(natural_cmp("çay", "cz"), Ordering::Greater);
+        // still a total order: a list of every letter of the Vietnamese block sorts without a panic and the same both ways
+        let all: Vec<String> = (0x1EA0u32..=0x1EF9).filter_map(char::from_u32).map(|c| format!("{c}x")).chain(["ax".into(), "zx".into()]).collect();
+        let mut fwd = all.clone();
+        fwd.sort_by(|a, b| natural_cmp(a, b));
+        let mut back: Vec<String> = all.into_iter().rev().collect();
+        back.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(fwd, back);
+        assert_eq!(fwd.last().map(String::as_str), Some("zx"));
+    }
 
     #[test]
     fn natural_order() {
@@ -869,19 +932,19 @@ mod tests {
     }
 
     /// The collation is asked with the characters of the names, as `natural_cmp` asks it, not
-    /// with the lower-case ones the weights are made of.
+    /// with the lower-case ones the weights are made of. (Greek: the weights place accented Latin letters by their letter now.)
     #[test]
     fn name_keys_ask_the_collation_with_the_names_own_characters() {
-        fn capital_e_first(a: char, b: char) -> Ordering {
+        fn capital_omega_first(a: char, b: char) -> Ordering {
             match (a, b) {
-                ('É', _) => Ordering::Less,
-                (_, 'É') => Ordering::Greater,
+                ('Ω', _) => Ordering::Less,
+                (_, 'Ω') => Ordering::Greater,
                 _ => Ordering::Equal,
             }
         }
-        let entries = [e("É1", EntryKind::File, 0, 0), e("à1", EntryKind::File, 0, 0)];
-        let keys = NameKeys::new(&entries, &[0, 1], Some(capital_e_first));
-        assert_eq!(keys.compare(0, 1, &entries[0], &entries[1]), natural_cmp_inner(Some(capital_e_first), "É1", "à1"));
+        let entries = [e("Ω1", EntryKind::File, 0, 0), e("α1", EntryKind::File, 0, 0)];
+        let keys = NameKeys::new(&entries, &[0, 1], Some(capital_omega_first));
+        assert_eq!(keys.compare(0, 1, &entries[0], &entries[1]), natural_cmp_inner(Some(capital_omega_first), "Ω1", "α1"));
         assert_eq!(keys.compare(0, 1, &entries[0], &entries[1]), Ordering::Less);
     }
 
