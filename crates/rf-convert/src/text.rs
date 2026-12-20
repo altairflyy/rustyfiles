@@ -78,8 +78,8 @@ pub fn text_targets<'a>(exts: impl IntoIterator<Item = &'a str>) -> Vec<TextForm
     common.unwrap_or_default()
 }
 
-/// A text file's bytes as text: UTF-8 (with or without its mark), or UTF-16 with its mark. Anything else is read as UTF-8 with the
-/// bytes that are not replaced (a converted file then shows where they were).
+/// A text file's bytes as text: UTF-8 (with or without its mark), or UTF-16 with its mark. Anything else is read as Windows-1254,
+/// the Turkish ANSI page Notepad and Excel used to write.
 pub fn decode_text(bytes: &[u8]) -> String {
     if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         return String::from_utf8_lossy(rest).into_owned();
@@ -94,7 +94,29 @@ pub fn decode_text(bytes: &[u8]) -> String {
     if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
         return utf16(rest, false);
     }
-    String::from_utf8_lossy(bytes).into_owned()
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_string();
+    }
+    // not UTF-8: the Turkish ANSI page (Windows-1254). Besides the Turkish letters it differs from Latin-1 in 0x80-0x9F: the euro
+    // sign, curly quotes and dashes there, not control characters; the seven codes it leaves free stay as they are
+    const HIGH: [char; 32] = [
+        '\u{20AC}', '\u{81}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}', '\u{02C6}', '\u{2030}', '\u{0160}',
+        '\u{2039}', '\u{0152}', '\u{8D}', '\u{8E}', '\u{8F}', '\u{90}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}',
+        '\u{2013}', '\u{2014}', '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}', '\u{0153}', '\u{9D}', '\u{9E}', '\u{0178}',
+    ];
+    bytes
+        .iter()
+        .map(|&b| match b {
+            0x80..=0x9F => HIGH[usize::from(b - 0x80)],
+            0xD0 => 'Ğ',
+            0xDD => 'İ',
+            0xDE => 'Ş',
+            0xF0 => 'ğ',
+            0xFD => 'ı',
+            0xFE => 'ş',
+            b => b as char,
+        })
+        .collect()
 }
 
 /// `text` (of format `from`) as format `to`. `title` names an HTML page. An error for a pair that is not offered.
@@ -516,6 +538,13 @@ mod tests {
         assert_eq!(decode_text("çay".as_bytes()), "çay");
         assert_eq!(decode_text(&[0xFF, 0xFE, b'a', 0, 0xE7, 0]), "aç");
         assert_eq!(decode_text(&[0xFE, 0xFF, 0, b'a']), "a");
+    }
+
+    #[test]
+    fn a_turkish_ansi_text_file_keeps_its_letters() {
+        // "Şirket ığüşöç €5" as Notepad saved it before UTF-8 became its default
+        let ansi = [0xDE, b'i', b'r', b'k', b'e', b't', b' ', 0xFD, 0xF0, 0xFC, 0xFE, 0xF6, 0xE7, b' ', 0x80, b'5'];
+        assert_eq!(decode_text(&ansi), "Şirket ığüşöç €5");
     }
 
     #[test]
