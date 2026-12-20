@@ -557,6 +557,9 @@ pub struct QuickState {
     pub awake: bool,
     /// `None`: Windows tells no power mode here, and there is no such button.
     pub power: Option<PowerMode>,
+    /// Windows' energy saver (battery saver before it) is on. It holds the power mode at best power efficiency: a mode asked for
+    /// then is taken and at once undone, and Windows' own Settings do not let the mode be changed while it is on.
+    pub saver: bool,
 }
 
 impl Quick {
@@ -601,11 +604,22 @@ impl Quick {
         }
     }
 
+    /// The page a press opens now: [`Quick::page`], and for the power mode, while energy saver holds it, Windows' page of energy
+    /// saver, where it is turned off. (Before, the press asked for the next mode, Windows put efficiency back, and the button
+    /// seemed to do nothing.)
+    pub fn page_at(self, s: &QuickState) -> Option<&'static str> {
+        match self {
+            Quick::Power if s.saver => Some("ms-settings:batterysaver"),
+            _ => self.page(),
+        }
+    }
+
     pub fn icon(self, s: &QuickState) -> L {
         match self {
             Quick::Dark => L::Moon,
             Quick::Awake => L::Coffee,
             Quick::Power => match s.power {
+                _ if s.saver => L::Leaf,
                 Some(PowerMode::Efficiency) => L::Leaf,
                 Some(PowerMode::Performance) => L::Zap,
                 _ => L::Gauge,
@@ -623,7 +637,7 @@ impl Quick {
         match self {
             Quick::Dark => s.dark,
             Quick::Awake => s.awake,
-            Quick::Power => s.power.is_some_and(|m| m != PowerMode::Balanced),
+            Quick::Power => s.saver || s.power.is_some_and(|m| m != PowerMode::Balanced),
             _ => false,
         }
     }
@@ -631,6 +645,7 @@ impl Quick {
     /// What the button says under the pointer: its name, and for the power mode which one it is at.
     pub fn tip(self, s: &QuickState, w: Words) -> &'static str {
         match (self, s.power) {
+            (Quick::Power, _) if s.saver => (w.tr)("Güç modu: enerji tasarrufu açık"),
             (Quick::Power, Some(PowerMode::Efficiency)) => (w.tr)("Güç modu: en iyi verimlilik"),
             (Quick::Power, Some(PowerMode::Performance)) => (w.tr)("Güç modu: en iyi performans"),
             (Quick::Power, _) => (w.tr)("Güç modu: dengeli"),
@@ -1530,7 +1545,7 @@ mod tests {
     #[test]
     fn the_quick_buttons_are_the_ones_not_hidden_and_say_what_they_are_at() {
         let none = |_: &str| false;
-        let state = QuickState { dark: true, awake: false, power: Some(PowerMode::Balanced) };
+        let state = QuickState { dark: true, awake: false, power: Some(PowerMode::Balanced), saver: false };
         assert_eq!(quick_buttons(&none, &state), Quick::ALL);
         // no power mode told by Windows: no such button
         let no_power = QuickState { power: None, ..state };
@@ -1542,7 +1557,7 @@ mod tests {
         assert!(quick_buttons(&|k| k == "quick", &state).is_empty());
         // lit, symbol and words
         assert!(Quick::Dark.lit(&state) && !Quick::Awake.lit(&state) && !Quick::Power.lit(&state) && !Quick::Cast.lit(&state));
-        let fast = QuickState { power: Some(PowerMode::Performance), awake: true, dark: false };
+        let fast = QuickState { power: Some(PowerMode::Performance), awake: true, dark: false, saver: false };
         assert!(Quick::Power.lit(&fast) && Quick::Awake.lit(&fast) && !Quick::Dark.lit(&fast));
         assert_eq!([Quick::Power.icon(&state), Quick::Power.icon(&fast), Quick::Power.icon(&QuickState { power: Some(PowerMode::Efficiency), ..state })], [L::Gauge, L::Zap, L::Leaf]);
         assert_eq!(Quick::Power.tip(&state, TR), "Güç modu: dengeli");
@@ -1557,6 +1572,16 @@ mod tests {
         }
         assert_eq!(Quick::ALL.iter().filter(|q| q.page().is_some()).count(), 4);
         assert_eq!(Quick::NightLight.page(), Some("ms-settings:nightlight"));
+        // energy saver holds the power mode: the button says so and opens energy saver's page instead of asking for a mode Windows
+        // would undo; the other buttons are not touched by it
+        let held = QuickState { saver: true, ..state };
+        assert_eq!((Quick::Power.icon(&held), Quick::Power.lit(&held)), (L::Leaf, true));
+        assert_eq!(Quick::Power.tip(&held, EN), "Power mode: energy saver is on");
+        assert_eq!(Quick::Power.page_at(&held), Some("ms-settings:batterysaver"));
+        assert_eq!(Quick::Power.page_at(&state), None, "without energy saver a press switches the mode itself");
+        for q in Quick::ALL.into_iter().filter(|q| *q != Quick::Power) {
+            assert_eq!(q.page_at(&held), q.page(), "{q:?}");
+        }
         // the parts that can be hidden have names in both languages too
         for part in PARTS {
             assert!(!part_name(part, TR).is_empty() && !part_name(part, EN).is_empty(), "{part}");

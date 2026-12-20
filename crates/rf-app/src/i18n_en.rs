@@ -2076,6 +2076,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Güç modu: en iyi verimlilik", "Power mode: best power efficiency"),
     ("Güç modu: en iyi performans", "Power mode: best performance"),
     ("Güç modu: dengeli", "Power mode: balanced"),
+    ("Güç modu: enerji tasarrufu açık", "Power mode: energy saver is on"),
     ("Hızlı düğmeler", "Quick buttons"),
     ("Mikrofon ve kamera kullanımı", "Microphone and camera use"),
     ("Mikrofon", "Microphone"),

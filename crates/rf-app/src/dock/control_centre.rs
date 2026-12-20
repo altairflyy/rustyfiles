@@ -473,7 +473,7 @@ impl CcView {
     }
 
     fn quick_state(&self) -> QuickState {
-        QuickState { dark: self.dark, awake: toggles::is_awake(), power: self.power }
+        QuickState { dark: self.dark, awake: toggles::is_awake(), power: self.power, saver: self.battery.is_some_and(|b| b.saver) }
     }
 
     /// The quick buttons the row shows now (`cc_model::quick_buttons`).
@@ -1078,6 +1078,11 @@ impl CcView {
             }
             Quick::Awake => toggles::set_awake(!toggles::is_awake()),
             Quick::Power => {
+                // (energy saver holds the mode: its page, where it is turned off, instead of a mode Windows would put back at once)
+                if let Some(page) = q.page_at(&self.quick_state()) {
+                    self.open_settings(page, cx);
+                    return;
+                }
                 if let Some(next) = self.power.map(toggles::next_mode)
                     && toggles::set_power_mode(next)
                 {
