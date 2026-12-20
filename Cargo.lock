@@ -7690,6 +7690,7 @@ dependencies = [
  "rf-core",
  "rf-dialog",
  "rf-elevate",
+ "rf-i18n",
  "rf-linux",
  "rf-nearby",
  "rf-player",
@@ -7808,6 +7809,18 @@ dependencies = [
  "windows",
  "windows-collections",
  "windows-core",
+]
+
+[[package]]
+name = "rf-i18n"
+version = "1.3.2"
+dependencies = [
+ "log",
+ "parking_lot 0.12.5",
+ "rf-core",
+ "serde",
+ "serde_json",
+ "windows",
 ]
 
 [[package]]

@@ -2,6 +2,8 @@
 
 #[cfg(target_os = "linux")]
 extern crate rf_linux as rf_win;
+// the t! macro for the whole crate (it lives in rf-i18n): bare `t!` and `use crate::t;` both reach it
+pub(crate) use rf_i18n::t;
 #[cfg(target_os = "linux")]
 #[path = "shell/desktop/typeahead.rs"]
 pub mod desktop_typeahead;
@@ -86,7 +88,9 @@ mod hover_tip;
 mod prop_chooser;
 mod hash_panel;
 mod i18n;
-mod i18n_en;
+// the English table is compiled in rf-i18n; rf-app's tests read it here
+#[cfg(test)]
+pub(crate) use rf_i18n::i18n_en;
 mod folder_history;
 mod folder_view;
 mod icons;
