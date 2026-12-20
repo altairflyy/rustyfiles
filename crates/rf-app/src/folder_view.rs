@@ -2806,6 +2806,12 @@ impl FolderView {
         self.column_reads.invalidate();
     }
 
+    /// Drops a single folder's cached side-column listing and any pending read for it (issue 3818).
+    fn forget_column(&mut self, dir: &Path) {
+        self.column_cache.remove(dir);
+        self.column_reads.forget(dir);
+    }
+
     fn ensure_column(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
         // (listed with other types or another order: everything is listed again)
         let now = (self.filter.patterns.clone(), self.filter.folders_only, self.sort);
@@ -3498,6 +3504,10 @@ impl FolderView {
     pub fn soft_reload(&mut self, cx: &mut Context<Self>) {
         if self.loading || self.location().path().is_none() || self.is_search() {
             return;
+        }
+        // Dropping the current folder from the side-column cache keeps a parent click from showing the old listing (issue 3818).
+        if let Some(dir) = self.location().path().map(Path::to_path_buf) {
+            self.forget_column(&dir);
         }
         if self.git.is_some() {
             self.refresh_git_soon(cx);
@@ -4636,6 +4646,10 @@ impl FolderView {
         }
         self.entries = new_entries;
         self.entries_gen += 1;
+        // A watcher patch or reload updated this folder; drop any cached side-column copy so going back to its parent shows the new list (issue 3818).
+        if let Some(dir) = self.location().path().map(Path::to_path_buf) {
+            self.forget_column(&dir);
+        }
         // Remap to the new entries first. Installing the view can then drop selections that
         // a filter, a hidden attribute or a folded group no longer shows.
         self.selected = match patched {
@@ -12822,23 +12836,36 @@ fn marquee_scroll_speed(over: f32) -> f32 {
 
 #[derive(Default)]
 struct ColumnReads {
-    pending: HashSet<PathBuf>,
+    pending: std::collections::HashMap<PathBuf, u64>,
     generation: u64,
 }
 
 impl ColumnReads {
     fn start(&mut self, dir: &Path) -> Option<u64> {
-        self.pending.insert(dir.to_path_buf()).then_some(self.generation)
+        if self.pending.contains_key(dir) {
+            return None;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.pending.insert(dir.to_path_buf(), self.generation);
+        Some(self.generation)
     }
 
     fn invalidate(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
         self.pending.clear();
     }
 
+    fn forget(&mut self, dir: &Path) {
+        self.pending.remove(dir);
+    }
+
     fn finish(&mut self, dir: &Path, generation: u64) -> bool {
-        // A read started before F5 must neither fill the cache nor remove a newer read of the same folder.
-        generation == self.generation && self.pending.remove(dir)
+        // A read started before F5 or a folder update must neither fill the cache nor remove a newer read of the same folder.
+        if self.pending.get(dir) == Some(&generation) {
+            self.pending.remove(dir);
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -14541,6 +14568,21 @@ mod column_tests {
         std::fs::remove_dir(new.join(child)).unwrap();
         std::fs::remove_dir(new).unwrap();
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn column_reads_forget_only_the_updated_folder() {
+        let mut reads = super::ColumnReads::default();
+        let a = PathBuf::from("a");
+        let b = PathBuf::from("b");
+        let stale_a = reads.start(&a).unwrap();
+        let keep_b = reads.start(&b).unwrap();
+
+        reads.forget(&a);
+        assert!(!reads.finish(&a, stale_a));
+        let fresh_a = reads.start(&a).unwrap();
+        assert!(reads.finish(&b, keep_b));
+        assert!(reads.finish(&a, fresh_a));
     }
 
     #[test]
