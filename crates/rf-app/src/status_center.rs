@@ -22,6 +22,15 @@ use crate::theme::{self, Palette};
 #[cfg(target_os = "linux")]
 use crate::gpui_platform_windows;
 
+/// Progress text is usually a file name. The verifying label is the one piece of words the engine sends there so only that label goes through translation (#4425).
+fn progress_current(cur: String) -> String {
+    if cur == rf_win::fastcopy::VERIFYING {
+        t!("Doğrulanıyor…").to_string()
+    } else {
+        cur
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub enum OpPhase {
     Running,
@@ -823,7 +832,7 @@ pub fn start_with_id(
                                     op.stats.update(op.started.elapsed().as_secs_f64(), (d, t), op.bytes.get());
                                 }
                                 if cur.is_some() {
-                                    op.current = cur;
+                                    op.current = cur.map(progress_current);
                                 }
                             }
                             Ev::Done(r) => {
@@ -2706,6 +2715,12 @@ mod tests {
             assert!(!result);
             assert_eq!(uploaded, if already_cancelled { 0 } else { 1 });
         }
+    }
+
+    #[test]
+    fn the_verifying_label_is_translated_and_a_file_name_is_left_alone() {
+        assert_eq!(super::progress_current(rf_win::fastcopy::VERIFYING.to_string()), crate::t!("Doğrulanıyor…"));
+        assert_eq!(super::progress_current("photo.jpg".to_string()), "photo.jpg");
     }
 
     #[test]
