@@ -96,6 +96,12 @@ impl Matcher {
     }
 }
 
+/// Match recent paths by the same filename rules as indexed results.
+pub fn name_matcher(pattern: &str) -> impl Fn(&str) -> bool + use<> {
+    let matcher = Matcher::new(pattern);
+    move |name| matcher.is_match(name)
+}
+
 /// `*` = any run (including empty), `?` = exactly one char. Iterative with backtracking.
 fn glob_match(p: &[char], n: &[char]) -> bool {
     let (mut pi, mut ni) = (0, 0);
