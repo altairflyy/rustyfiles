@@ -223,6 +223,10 @@ pub struct Changes {
     pub opaque: bool,
     pub magnify: bool,
     pub opacity: bool,
+    /// The edge the dock stands at changed: the secondary docks' geometry and bands must be refreshed BEFORE the layout
+    /// (they are placed from their cached monitor and the bands they were told at the old edge; a layout that runs first
+    /// puts them back where they were until the next system look).
+    pub position: bool,
 }
 
 pub fn changes(old: &Prefs, new: &Prefs) -> Changes {
@@ -241,6 +245,7 @@ pub fn changes(old: &Prefs, new: &Prefs) -> Changes {
         opaque: old.effective_plain() != new.effective_plain(),
         magnify: old.magnify != new.magnify,
         opacity: old.opacity != new.opacity,
+        position: old.position != new.position,
     }
 }
 
@@ -1675,6 +1680,18 @@ fn on_system_event(ev: SystemEvent, cx: &mut App) {
 ///
 /// Returns the docks whose monitor changed under them (placed again), so that a panel open on one of them is put away.
 fn sync_docks(cx: &mut App) -> Vec<MonId> {
+    sync_docks_inner(cx, false)
+}
+
+/// `sync_docks` with the dock's edge just changed: every secondary dock is refreshed from the monitors as they are now and
+/// forgets the bands it was told at the old edge, even when its monitor reads the same as before. Without this a position
+/// change laid the other monitors' docks out from the geometry and the told bands of the old edge (the home dock reads its
+/// work area fresh, the others do not), so they followed only at the next system look.
+fn sync_docks_at_new_edge(cx: &mut App) {
+    sync_docks_inner(cx, true);
+}
+
+fn sync_docks_inner(cx: &mut App, force_refresh: bool) -> Vec<MonId> {
     let Some(host) = cx.try_global::<Host>() else { return Vec::new() };
     let switch = host.prefs.all_monitors;
     let have_any = host.has_secondary();
@@ -1687,7 +1704,22 @@ fn sync_docks(cx: &mut App) -> Vec<MonId> {
     // (the 2 s look at the other monitors runs only while there is one to look at; a monitor that is plugged in is the system's message)
     rf_win::dock::system::watch_all_monitors(monitors::watch_ticks(switch, have_any, &displays));
     let current: Vec<(String, MonitorInfo)> = host.docks.iter().filter_map(|d| d.name.clone().map(|n| (n, d.monitor))).collect();
-    let changes = monitors::reconcile(&current, &displays, switch);
+    let mut changes = monitors::reconcile(&current, &displays, switch);
+    if force_refresh {
+        // (every secondary dock still wanted: its cached monitor is the old edge's world again, told bands included)
+        let mut seen: Vec<String> = changes.iter().filter_map(|c| match c { Change::Close(n) | Change::Refresh(n) | Change::Open(n) => Some(n.clone()), }).collect();
+        for (name, _) in &current {
+            if displays.iter().any(|d| &d.name == name) && !seen.contains(name) {
+                changes.push(Change::Refresh(name.clone()));
+                seen.push(name.clone());
+            }
+        }
+        if let Some(host) = host_mut(cx) {
+            for d in &mut host.docks {
+                d.told_bands.clear();
+            }
+        }
+    }
     if changes.is_empty() {
         return Vec::new();
     }
@@ -2642,6 +2674,13 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
         super::panel::close(cause, cx);
         super::app_menu::close(cause, cx);
         super::island_menu::close(cause, cx);
+    }
+    if ch.position {
+        // (the edge changed: the other monitors' docks are refreshed from the displays as they are now and the bands are
+        // told again at the new edge BEFORE the layout below places anything; the layout's own band step repeats it
+        // harmlessly, nothing is sent that was not sent before)
+        sync_docks_at_new_edge(cx);
+        apply_reserve(cx);
     }
     if ch.size {
         // A size from the file: everything at once (what a drag does step by step and at its end).
