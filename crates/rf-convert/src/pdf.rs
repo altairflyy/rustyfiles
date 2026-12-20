@@ -658,11 +658,13 @@ impl<'a> Gen<'a> {
             let sl = self.slots[seg.slot].as_ref().unwrap();
             let (asc, desc) = (sl.asc * seg.size, sl.desc * seg.size);
             let ops = format!("BT /F{} {} Tf {} {} {} rg 1 0 0 1 {} {} Tm <{hex}> Tj ET\n", seg.slot, n(seg.size), n(seg.color[0]), n(seg.color[1]), n(seg.color[2]), n(sx), n(self.ph - baseline));
+            // (read before `page` borrows `self`)
+            let ph = self.ph;
             let page = self.page();
             page.ops.push_str(&ops);
             page.fonts.insert(seg.slot);
             if let Some(link) = seg.link {
-                page.annots.push(([sx, self.ph - baseline - desc, sx + seg.width, self.ph - baseline + asc], link));
+                page.annots.push(([sx, ph - baseline - desc, sx + seg.width, ph - baseline + asc], link));
                 self.rect(sx, baseline + 1.2, seg.width, 0.6, seg.color);
             }
         }

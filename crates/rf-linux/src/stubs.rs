@@ -521,6 +521,7 @@ pub mod dock {
         pub fn set_ignored_apps(_list: &str) {}
         pub fn is_capture_overlay(_hwnd: isize) -> bool { false }
         pub fn is_capture_window(_hwnd: isize) -> bool { false }
+        pub fn foreground_is_fullscreen() -> bool { false }
     }
     pub mod startapps {
         use std::path::{Path, PathBuf};
