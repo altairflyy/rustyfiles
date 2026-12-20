@@ -137,8 +137,15 @@ fn list_dir_here(
     let mut batch = Vec::with_capacity(batch_size.min(4096));
     // on network folders that would be a round trip per folder: skipped there
     let localize = !crate::localized::is_network(dir);
+    // (issue 4222: a folder that is on this device loses the Cloud Files tag its files keep, so
+    // items listed inside a registered sync root count as synced by where they stand)
+    let roots = sync_root_paths();
+    let in_sync = inside_sync_root(dir, &roots);
     let result = loop {
         if let Some(mut e) = to_entry(&data) {
+            if in_sync || (e.is_dir() && roots.iter().any(|r| same_path(&dir.join(&*e.name), r))) {
+                e.cloud = true;
+            }
             // Explorer's localized folder names (only read-only / system folders can have one)
             if localize && e.is_dir() && e.attrs & (attrs::READONLY | attrs::SYSTEM) != 0 {
                 e.label = crate::localized::folder_label(&dir.join(&*e.name), Some(e.attrs));
@@ -232,6 +239,11 @@ pub fn stat_entry(dir: &Path, name: &str) -> Result<Option<Entry>, ListError> {
         let _ = FindClose(handle);
     }
     let Some(mut e) = to_entry(&data) else { return Ok(None) };
+    // (issue 4222: as in `list_dir`, where the item stands can make it a synced one)
+    let roots = sync_root_paths();
+    if inside_sync_root(dir, &roots) || roots.iter().any(|r| same_path(&dir.join(&*e.name), r)) {
+        e.cloud = true;
+    }
     if e.is_dir() && e.attrs & (attrs::READONLY | attrs::SYSTEM) != 0 && !crate::localized::is_network(dir) {
         e.label = crate::localized::folder_label(&dir.join(&*e.name), Some(e.attrs));
     }
@@ -332,6 +344,46 @@ fn is_cloud_tag(tag: u32) -> bool {
     tag & !SUBTYPE_BITS == IO_REPARSE_TAG_CLOUD
 }
 
+/// The registered sync roots, read again at most once a minute: a listing is asked for often and
+/// the roots change only when a sync program is set up or removed.
+fn sync_root_paths() -> Vec<std::path::PathBuf> {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static CACHE: Mutex<Option<(Instant, Vec<std::path::PathBuf>)>> = Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((at, roots)) = &*cache {
+        if at.elapsed() < Duration::from_secs(60) {
+            return roots.clone();
+        }
+    }
+    let roots: Vec<std::path::PathBuf> = crate::syncroots::list().into_iter().map(|r| r.path).collect();
+    *cache = Some((Instant::now(), roots.clone()));
+    roots
+}
+
+/// A path as paths are compared here: one separator, no long path prefix, no trailing separator,
+/// letters folded (Windows paths do not tell case apart).
+fn folded_path(p: &Path) -> String {
+    let s = p.to_string_lossy().replace('/', "\\");
+    let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    s.trim_end_matches('\\').to_lowercase()
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    folded_path(a) == folded_path(b)
+}
+
+/// Whether `dir` is a registered sync root or stands inside one. Only then do its items count as
+/// synced by where they stand: a plain folder beside a sync root does not (issue 2613) and an old
+/// pinned attribute outside one does not either (issue 3437).
+fn inside_sync_root(dir: &Path, roots: &[std::path::PathBuf]) -> bool {
+    let dir = folded_path(dir);
+    roots.iter().any(|r| {
+        let root = folded_path(r);
+        dir == root || dir.strip_prefix(&root).is_some_and(|rest| rest.starts_with('\\'))
+    })
+}
+
 /// The reparse tags of a symbolic link and of a junction (or a volume mount point): the ones Explorer marks with its arrow.
 fn is_link_tag(tag: u32) -> bool {
     const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
@@ -393,6 +445,21 @@ mod tests {
         for tag in [0xA000_0003, 0xA000_000C, 0x8000_0013, 0x8000_0017, 0] {
             assert!(!is_cloud_tag(tag), "{tag:#x}");
         }
+    }
+
+    /// Issue 4222: folders inside OneDrive showed no sync status while files did. A folder on this
+    /// device has no Cloud Files tag left, so where it stands decides: inside a registered sync
+    /// root it counts as synced, beside the root it does not.
+    #[test]
+    fn a_folder_inside_a_sync_root_counts_as_synced_and_one_beside_it_does_not() {
+        let roots = vec![std::path::PathBuf::from(r"C:\Users\me\OneDrive")];
+        assert!(inside_sync_root(Path::new(r"C:\Users\me\OneDrive"), &roots));
+        assert!(inside_sync_root(Path::new(r"c:\users\me\onedrive\Photos\2026"), &roots));
+        assert!(inside_sync_root(Path::new(r"\\?\C:\Users\me\OneDrive\Photos"), &roots));
+        assert!(!inside_sync_root(Path::new(r"C:\Users\me"), &roots));
+        assert!(!inside_sync_root(Path::new(r"C:\Users\me\OneDrive old"), &roots));
+        assert!(!inside_sync_root(Path::new(r"D:\OneDrive\Photos"), &roots));
+        assert!(same_path(Path::new(r"C:\Users\me\OneDrive\"), &roots[0]));
     }
 
     #[test]
