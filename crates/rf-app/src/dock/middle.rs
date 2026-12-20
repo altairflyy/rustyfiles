@@ -2024,16 +2024,36 @@ impl Render for MiddleIsland {
                         DockItem::App(a) => (a.running(), a.active),
                         _ => (false, false),
                     };
+                    // The badge and the attention dot are drawn on the picture as it is posed (grown, raised, moved), so they grow and move
+                    // with the icon under the pointer; on the resting box they stayed behind while the icon rose over them.
+                    let posed = w + 2.0 * grow * w;
                     // an app whose window asks for attention (Discord on a message): a dot at the icon's top right, inside its box
                     let wants = matches!(item, DockItem::App(a) if self.wanting.contains(&a.key));
+                    let dot = wants.then(|| (w * 0.26).clamp(7.0, 14.0) * posed / w);
                     // the badge the app put on its taskbar button (a chat's unread count), at the icon's bottom right as on the taskbar
                     let badge = match item {
                         DockItem::App(a) => self.badges.iter().find(|p| p.key == a.key).and_then(|p| {
-                            // (a whole multiple of the picture's pixels, at exactly that many device px: no sampling between them)
-                            let (k, side) = rf_win::dock::badges::drawn(p.src, w * scale, p.images.len() as u32);
+                            let (k, side) = rf_win::dock::badges::drawn(p.src, posed * scale, p.images.len() as u32);
                             p.images.get(k.max(1) as usize - 1).map(|img| (img.clone(), side / scale))
                         }),
                         _ => None,
+                    };
+                    let has_marks = badge.is_some() || dot.is_some();
+                    let marks = |d: gpui::Div| {
+                        d.when_some(badge, |d, (img, side)| d.child(gpui_kit::img(img).absolute().bottom(u(0.0)).right(u(0.0)).size(u(side))))
+                            .when_some(dot, |d, r| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top(u(0.0))
+                                        .right(u(0.0))
+                                        .size(u(r))
+                                        .rounded_full()
+                                        .bg(look::attention_dot().hsla())
+                                        .border(u((r * 0.14).max(1.0)))
+                                        .border_color(gpui::hsla(0., 0., 1., 0.9)),
+                                )
+                            })
                     };
                     // the app's sound level, while the wheel has just been turned over this icon
                     let hud = match (item, &self.vol_hud) {
@@ -2042,10 +2062,10 @@ impl Render for MiddleIsland {
                     };
                     // (the pose is `draws`', worked out above: the region was made from it)
                     let picture = if grow == 0.0 && up == 0.0 && dx == 0.0 && opacity == 1.0 {
-                        picture
+                        if !has_marks { picture } else { marks(div().absolute().left(u(0.0)).top(u(0.0)).size(u(w)).child(picture)).into_any_element() }
                     } else {
                         let g = grow * w;
-                        div().absolute().when(!vertical, |d| d.left(u(dx - g)).top(u(-up - g))).when(vertical, |d| d.top(u(dx - g)).left(u(-up - g))).w(u(w + 2.0 * g)).h(u(w + 2.0 * g)).opacity(opacity).child(picture).into_any_element()
+                        marks(div().absolute().when(!vertical, |d| d.left(u(dx - g)).top(u(-up - g))).when(vertical, |d| d.top(u(dx - g)).left(u(-up - g))).w(u(w + 2.0 * g)).h(u(w + 2.0 * g)).opacity(opacity).child(picture)).into_any_element()
                     };
                     // the plate under the icon the pointer is on ("Highlight"): a little bigger than the icon, drawn first, under the picture.
                     // It must stay on the glass: the window shows nothing outside its region (the glass and the icons' boxes, `hit`), so
@@ -2091,21 +2111,6 @@ impl Render for MiddleIsland {
                                     .child(Icon::new(glyph).size(u(w * 0.34)).text_color(ink))
                                     .child(div().text_size(u(w * 0.25)).line_height(u(w * 0.30)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(ink).child(text))
                                     .child(div().mt(u(w * 0.03)).w(u(bar)).h(u(w * 0.05)).rounded_full().bg(track).child(div().h_full().w(u(bar * fill)).rounded_full().bg(ink))),
-                            )
-                        })
-                        .when_some(badge, |d, (img, side)| d.child(gpui_kit::img(img).absolute().bottom(u(0.0)).right(u(0.0)).size(u(side))))
-                        .when(wants, |d| {
-                            let r = (w * 0.26).clamp(7.0, 14.0);
-                            d.child(
-                                div()
-                                    .absolute()
-                                    .top(u(0.0))
-                                    .right(u(0.0))
-                                    .size(u(r))
-                                    .rounded_full()
-                                    .bg(look::attention_dot().hsla())
-                                    .border(u((r * 0.14).max(1.0)))
-                                    .border_color(gpui::hsla(0., 0., 1., 0.9)),
                             )
                         })
                         // the app's name under it, at the icon's resting size (the name does not grow with the icon)
@@ -2265,8 +2270,8 @@ fn highlight_pads(w: f32, baseline: f32, glass_h: f32) -> (f32, f32, f32) {
 }
 
 /// The keys of the apps that have a window asking for attention.
-/// One app's badge as the dock draws it: the picture's side and the picture with its pixels repeated once, twice, ... (`images[k - 1]`,
-/// as many as `rf_win::dock::badges::repeated` keeps), so that each icon size finds one to draw without stretching it.
+/// One app's badge as the dock draws it: the picture's side and the picture enlarged once, twice, ... (`images[k - 1]`, as many as
+/// `rf_win::dock::badges::enlarged` keeps), so that each icon size finds one just above the size it is drawn at.
 struct BadgePics {
     key: String,
     generation: u64,
