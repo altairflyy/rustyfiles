@@ -9027,6 +9027,24 @@ impl FolderView {
         .detach();
     }
 
+    /// The context menu's Open. In an Open / Save window it opens the selected files in their own programs, as Explorer's menu does
+    /// there, so a file can be looked at before it is chosen (issue 4462: it picked the file, which is what Enter and a double click
+    /// are for). Everywhere else, and for folders and shell items, it is the same as Enter.
+    pub fn open_from_menu(&mut self, cx: &mut Context<Self>) {
+        if !self.picking || self.home_target().is_some() || matches!(self.location(), Location::Shell { .. }) {
+            return self.open_selected(cx);
+        }
+        let sel = self.acted_on();
+        let files: Vec<PathBuf> = sel.iter().filter(|&&i| !self.entries[i as usize].is_dir()).filter_map(|&i| self.path_of(i)).collect();
+        if sel.is_empty() || files.len() != sel.len() {
+            return self.open_selected(cx);
+        }
+        let (key, asc) = (self.sort.key, self.sort.dir == SortDir::Asc);
+        for path in files {
+            open_in_background_sorted(path, key, asc, cx);
+        }
+    }
+
     pub fn open_selected(&mut self, cx: &mut Context<Self>) {
         // Home's recent item, from rustyfiles' menu on it
         if let Some(path) = self.home_target() {
