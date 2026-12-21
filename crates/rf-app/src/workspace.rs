@@ -8859,6 +8859,9 @@ impl Workspace {
         // Accessibility › Visual effects); otherwise the thin one that shows while scrolling, as Explorer's own and our list's (issue
         // 419: it stood there wide whatever that setting said). Not on the rail, which keeps no room for it.
         let classic_bar = explorer_look && !rail && sidebar_scrollable && rf_win::scrollbars::always_shown();
+        // the room at the right is the wide scrollbar's track: the thin one is drawn over the rows and needs none, and with room kept
+        // for it anyway the rows, their highlight and the drives' bars stopped 20 px short of the sidebar's edge (issue 4608)
+        let bar_room = if classic_bar { SIDEBAR_BAR_ROOM } else { 0. };
         let header = |t: &'static str| {
             if rail {
                 let d = div().mx_2().my(px(if extra_compact { 4. } else { 8. })).h(px(1.));
@@ -8897,7 +8900,7 @@ impl Workspace {
             .track_scroll(&sidebar_scroll)
             // (the rail keeps no room for the scrollbar: on a strip 56 px wide those 20 px and the 8 on the right put the icons, the
             // drives' letters and the dividers off its middle, as in the Open / Save dialog, which starts on the rail)
-            .when(explorer_look && !rail, |d| d.pl(px(2.)).pr_2().py_2().scrollbar_width(px(SIDEBAR_BAR_ROOM)))
+            .when(explorer_look && !rail, |d| d.pl(px(2.)).pr_2().py_2().scrollbar_width(px(bar_room)))
             .when(explorer_look && rail, |d| d.px(px(2.)).py_2())
             .when(!explorer_look, |d| d.px_2().py_1())
             .on_drag_move::<ExternalPaths>(cx.listener(|this, ev: &DragMoveEvent<ExternalPaths>, _, cx| {
@@ -9607,7 +9610,7 @@ impl Workspace {
                 d.child(div().when(!explorer_look, |d| d.mx_2()).h(px(1.)).when(explorer_look, |d| d.flex_shrink_0()).bg(p.divider))
                     .child(
                         v_flex()
-                            .when(explorer_look && !rail, |d| d.pl(px(2.)).pr(px(8. + SIDEBAR_BAR_ROOM)))
+                            .when(explorer_look && !rail, |d| d.pl(px(2.)).pr(px(8. + bar_room)))
                             .when(explorer_look && rail, |d| d.px(px(2.)))
                             .when(!explorer_look, |d| d.px_2())
                             .py_1()
@@ -9621,7 +9624,7 @@ impl Workspace {
                     // the left, it stood 6 px right of them and ran past their right edge; on the rail, 2 px a side like the list there)
                     .child(
                         div()
-                            .when(explorer_look && !rail, |d| d.pl(px(2.)).pr(px(8. + SIDEBAR_BAR_ROOM)))
+                            .when(explorer_look && !rail, |d| d.pl(px(2.)).pr(px(8. + bar_room)))
                             .when(explorer_look && rail, |d| d.px(px(2.)))
                             .when(!explorer_look, |d| d.px_2())
                             .py_1()
