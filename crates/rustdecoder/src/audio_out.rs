@@ -657,6 +657,14 @@ fn fill(inner: &Inner, st: &Stream, max_frames: u32) -> bool {
             Ok(p) => p,
             Err(e) => return !device_lost(&e),
         };
+        let need_align = match st.format {
+            SampleFormat::F32 => std::mem::align_of::<f32>(),
+            SampleFormat::I16 => std::mem::align_of::<i16>(),
+        };
+        if p.is_null() || !(p as usize).is_multiple_of(need_align) {
+            let _ = st.render.ReleaseBuffer(0, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32);
+            return true;
+        }
         let n = max_frames as usize;
         let muted = inner.muted.load(Ordering::Relaxed);
         let gain = f32::from_bits(inner.gain.load(Ordering::Relaxed));

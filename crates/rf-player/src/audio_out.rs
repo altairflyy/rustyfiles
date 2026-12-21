@@ -212,6 +212,10 @@ mod wasapi {
             }
             unsafe {
                 let Ok(ptr) = self.render.GetBuffer(n as u32) else { return 0 };
+                if ptr.is_null() || !(ptr as usize).is_multiple_of(std::mem::align_of::<f32>()) {
+                    let _ = self.render.ReleaseBuffer(0, 0);
+                    return 0;
+                }
                 let out = std::slice::from_raw_parts_mut(ptr as *mut f32, n * ch);
                 for (o, i) in out.iter_mut().zip(interleaved) {
                     *o = i * self.volume;
