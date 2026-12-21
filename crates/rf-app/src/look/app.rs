@@ -131,7 +131,7 @@ fn handle(msg: Msg, cx: &mut App) {
     match msg {
         Msg::Show(p, o) => LookManager::show(p, o, cx),
         Msg::Toggle(p) => {
-            if LookManager::is_visible(cx) {
+            if LookManager::is_visible(cx) && !LookManager::active_behind_foreground(cx) {
                 LookManager::close(cx);
             } else {
                 super::system::app_source(cx);
