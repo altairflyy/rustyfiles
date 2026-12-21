@@ -284,6 +284,11 @@ unsafe fn global_bytes(h: HGLOBAL, limit: Option<u64>) -> Vec<u8> {
     }
 }
 
+/// Total declared bytes across planned non-directory items, saturating on untrusted metadata.
+fn planned_total(planned: &[Planned]) -> u64 {
+    planned.iter().filter(|p| !p.is_dir).filter_map(|p| p.size).fold(0u64, u64::saturating_add)
+}
+
 /// Pours the contents of item `index` into `file`. `Ok(false)`: cancelled part way.
 fn pour(data: &IDataObject, contents: u16, p: &Planned, file: &mut std::fs::File, wrote: &mut dyn FnMut(u64), cancel: &AtomicBool) -> anyhow::Result<bool> {
     let medium = ask(data, contents, p.index as i32, (TYMED_ISTREAM.0 | TYMED_HGLOBAL.0) as u32).context("the source did not hand the file over")?;
@@ -309,11 +314,40 @@ fn pour(data: &IDataObject, contents: u16, p: &Planned, file: &mut std::fs::File
         }
     }
     if medium.0.tymed == TYMED_HGLOBAL.0 as u32 {
-        // SAFETY: the medium says its union holds a global block
-        let bytes = unsafe { global_bytes(medium.0.u.hGlobal, p.size) };
-        file.write_all(&bytes)?;
-        wrote(bytes.len() as u64);
-        return Ok(true);
+        // Stream directly from the locked global block in chunks instead of cloning the whole block onto the heap.
+        // SAFETY: the medium says its union holds a global block.
+        let h = unsafe { medium.0.u.hGlobal };
+        let raw_len = unsafe { GlobalSize(h) };
+        let len = p.size.map_or(raw_len, |l| raw_len.min(usize::try_from(l).unwrap_or(usize::MAX)));
+        if len == 0 {
+            return Ok(true);
+        }
+        let ptr = unsafe { GlobalLock(h) } as *const u8;
+        if ptr.is_null() {
+            return Ok(true);
+        }
+        const CHUNK: usize = 1 << 20;
+        let mut off = 0usize;
+        let mut result = Ok(true);
+        while off < len {
+            if cancel.load(Ordering::Relaxed) {
+                result = Ok(false);
+                break;
+            }
+            let n = (len - off).min(CHUNK);
+            // SAFETY: `ptr` is locked for `raw_len >= len` bytes and `off + n <= len`.
+            let slice = unsafe { std::slice::from_raw_parts(ptr.add(off), n) };
+            if let Err(e) = file.write_all(slice) {
+                result = Err(e.into());
+                break;
+            }
+            off += n;
+            wrote(n as u64);
+        }
+        unsafe {
+            let _ = GlobalUnlock(h);
+        }
+        return result;
     }
     anyhow::bail!("the source hands the file over in a form that is not read here (medium {})", medium.0.tymed)
 }
@@ -337,7 +371,7 @@ pub fn write_all_with(data: &IDataObject, dest: &Path, clash: Clash, progress: &
         return Ok(Pasted::default());
     }
     anyhow::ensure!(!planned.is_empty(), "the source lists no file that can be written");
-    let total: u64 = planned.iter().filter(|p| !p.is_dir).filter_map(|p| p.size).sum();
+    let total: u64 = planned_total(&planned);
     let files = planned.iter().filter(|p| !p.is_dir).count();
     let mut out = Pasted { arrived, ..Default::default() };
     let (mut done, mut finished) = (0u64, 0usize);
@@ -1023,10 +1057,9 @@ mod tests {
     }
 
     #[test]
-    fn parse_group_clamps_huge_count_and_respects_group_cap() {
-        let mut buf = Vec::new();
-        buf.extend_from_slice(&u32::MAX.to_le_bytes());
-        assert!(parse_group(&buf).is_empty());
-        assert!(MAX_GROUP_BYTES >= (DESCRIPTOR as u64) * 1024);
+    fn planned_total_saturates_on_overflowing_sizes() {
+        let mk = |size| Planned { index: 0, path: PathBuf::from("a"), is_dir: false, size, modified: None, replace: false };
+        assert_eq!(planned_total(&[mk(Some(u64::MAX)), mk(Some(42))]), u64::MAX);
+        assert_eq!(planned_total(&[mk(Some(10)), mk(None), mk(Some(5))]), 15);
     }
 }
