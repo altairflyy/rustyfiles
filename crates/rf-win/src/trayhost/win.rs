@@ -284,6 +284,9 @@ fn dib32(bmp: HBITMAP, w: u32, rows: u32) -> Option<Vec<u8>> {
     };
     unsafe {
         let dc = GetDC(None);
+        if dc.is_invalid() {
+            return None;
+        }
         let lines = GetDIBits(dc, bmp, 0, rows, Some(data.as_mut_ptr() as *mut _), &mut bmi, DIB_RGB_COLORS);
         ReleaseDC(None, dc);
         (lines as u32 == rows).then_some(data)

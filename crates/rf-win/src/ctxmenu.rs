@@ -1068,6 +1068,9 @@ unsafe fn bitmap_bgra(hbm: windows::Win32::Graphics::Gdi::HBITMAP) -> Option<She
     };
     let mut buf = vec![0u8; (w * h * 4) as usize];
     let hdc = unsafe { GetDC(None) };
+    if hdc.is_invalid() {
+        return None;
+    }
     let lines = unsafe { GetDIBits(hdc, hbm, 0, h as u32, Some(buf.as_mut_ptr() as *mut _), &mut bi, DIB_RGB_COLORS) };
     unsafe {
         ReleaseDC(None, hdc);

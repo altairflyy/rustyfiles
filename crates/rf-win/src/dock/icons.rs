@@ -286,6 +286,9 @@ pub(crate) fn hicon_to_bgra(icon: windows::Win32::UI::WindowsAndMessaging::HICON
                 ..Default::default()
             };
             let dc = GetDC(None);
+            if dc.is_invalid() {
+                return None;
+            }
             let lines = GetDIBits(dc, bmp, 0, h, Some(data.as_mut_ptr() as *mut _), &mut bmi, DIB_RGB_COLORS);
             ReleaseDC(None, dc);
             (lines as u32 == h).then_some(data)
