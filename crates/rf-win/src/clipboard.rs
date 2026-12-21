@@ -116,7 +116,14 @@ fn shell_id_list(paths: &[PathBuf]) -> Option<Vec<u8>> {
         return None;
     }
     unsafe fn bytes_of(pidl: *const ITEMIDLIST) -> Vec<u8> {
-        unsafe { std::slice::from_raw_parts(pidl as *const u8, ILGetSize(Some(pidl)) as usize).to_vec() }
+        if pidl.is_null() {
+            return Vec::new();
+        }
+        let n = unsafe { ILGetSize(Some(pidl)) } as usize;
+        if n == 0 {
+            return Vec::new();
+        }
+        unsafe { std::slice::from_raw_parts(pidl as *const u8, n).to_vec() }
     }
     unsafe {
         let mut folder: *mut ITEMIDLIST = std::ptr::null_mut();
@@ -152,14 +159,14 @@ fn shell_id_list(paths: &[PathBuf]) -> Option<Vec<u8>> {
             return None;
         }
         // CIDA: the count of items, then the offsets of the parent and of each item, then the lists
-        let n = paths.len() as u32;
-        let head = 4 + 4 * (n + 1);
+        let n = u32::try_from(paths.len()).ok()?;
+        let head = 4u32.checked_add(n.checked_add(1)?.checked_mul(4)?)?;
         let mut out = Vec::new();
         out.extend_from_slice(&n.to_le_bytes());
         let mut at = head;
         for part in &parts {
             out.extend_from_slice(&at.to_le_bytes());
-            at += part.len() as u32;
+            at = at.checked_add(u32::try_from(part.len()).ok()?)?;
         }
         for part in &parts {
             out.extend_from_slice(part);
@@ -204,10 +211,15 @@ pub fn has_picture_or_text() -> bool {
 /// the clipboard thread (`sta::run`): GetClipboardData can wait for the program that copied (delayed rendering).
 pub fn get_content(owner: HWND) -> anyhow::Result<Option<Content>> {
     use windows::Win32::System::Ole::{CF_DIB, CF_DIBV5, CF_UNICODETEXT};
+    /// Hard cap matching untrusted clipboard block reads: enough for large screenshots/PNGs while preventing OOM.
+    const MAX_BLOCK: usize = 64 << 20;
     unsafe fn bytes_of(h: HANDLE) -> Vec<u8> {
         unsafe {
             let hg = HGLOBAL(h.0);
             let n = GlobalSize(hg);
+            if n == 0 || n > MAX_BLOCK {
+                return Vec::new();
+            }
             let p = GlobalLock(hg) as *const u8;
             if p.is_null() {
                 return Vec::new();
@@ -312,9 +324,11 @@ pub fn get_files(owner: HWND) -> anyhow::Result<Option<(Vec<PathBuf>, Transfer)>
         if let Ok(he) = GetClipboardData(fmt) {
             let hg = HGLOBAL(he.0);
             if GlobalSize(hg) >= 4 {
-                let p = GlobalLock(hg) as *const u32;
+                let p = GlobalLock(hg) as *const u8;
                 if !p.is_null() {
-                    if *p & DROPEFFECT_MOVE != 0 {
+                    let raw = std::slice::from_raw_parts(p, 4);
+                    let effect = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+                    if effect & DROPEFFECT_MOVE != 0 {
                         kind = Transfer::Move;
                     }
                     let _ = GlobalUnlock(hg);
@@ -331,16 +345,17 @@ pub fn get_files(owner: HWND) -> anyhow::Result<Option<(Vec<PathBuf>, Transfer)>
 pub fn set_image(owner: HWND, w: u32, h: u32, rgba: &[u8], png: &[u8]) -> anyhow::Result<()> {
     use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFOHEADER};
     use windows::Win32::System::Ole::CF_DIB;
-    anyhow::ensure!(rgba.len() == (w * h * 4) as usize, "picture size");
+    let byte_len = w.checked_mul(h).and_then(|px| px.checked_mul(4)).ok_or_else(|| anyhow::anyhow!("picture size overflow"))?;
+    anyhow::ensure!(rgba.len() == byte_len as usize, "picture size");
     let header = BITMAPINFOHEADER {
         biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-        biWidth: w as i32,
+        biWidth: i32::try_from(w).map_err(|_| anyhow::anyhow!("picture size overflow"))?,
         // positive height: rows bottom-up, what every reader of CF_DIB expects
-        biHeight: h as i32,
+        biHeight: i32::try_from(h).map_err(|_| anyhow::anyhow!("picture size overflow"))?,
         biPlanes: 1,
         biBitCount: 32,
         biCompression: BI_RGB.0,
-        biSizeImage: w * h * 4,
+        biSizeImage: byte_len,
         ..Default::default()
     };
     let mut dib = Vec::with_capacity(std::mem::size_of::<BITMAPINFOHEADER>() + rgba.len());

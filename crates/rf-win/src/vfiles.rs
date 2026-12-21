@@ -54,6 +54,8 @@ pub struct Item {
 
 /// The size of one `FILEDESCRIPTORW`: five 32-bit and 64-bit fields (72 bytes) and a name of `MAX_PATH` UTF-16 units.
 const DESCRIPTOR: usize = 592;
+/// Hard cap on the untrusted `FILEGROUPDESCRIPTORW` block read from another program's clipboard/drag data object.
+const MAX_GROUP_BYTES: u64 = 16 << 20;
 const FD_ATTRIBUTES: u32 = 0x4;
 const FD_WRITESTIME: u32 = 0x20;
 const FD_FILESIZE: u32 = 0x40;
@@ -65,7 +67,9 @@ pub fn parse_group(bytes: &[u8]) -> Vec<Item> {
     let Some(count) = bytes.get(..4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize) else { return Vec::new() };
     let mut out = Vec::new();
     for i in 0..count {
-        let Some(d) = bytes.get(4 + i * DESCRIPTOR..4 + (i + 1) * DESCRIPTOR) else { break };
+        let Some(start) = i.checked_mul(DESCRIPTOR).and_then(|o| 4usize.checked_add(o)) else { break };
+        let Some(end) = start.checked_add(DESCRIPTOR) else { break };
+        let Some(d) = bytes.get(start..end) else { break };
         let at = |o: usize| u32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]);
         let flags = at(0);
         let attributes = if flags & FD_ATTRIBUTES != 0 { at(36) } else { 0 };
@@ -325,7 +329,7 @@ pub fn write_all_with(data: &IDataObject, dest: &Path, clash: Clash, progress: &
     let list = ask(data, group, -1, TYMED_HGLOBAL.0 as u32).context("the source's list of files")?;
     anyhow::ensure!(list.0.tymed == TYMED_HGLOBAL.0 as u32, "the source's list of files came in a form that is not read here");
     // SAFETY: the medium says its union holds a global block
-    let items = parse_group(&unsafe { global_bytes(list.0.u.hGlobal, None) });
+    let items = parse_group(&unsafe { global_bytes(list.0.u.hGlobal, Some(MAX_GROUP_BYTES)) });
     drop(list);
     let (planned, arrived) = plan_with(&items, dest, &|p| p.symlink_metadata().is_ok(), clash);
     // (everything left out as the user asked: nothing to do, and nothing went wrong)
@@ -492,7 +496,7 @@ fn new_drop_dir(root: &Path) -> PathBuf {
 fn listed(data: &IDataObject) -> Option<Vec<Item>> {
     let (group, _) = formats();
     let list = ask(data, group, -1, TYMED_HGLOBAL.0 as u32).ok()?;
-    (list.0.tymed == TYMED_HGLOBAL.0 as u32).then(|| parse_group(&unsafe { global_bytes(list.0.u.hGlobal, None) }))
+    (list.0.tymed == TYMED_HGLOBAL.0 as u32).then(|| parse_group(&unsafe { global_bytes(list.0.u.hGlobal, Some(MAX_GROUP_BYTES)) }))
 }
 
 /// The paths of a drag of virtual files under `root`: with `fetch` false the paths its files will have (nothing is written), with
@@ -1016,5 +1020,13 @@ mod tests {
         // a drag that lists nothing is not taken
         assert!(drag_paths_under(&source(&[], Vec::new(), true), true, &root).is_none());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parse_group_clamps_huge_count_and_respects_group_cap() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(parse_group(&buf).is_empty());
+        assert!(MAX_GROUP_BYTES >= (DESCRIPTOR as u64) * 1024);
     }
 }
