@@ -1935,34 +1935,6 @@ pub(crate) fn names_no_folder_for(msg: &str, this_pc_opens_home: bool) -> bool {
     names_no_folder(msg) || (this_pc_opens_home && parse_launch(msg).0.is_this_pc())
 }
 
-/// When a request from another process (a second start, the Dock, Win+E) was last acted on by showing a window.
-static LAST_SERVED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
-
-/// How long after a request was served a window that vanishes is taken for the casualty of a race and not for the user's own close.
-pub(crate) const SERVED_GRACE: std::time::Duration = std::time::Duration::from_millis(1500);
-
-fn mark_request_served() {
-    if let Ok(mut g) = LAST_SERVED.lock() {
-        *g = Some(std::time::Instant::now());
-    }
-}
-
-/// Pure part of [`take_recent_request`].
-pub(crate) fn served_within(then: Option<std::time::Instant>, now: std::time::Instant, grace: std::time::Duration) -> bool {
-    then.is_some_and(|t| now.saturating_duration_since(t) <= grace)
-}
-
-/// Whether a request was served within [`SERVED_GRACE`]; asked once: the mark is cleared either way.
-///
-/// WHY (open the program, close it at once, open it again: nothing opened). The second start found the window that was being closed
-/// (its WM_CLOSE was queued, or the window was still on its way out), was told "done" after it brought that window forward, and ended;
-/// the close then went through and left the process in the notification area with no window: the request was lost. A window that
-/// disappears moments after it served a request cannot be the user's answer to it, so the request is served again with a new window.
-pub(crate) fn take_recent_request() -> bool {
-    let then = LAST_SERVED.lock().ok().and_then(|mut g| g.take());
-    served_within(then, std::time::Instant::now(), SERVED_GRACE)
-}
-
 pub fn route_ipc(msg: String, cx: &mut App) {
     route_ipc_shown(msg, cx);
 }
@@ -2042,7 +2014,6 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
     // Settings → `reuse_window_on_launch`: a start with no folder only brings the open window forward, no new tab
     if names_no_folder_for(&msg, cx.global::<crate::settings::Settings>().this_pc_opens_home) && !ours && cx.global::<crate::settings::Settings>().reuse_window_on_launch && bring_forward_open_window(cx) {
         crate::shell::desktop::open::mark("main: the open window was brought forward, no tab");
-        mark_request_served();
         return true;
     }
     let (loc, select) = if msg.trim().is_empty() {
@@ -2093,7 +2064,6 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
             .is_ok();
         if ok {
             crate::shell::desktop::open::mark("main: the place is open in a new tab and the window asked to come forward");
-            mark_request_served();
             return true;
         }
     }
@@ -2102,9 +2072,6 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
     // (a new window comes to the front the same way: issue 379)
     let made = crate::open_main_window_in_front_with_start(start, None, cx).is_some();
     crate::shell::desktop::open::mark("main: a new window was made for the place");
-    if made {
-        mark_request_served();
-    }
     made
 }
 
@@ -13959,21 +13926,5 @@ mod this_pc_start_tests {
         for m in ["C:/Users", "shell:RecycleBinFolder", "--quick-search"] {
             assert!(!names_no_folder_for(m, true), "{m:?}");
         }
-    }
-}
-
-#[cfg(test)]
-mod recent_request_tests {
-    use super::served_within;
-    use std::time::{Duration, Instant};
-
-    #[test]
-    fn a_window_that_closes_soon_after_a_request_was_served_is_a_race_and_a_late_close_is_the_users() {
-        let now = Instant::now();
-        let grace = Duration::from_millis(1500);
-        assert!(!served_within(None, now, grace));
-        assert!(served_within(Some(now), now, grace));
-        assert!(served_within(Some(now - Duration::from_millis(1499)), now, grace));
-        assert!(!served_within(Some(now - Duration::from_millis(1600)), now, grace));
     }
 }
