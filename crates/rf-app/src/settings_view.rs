@@ -406,11 +406,20 @@ const SEARCH_WORDS: &[(&str, &str)] = &[
     ("Windows kabuğu olarak rustyfiles (deneysel)", "shell explorer.exe replace explorer desktop taskbar start menu kabuk masaüstü görev çubuğu başlat"),
     ("Pencere kapatılınca arka planda çalışmaya devam et", "background tray fast start win+e speed arka plan tepsi hızlı açılış"),
     ("Windows başladığında rustyfiles'ı aç", "startup autostart boot sign in başlangıç otomatik başlat açılış"),
+<<<<<<< HEAD
     ("Snow falling on the desktop", "snow falling desktop wallpaper new year christmas winter flakes kar masaüstü yılbaşı снег рабочий стол новый год снежинки"),
     ("How many flakes", "snow flakes amount density many thick kar yoğunluk снег снежинки количество густота плотность"),
     ("Flake size", "snow flake size big small kar büyüklük снег размер снежинок крупные мелкие"),
     ("Falling speed", "snow falling speed fast slow kar hız снег скорость падения быстро медленно"),
     ("Sideways sway", "snow sway wind sideways drift kar rüzgar снег ветер качание вбок"),
+=======
+    ("Oturum açıldığında rustyfiles'ı aç", "startup autostart boot sign in login başlangıç otomatik başlat açılış"),
+    ("Masaüstüne kar yağsın", "snow falling desktop wallpaper new year christmas winter flakes kar masaüstü yılbaşı снег рабочий стол новый год снежинки"),
+    ("Kar tanesi sayısı", "snow flakes amount density many thick kar yoğunluk снег снежинки количество густота плотность"),
+    ("Kar tanesi boyutu", "snow flake size big small kar büyüklük снег размер снежинок крупные мелкие"),
+    ("Düşme hızı", "snow falling speed fast slow kar hız снег скорость падения быстро медленно"),
+    ("Yana salınım", "snow sway wind sideways drift kar rüzgar снег ветер качание вбок"),
+>>>>>>> 1573e30e (The desktop snow's Settings texts have Turkish keys like the rest)
     ("Ses simgesine sağ tık menüyü açsın", "sound volume right click menu output devices speakers mixer ses sağ tık menü çıkış aygıtı hoparlör karıştırıcı"),
     ("Yeniden başlat ve kapat sormadan çalışsın", "shutdown power confirm confirmation restart yeniden başlat kapat onay"),
 ];
@@ -2642,19 +2651,19 @@ impl SnowKnob {
 
     fn title(self) -> &'static str {
         match self {
-            SnowKnob::Amount => t!("How many flakes"),
-            SnowKnob::Size => t!("Flake size"),
-            SnowKnob::Speed => t!("Falling speed"),
-            SnowKnob::Sway => t!("Sideways sway"),
+            SnowKnob::Amount => t!("Kar tanesi sayısı"),
+            SnowKnob::Size => t!("Kar tanesi boyutu"),
+            SnowKnob::Speed => t!("Düşme hızı"),
+            SnowKnob::Sway => t!("Yana salınım"),
         }
     }
 
     fn desc(self) -> &'static str {
         match self {
-            SnowKnob::Amount => t!("Flakes on a 1920x1080 desktop. Bigger desktops get more by area, never more than 320."),
-            SnowKnob::Size => t!("How big the flakes are, as a percent of the usual snow."),
-            SnowKnob::Speed => t!("How fast the snow falls, as a percent of the usual snow."),
-            SnowKnob::Sway => t!("How far flakes drift from side to side as they fall. At zero they fall straight."),
+            SnowKnob::Amount => t!("1920x1080 bir masaüstündeki kar tanesi sayısı. Daha büyük masaüstlerine alanına göre daha fazlası düşer, ama hiçbir zaman 320'den çok değil."),
+            SnowKnob::Size => t!("Kar tanelerinin büyüklüğü, olağan karın yüzdesi olarak."),
+            SnowKnob::Speed => t!("Karın ne kadar hızlı yağdığı, olağan karın yüzdesi olarak."),
+            SnowKnob::Sway => t!("Kar tanelerinin düşerken ne kadar yana savrulduğu. Sıfırda dümdüz düşerler."),
         }
     }
 
@@ -2700,8 +2709,8 @@ fn seasonal_snow_card(p: &Palette, s: &Settings, cx: &mut App) -> AnyElement {
         .child(card_body(
             p,
             L::Snowflake,
-            t!("Snow falling on the desktop").into(),
-            Some(t!("While the season holds, snow falls over the wallpaper, behind the icons. It pauses while a full-screen program covers the desktop, and it follows the Animations setting.").into()),
+            t!("Masaüstüne kar yağsın").into(),
+            Some(t!("Mevsim sürdükçe duvar kâğıdının üzerine, simgelerin arkasına kar yağar. Tam ekran bir program masaüstünü kapladığında durur ve Animasyonlar ayarına uyar.").into()),
             Some(toggle),
         ))
         .child(div().h(px(1.)).bg(p.divider))
