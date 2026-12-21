@@ -336,13 +336,24 @@ fn decode(bytes: &[u8], key: &Key) -> Option<Bgra> {
     if body.get(18..kend)? != key.text.as_bytes() {
         return None;
     }
+    if w == 0 || h == 0 || w > MAX_PX || h > MAX_PX {
+        return None;
+    }
     let plen = u32_at(kend)? as usize;
-    let payload = body.get(kend + 4..kend + 4 + plen)?;
-    if kend + 4 + plen != body.len() {
+    let pstart = kend.checked_add(4)?;
+    let pend = pstart.checked_add(plen)?;
+    let payload = body.get(pstart..pend)?;
+    if pend != body.len() {
         return None;
     }
     let format = if codec == Codec::Jpeg { image::ImageFormat::Jpeg } else { image::ImageFormat::Qoi };
-    let img = image::load_from_memory_with_format(payload, format).ok()?;
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(payload), format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_PX);
+    limits.max_image_height = Some(MAX_PX);
+    limits.max_alloc = Some(16 * 1024 * 1024);
+    reader.limits(limits);
+    let img = reader.decode().ok()?;
     let rgba = img.to_rgba8();
     if rgba.width() != w || rgba.height() != h {
         return None;
@@ -753,5 +764,34 @@ mod tests {
         configure(Some(dir.join("cache")), true, 64);
         assert!(key_for(&album, 256, 0, 3).is_some(), "a folder at the cap is kept");
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn decode_refuses_dimensions_above_max_px() {
+        let key = Key { text: "k".into() };
+        let wrap = |w: u32, h: u32, codec: u8, payload: &[u8]| {
+            let mut v = Vec::new();
+            v.extend_from_slice(MAGIC);
+            v.push(VERSION);
+            v.push(codec);
+            v.extend_from_slice(&w.to_le_bytes());
+            v.extend_from_slice(&h.to_le_bytes());
+            v.extend_from_slice(&(key.text.len() as u32).to_le_bytes());
+            v.extend_from_slice(key.text.as_bytes());
+            v.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            v.extend_from_slice(payload);
+            let sum = fnv(&v, 0xcbf2_9ce4_8422_2325);
+            v.extend_from_slice(&sum.to_le_bytes());
+            v
+        };
+        assert!(decode(&wrap(MAX_PX + 1, 1, 1, b""), &key).is_none());
+        // QOI header claiming (MAX_PX + 1) x 1 even when the envelope claims 1 x 1.
+        let mut qoi = Vec::new();
+        qoi.extend_from_slice(b"qoif");
+        qoi.extend_from_slice(&(MAX_PX + 1).to_be_bytes());
+        qoi.extend_from_slice(&1u32.to_be_bytes());
+        qoi.push(4);
+        qoi.push(0);
+        assert!(decode(&wrap(1, 1, 1, &qoi), &key).is_none());
     }
 }
