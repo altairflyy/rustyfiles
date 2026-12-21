@@ -470,6 +470,12 @@ impl MiddleIsland {
         self.set_left_pins(left, cx);
         let wanting = wanting_attention(&items);
         let attention_changed = wanting != self.wanting;
+        if attention_changed {
+            let bounce = cx.try_global::<Settings>().is_some_and(|s| s.dock_attention_bounce) && crate::settings::animations();
+            let before = wanting_feel_keys(&self.items, &self.wanting);
+            let after = wanting_feel_keys(&items, &wanting);
+            self.feedback.attention(&before, &after, self.now_ms(), bounce);
+        }
         self.wanting = wanting;
         let badges_changed = self.take_badges(&items, cx);
         if (attention_changed || badges_changed) && items == self.items {
@@ -2294,6 +2300,17 @@ fn wanting_attention(items: &[DockItem]) -> Vec<String> {
         .iter()
         .filter_map(|i| match i {
             DockItem::App(a) if a.windows.iter().any(|h| rf_win::dock::attention::wants(*h)) => Some(a.key.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The feedback identities (`feedback::key_of`) of the apps in `wanting`.
+fn wanting_feel_keys(items: &[DockItem], wanting: &[String]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(|i| match i {
+            DockItem::App(a) if wanting.contains(&a.key) => Some(feedback::key_of(a)),
             _ => None,
         })
         .collect()

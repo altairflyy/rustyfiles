@@ -2117,6 +2117,9 @@ pub struct Settings {
     /// The badges programs put on their taskbar buttons (a chat's unread count) are shown on their icons in the dock (off; issue 705).
     /// They come through the tray host (`rf_win::dock::badges`), so only while it runs.
     pub dock_app_badges: bool,
+    /// The icon of an app whose window asks for attention bounces in the dock for a while, besides carrying the dot (off;
+    /// `dock/feedback.rs`).
+    pub dock_attention_bounce: bool,
     /// The dock's springs swing a little past their target and back (off): the icons' growth as the pointer comes in, an icon's
     /// slide into its new place.
     pub dock_lively: bool,
@@ -2744,6 +2747,7 @@ impl Default for Settings {
             dock_switcher_hover_selects: false,
             dock_switcher_glass: true,
             dock_app_badges: false,
+            dock_attention_bounce: false,
             dock_lively: false,
             dock_lock_icons: false,
             dock_corner_radius: 24,
