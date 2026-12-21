@@ -601,8 +601,20 @@ fn collect_animated_frames<'a>(frames: image::Frames<'a>) -> Option<CustomIcon> 
 
 fn decode_raster_custom_icon(bytes: &[u8]) -> Option<CustomIcon> {
     use image::AnimationDecoder as _;
-    let reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok();
-    if let Some(format) = reader.and_then(|r| r.format()) {
+    const MAX_SIDE: u32 = 4096;
+    const MAX_ALLOC: u64 = 64 * 1024 * 1024;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_alloc = Some(MAX_ALLOC);
+    let mut probe = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let format = probe.format();
+    probe.limits(limits.clone());
+    let (w, h) = probe.into_dimensions().ok()?;
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
+        return None;
+    }
+    if let Some(format) = format {
         let anim = match format {
             image::ImageFormat::Gif => image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes))
                 .ok()
@@ -622,7 +634,9 @@ fn decode_raster_custom_icon(bytes: &[u8]) -> Option<CustomIcon> {
             return anim;
         }
     }
-    let decoded = image::load_from_memory(bytes).ok()?;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    reader.limits(limits);
+    let decoded = reader.decode().ok()?;
     let frame = CustomIconFrame { image: rgba_to_render_image(decoded.to_rgba8()), delay_ms: 0 };
     Some(CustomIcon { frames: Arc::from([frame]), total_ms: 0 })
 }
@@ -1329,5 +1343,19 @@ mod tests {
         assert_eq!(wait, None);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn oversized_start_icon_is_refused() {
+        let mut bmp = [0u8; 54];
+        bmp[0..2].copy_from_slice(b"BM");
+        bmp[2..6].copy_from_slice(&54u32.to_le_bytes());
+        bmp[10..14].copy_from_slice(&54u32.to_le_bytes());
+        bmp[14..18].copy_from_slice(&40u32.to_le_bytes());
+        bmp[18..22].copy_from_slice(&9000i32.to_le_bytes());
+        bmp[22..26].copy_from_slice(&1i32.to_le_bytes());
+        bmp[26..28].copy_from_slice(&1u16.to_le_bytes());
+        bmp[28..30].copy_from_slice(&32u16.to_le_bytes());
+        assert!(super::decode_raster_custom_icon(&bmp).is_none());
     }
 }
