@@ -1,6 +1,7 @@
 //! Window chrome: title bar with tabs, toolbar (nav + breadcrumb/address + search),
 //! sidebar, active tab content, status bar.
 
+use crate::settings::SettingsExt as _;
 #[cfg(target_os = "linux")]
 use crate::gpui_platform_windows;
 use crate::t;

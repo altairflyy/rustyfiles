@@ -1686,7 +1686,7 @@ mod tests {
     /// so a setting added later without a place on the page fails here instead of being lost again.
     fn struct_fields() -> HashSet<String> {
         let overrides: Vec<&str> = Part::ALL.iter().map(|p| p.field()).collect();
-        include_str!("settings.rs")
+        include_str!("../../rf-settings/src/lib.rs")
             .lines()
             .filter_map(|l| {
                 let rest = l.trim_start().strip_prefix("pub ")?;

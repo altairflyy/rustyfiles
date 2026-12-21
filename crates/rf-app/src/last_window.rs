@@ -1,6 +1,7 @@
 //! What happens when the last main window is gone: the app ends, or stays in the notification area. Also looked at again when a
 //! second launch's request (see `rf_win::handover`) held back a quit and then left no window open (GitHub issue 15).
 
+use crate::settings::SettingsExt as _;
 use gpui_kit::App;
 
 /// `RUSTYFILES_GPU_LOG=1`: a line every five seconds with this process's dedicated and shared GPU memory, so the tray

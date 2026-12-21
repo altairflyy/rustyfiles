@@ -119,7 +119,6 @@ mod ui_stall;
 mod settings_find;
 mod places;
 mod settings;
-mod settings_merge;
 mod sidebar_groups;
 #[cfg(windows)]
 mod shellless;
@@ -178,6 +177,7 @@ mod themes_market;
 mod thumb_cache;
 mod workspace;
 
+use crate::settings::SettingsExt as _;
 use std::path::PathBuf;
 
 use gpui_kit::component::TitleBar;

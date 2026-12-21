@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct ReloadTargets {
+pub struct ReloadTargets {
     pub directlook: bool,
     pub dock: bool,
 }
@@ -15,26 +15,26 @@ impl ReloadTargets {
     }
 }
 
-pub(super) struct WriteRequest<T> {
+pub struct WriteRequest<T> {
     pub serial: u64,
     pub snapshot: Arc<T>,
     pub reload: ReloadTargets,
 }
 
 /// One worker per burst, at most one waiting snapshot. If one supersedes another, its reloads are still needed.
-pub(super) struct SaveQueue<T> {
+pub struct SaveQueue<T> {
     active: bool,
     pending: Option<WriteRequest<T>>,
     retry_reload: ReloadTargets,
 }
 
 impl<T> SaveQueue<T> {
-    pub(super) const fn new() -> Self {
+    pub const fn new() -> Self {
         Self { active: false, pending: None, retry_reload: ReloadTargets { directlook: false, dock: false } }
     }
 
     /// True if the caller must start the worker. Use the same mutex for `submit` and `take`.
-    pub(super) fn submit(&mut self, mut job: WriteRequest<T>) -> bool {
+    pub fn submit(&mut self, mut job: WriteRequest<T>) -> bool {
         if let Some(mut pending) = self.pending.take() {
             if pending.serial > job.serial {
                 std::mem::swap(&mut job, &mut pending);
@@ -45,7 +45,7 @@ impl<T> SaveQueue<T> {
         !std::mem::replace(&mut self.active, true)
     }
 
-    pub(super) fn take(&mut self) -> Option<WriteRequest<T>> {
+    pub fn take(&mut self) -> Option<WriteRequest<T>> {
         let Some(mut job) = self.pending.take() else {
             self.active = false;
             return None;
@@ -54,23 +54,23 @@ impl<T> SaveQueue<T> {
         Some(job)
     }
 
-    pub(super) fn retry_reload(&mut self, reload: ReloadTargets) {
+    pub fn retry_reload(&mut self, reload: ReloadTargets) {
         self.retry_reload.include(reload);
     }
 }
 
 /// This lock covers persistence only; IPC runs after it is released. Synchronous saves use the same order as the worker.
-pub(super) struct WriteOrder<T> {
+pub struct WriteOrder<T> {
     tried: u64,
     saved: Option<Arc<T>>,
 }
 
 impl<T> WriteOrder<T> {
-    pub(super) const fn new() -> Self {
+    pub const fn new() -> Self {
         Self { tried: 0, saved: None }
     }
 
-    pub(super) fn save(&mut self, serial: u64, snapshot: Arc<T>, write: impl FnOnce(&T) -> bool) -> Option<Arc<T>> {
+    pub fn save(&mut self, serial: u64, snapshot: Arc<T>, write: impl FnOnce(&T) -> bool) -> Option<Arc<T>> {
         if serial > self.tried {
             // Even a failed newer save must not let an older snapshot write its stale values; the next current save can retry.
             self.tried = serial;
