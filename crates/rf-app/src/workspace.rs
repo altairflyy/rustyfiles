@@ -4256,6 +4256,42 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A key pressed while the preview pane has the keyboard. A click in the pane gives it to what was clicked (a sheet, to copy
+    /// and search; selectable Markdown text, to keep its selection), and from there the keys of the file list never reached it:
+    /// Space did not open DirectLook and the arrows did not move through the files until the list was clicked again, a click
+    /// elsewhere in the pane being no help (a tester, 2026-12-21: "after clicking anywhere in the right pane Space no longer
+    /// works"). Space does what it does in the list, and the keys that move through the list (which nothing in the pane uses) go
+    /// to it; either way the list gets the keyboard back. A text box in the pane keeps its keys.
+    pub(crate) fn preview_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &ev.keystroke;
+        if k.modifiers.modified() {
+            return;
+        }
+        let space = k.key == "space" && !k.modifiers.shift;
+        let moves = matches!(k.key.as_str(), "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown");
+        if !(space || moves) || window.context_stack().iter().any(|c| c.contains("Input")) {
+            return;
+        }
+        cx.stop_propagation();
+        let list = self.active_tab().clone();
+        window.focus(&list.read(cx).focus.clone(), cx);
+        if moves {
+            // the key again, now that the list has the keyboard (after this one is done with); a held key repeats in the list
+            let key = k.clone();
+            window.defer(cx, move |window, cx| {
+                window.dispatch_keystroke(key, cx);
+            });
+            return;
+        }
+        // holding Space repeats the key: one toggle per press, as in the list
+        if ev.is_held {
+            return;
+        }
+        if list.read(cx).preview_target().is_some() || crate::folder_view::QUICK_LOOK_OPEN.load(std::sync::atomic::Ordering::Relaxed) {
+            self.toggle_quick_look(cx);
+        }
+    }
+
     /// Boşluk: DirectLook'a (ayrı süreç) aç/kapat iletisi. DirectLook kapalıyken bir şey yapmaz.
     fn toggle_quick_look(&mut self, cx: &mut Context<Self>) {
         use std::sync::atomic::Ordering;
@@ -12149,6 +12185,7 @@ impl Render for Workspace {
                         .border_l_1()
                         .border_color(p.divider)
                         .child(self.preview.clone())
+                        .on_key_down(cx.listener(Self::preview_key))
                         .child(Self::preview_resize_handle(pw, cx)),
                 )
             } else {
@@ -12161,6 +12198,7 @@ impl Render for Workspace {
                         .border_l_1()
                         .border_color(p.divider)
                         .child(self.preview.clone())
+                        .on_key_down(cx.listener(Self::preview_key))
                         .child(Self::preview_resize_handle(right_preview_width, cx)),
                 )
             }

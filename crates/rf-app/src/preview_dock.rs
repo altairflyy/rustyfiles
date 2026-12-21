@@ -172,6 +172,7 @@ impl Workspace {
                 .border_t_1()
                 .border_color(p.divider)
                 .child(self.preview.clone())
+                .on_key_down(cx.listener(Self::preview_key))
                 .child(top_resize_handle("preview-resize-h", ResizePreviewBottom))
                 .into_any_element(),
         )
