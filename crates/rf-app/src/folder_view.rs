@@ -8950,6 +8950,25 @@ impl FolderView {
         true
     }
 
+    /// Ctrl+Enter: the file under the cursor shows in DirectLook, the app's own viewer, whatever its type and whatever program Enter
+    /// (or a double click) gives it to. False, and the key goes on, where there is no such file: a folder, the ".." row, Home, a
+    /// phone's folder (its items have no path DirectLook can read), a rename, an Open / Save window, or DirectLook turned off.
+    pub(crate) fn open_in_directlook(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.renaming.is_some() || self.picking || !cx.global::<crate::settings::Settings>().directlook_enabled {
+            return false;
+        }
+        if matches!(self.location(), Location::Home | Location::Shell { .. }) || self.parent_row_focused(cx) {
+            return false;
+        }
+        let Some((path, e)) = self.preview_target() else { return false };
+        if e.is_dir() {
+            return false;
+        }
+        crate::workspace::show_in_quick_look(path, e.size);
+        cx.notify();
+        true
+    }
+
     /// The selected items of a shell folder, in list order.
     pub(crate) fn selection_shell(&self) -> Vec<rf_win::shellfolder::ShellChild> {
         // (as on a disk: with Total Commander's keys and nothing marked, the item under the cursor; such an item has no path to be
@@ -13521,6 +13540,11 @@ impl Render for FolderView {
                     this.up(cx)
                 } else {
                     this.open_selected(cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenInDirectLook, _, cx| {
+                if !this.open_in_directlook(cx) {
+                    cx.propagate();
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenInNewWindow, _, cx| {

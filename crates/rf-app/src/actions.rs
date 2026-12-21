@@ -15,6 +15,7 @@ gpui_kit::actions!(
         GoHome,
         Refresh,
         OpenSelected,
+        OpenInDirectLook,
         SelectNext,
         SelectPrev,
         SelectFirst,
@@ -345,6 +346,8 @@ fn bind(cx: &mut App) {
         KeyBinding::new("f5", Refresh, None),
         KeyBinding::new("ctrl-r", Refresh, None),
         KeyBinding::new("enter", OpenSelected, f),
+        // the file under the cursor in DirectLook, the app's own viewer, whatever program Enter would give it to
+        KeyBinding::new("ctrl-enter", OpenInDirectLook, f),
         KeyBinding::new("down", SelectNext, f),
         KeyBinding::new("up", SelectPrev, f),
         KeyBinding::new("home", SelectFirst, f),
