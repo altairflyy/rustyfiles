@@ -111,10 +111,14 @@ impl LookManager {
     pub fn show(path: PathBuf, opts: ShowOpts, cx: &mut App) {
         trace::start();
         let path = native(path);
+        let focus_on_open = cx.global::<LookSettings>().look_focus_on_open;
         if opts.pin {
             Self::pin_current(cx);
         } else if Self::with_active(cx, |v, w, cx| {
             v.set_path(path.clone(), w, cx);
+            if focus_on_open {
+                w.activate_window();
+            }
             if opts.topmost {
                 v.set_topmost(true, cx);
             } else if !v.topmost {
@@ -180,6 +184,12 @@ impl LookManager {
             })
         }) {
             Ok(h) => {
+                if s.look_focus_on_open {
+                    // ShowWindow(SW_SHOW) alone may not activate a window opened by a background
+                    // process; activate_window() presents, shows, and calls SetForegroundWindow
+                    // (issue 4445).
+                    let _ = h.update(cx, |_, window, _| window.activate_window());
+                }
                 // Not kept on top: in front of the window it was opened from all the same and without taking the keyboard from
                 // the list (issues 1197 and 3030). With focus on open Windows can still refuse the foreground to this process
                 // and leave the preview behind the main window. Raised at once and again after the first frame since a covered
@@ -206,8 +216,12 @@ impl LookManager {
     pub fn compare(left: PathBuf, right: PathBuf, cx: &mut App) {
         trace::start();
         let (left, right) = (native(left), native(right));
+        let focus_on_open = cx.global::<LookSettings>().look_focus_on_open;
         if Self::with_active(cx, |v, w, cx| {
             v.set_pair(left.clone(), right.clone(), w, cx);
+            if focus_on_open {
+                w.activate_window();
+            }
             if !v.topmost {
                 rf_win::look::win::raise_without_focus(v.hwnd);
             }
