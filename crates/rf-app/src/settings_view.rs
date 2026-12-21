@@ -4456,6 +4456,22 @@ fn appearance(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
                     })
                 }),
             ));
+            // the button that folds the groups, at the right of the bar while the list is in groups (issue 4637)
+            let groups_shown = !bar_hidden.iter().any(|k| k == "groups");
+            rows.push(sub_icon(
+                &pp,
+                L::ChevronsDownUp,
+                t!("Tüm grupları daralt / genişlet"),
+                Some(t!("Liste gruplara ayrılınca araç çubuğunun sağında görünür")),
+                switch("tb-groups", &pp, groups_shown, move |_, cx| {
+                    settings::update(cx, |s| {
+                        s.toolbar_hidden.retain(|k| k != "groups");
+                        if groups_shown {
+                            s.toolbar_hidden.push("groups".to_string());
+                        }
+                    })
+                }),
+            ));
             rows.push(more_hidden_row(&pp, &bar_hidden));
             let with_line = bar_order.clone();
             rows.push(sub(

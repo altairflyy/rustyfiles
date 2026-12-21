@@ -7827,7 +7827,8 @@ impl Workspace {
             })
             .child(div().flex_1())
             .children(moved_right)
-            .when(has_groups, |d| {
+            // (it can be hidden like the other buttons: in the Photos layout every list is in groups, issue 4637)
+            .when(has_groups && on("groups"), |d| {
                 let tip = if all_folded { t!("Tüm grupları genişlet") } else { t!("Tüm grupları daralt") };
                 d.child(
                     div()

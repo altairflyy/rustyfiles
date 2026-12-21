@@ -1535,6 +1535,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Tüm grupları daralt", "Collapse all groups"),
     ("Tüm grupları genişlet", "Expand all groups"),
     ("Tüm grupları daralt / genişlet", "Collapse / expand all groups"),
+    ("Liste gruplara ayrılınca araç çubuğunun sağında görünür", "Shown at the right of the bar while the list is in groups"),
     ("Listeyi sütun sütun doldur", "Fill the List column by column"),
     ("Filtrele", "Filter"),
     ("Tüm klasörleri daralt", "Collapse all folders"),
