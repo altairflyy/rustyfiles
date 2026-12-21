@@ -56,13 +56,7 @@ fn fit(w: u32, h: u32, max_side: u32) -> (u32, u32) {
     (((w as f64 * s).round() as u32).max(1), ((h as f64 * s).round() as u32).max(1))
 }
 
-fn shrink(img: RgbaImage, max_side: u32) -> RgbaImage {
-    let (w, h) = img.dimensions();
-    let (nw, nh) = fit(w, h, max_side);
-    if (nw, nh) == (w, h) { img } else { image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle) }
-}
-
-fn shrink_raw_preview(img: RgbaImage, max_side: u32) -> RgbaImage {
+fn shrink_fast(img: RgbaImage, max_side: u32, use_alpha: bool) -> RgbaImage {
     use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer, images};
 
     let (w, h) = img.dimensions();
@@ -71,17 +65,25 @@ fn shrink_raw_preview(img: RgbaImage, max_side: u32) -> RgbaImage {
         return img;
     }
 
-    // Embedded JPEGs are opaque. Bilinear convolution uses the same kernel as image's Triangle.
     if let Ok(src) = images::ImageRef::new(w, h, img.as_raw(), PixelType::U8x4) {
         let mut dst = images::Image::new(nw, nh, PixelType::U8x4);
-        let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Bilinear)).use_alpha(false);
+        let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Bilinear)).use_alpha(use_alpha);
         if Resizer::new().resize(&src, &mut dst, &options).is_ok() {
             if let Some(resized) = RgbaImage::from_raw(nw, nh, dst.into_vec()) {
                 return resized;
             }
         }
     }
-    shrink(img, max_side)
+    image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle)
+}
+
+fn shrink(img: RgbaImage, max_side: u32) -> RgbaImage {
+    shrink_fast(img, max_side, true)
+}
+
+fn shrink_raw_preview(img: RgbaImage, max_side: u32) -> RgbaImage {
+    // Embedded JPEGs are opaque, so alpha multiplication can be skipped.
+    shrink_fast(img, max_side, false)
 }
 
 fn exif_fields(raw: &[u8], default_orientation: u8) -> (u8, Vec<(String, String)>) {
@@ -985,6 +987,20 @@ mod tests {
         let d = decode_full(&data("look/a.png"), 32).unwrap();
         assert_eq!((d.frames[0].0.width, d.frames[0].0.height), (32, 24));
         assert_eq!((d.width, d.height), (64, 48));
+    }
+
+    #[test]
+    fn shrink_resizes_tall_rgba_image_and_preserves_alpha() {
+        let mut img = RgbaImage::new(16, 100);
+        for y in 0..50 {
+            for x in 0..16 {
+                img.put_pixel(x, y, image::Rgba([220, 20, 30, 255]));
+            }
+        }
+        let out = shrink(img, 50);
+        assert_eq!(out.dimensions(), (8, 50));
+        assert_eq!(*out.get_pixel(4, 5), image::Rgba([220, 20, 30, 255]));
+        assert_eq!(out.get_pixel(4, 45).0[3], 0);
     }
 
     #[test]
