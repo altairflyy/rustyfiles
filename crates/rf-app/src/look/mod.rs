@@ -339,6 +339,21 @@ impl LookManager {
         Self::with_active(cx, |_, _, _| ()).is_some()
     }
 
+    /// Whether the active preview lies behind the foreground window and overlaps it, so the user cannot see it
+    /// (issue 4764: switching away and back left the preview under the main window, and the first Space closed
+    /// the unseen preview instead of bringing it back). Space then shows it again instead of closing it.
+    pub fn active_behind_foreground(cx: &mut App) -> bool {
+        let Some(hwnd) = Self::with_active(cx, |v, _, _| v.hwnd) else { return false };
+        let front = rf_win::window::foreground();
+        if front == 0 || front == hwnd || rf_win::window::is_above(hwnd, front) != Some(false) {
+            return false;
+        }
+        match (rf_win::window::rect_of(hwnd), rf_win::window::rect_of(front)) {
+            (Some(a), Some(b)) => rects_overlap(a, b),
+            _ => false,
+        }
+    }
+
     pub fn current_path(cx: &mut App) -> Option<PathBuf> {
         Self::with_active(cx, |v, _, _| v.path.clone())
     }
@@ -353,6 +368,11 @@ enum Toggle {
     Unpinned,
     /// The manager does not track this window; nothing changed.
     Untracked,
+}
+
+/// Whether two screen rectangles `[left, top, right, bottom]` share any area. Touching edges do not count.
+fn rects_overlap(a: [i32; 4], b: [i32; 4]) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
 }
 
 /// Moves `handle` between the active slot and the pinned list: the active window becomes
@@ -387,7 +407,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{Toggle, toggle_membership};
+    use super::{Toggle, rects_overlap, toggle_membership};
 
     fn id(n: &u64) -> u64 {
         *n
@@ -415,5 +435,15 @@ mod tests {
         let (mut active, mut pinned) = (Some(2u64), vec![1u64]);
         assert_eq!(toggle_membership(&mut active, &mut pinned, 9, id), Toggle::Untracked);
         assert_eq!((active, pinned.as_slice()), (Some(2), [1].as_slice()));
+    }
+
+    #[test]
+    fn rectangles_overlap_only_when_they_share_area() {
+        // issue 4764: a preview under the foreground window counts as covered only where they share area
+        assert!(rects_overlap([0, 0, 100, 100], [50, 50, 150, 150]));
+        assert!(rects_overlap([0, 0, 200, 200], [50, 50, 60, 60]));
+        assert!(!rects_overlap([0, 0, 100, 100], [100, 0, 200, 100]));
+        assert!(!rects_overlap([0, 0, 100, 100], [0, 100, 100, 200]));
+        assert!(!rects_overlap([0, 0, 100, 100], [200, 200, 300, 300]));
     }
 }
