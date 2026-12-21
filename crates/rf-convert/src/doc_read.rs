@@ -126,6 +126,16 @@ pub(crate) fn jpeg_info(d: &[u8]) -> Option<(u32, u32, u8)> {
     None
 }
 
+const MAX_IMAGE_ALLOC: u64 = 256 * 1024 * 1024;
+
+fn decode_image_with_limits(bytes: &[u8], max_alloc: u64) -> Option<image::DynamicImage> {
+    let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(max_alloc);
+    reader.limits(limits);
+    reader.decode().ok()
+}
+
 /// A picture's bytes as an [`Image`] the writers carry: JPEG (three or one colour) and PNG as they are, anything else the `image`
 /// crate reads is made PNG. `None` for what cannot be read or is huge.
 pub(crate) fn image_from_bytes(bytes: Vec<u8>, alt: &str) -> Option<Image> {
@@ -143,7 +153,7 @@ pub(crate) fn image_from_bytes(bytes: Vec<u8>, alt: &str) -> Option<Image> {
     if is_png {
         return Some(Image { data: bytes, ext: "png", width: w, height: h, alt: alt.to_string() });
     }
-    let img = image::load_from_memory(&bytes).ok()?;
+    let img = decode_image_with_limits(&bytes, MAX_IMAGE_ALLOC)?;
     let mut png = Cursor::new(Vec::new());
     img.write_to(&mut png, image::ImageFormat::Png).ok()?;
     Some(Image { data: png.into_inner(), ext: "png", width: w, height: h, alt: alt.to_string() })
@@ -218,21 +228,21 @@ fn collapse_ws(text: &str) -> String {
 }
 
 /// A ZIP container held in memory.
-type Zip = zip::ZipArchive<Cursor<Vec<u8>>>;
+type Zip<'a> = zip::ZipArchive<Cursor<&'a [u8]>>;
 
-fn zip_read(zip: &mut Zip, name: &str) -> Option<Vec<u8>> {
+fn zip_read(zip: &mut Zip<'_>, name: &str) -> Option<Vec<u8>> {
     let f = zip.by_name(name).ok()?;
     let mut v = Vec::new();
     f.take(MAX_ENTRY).read_to_end(&mut v).ok()?;
     Some(v)
 }
 
-fn zip_text(zip: &mut Zip, name: &str) -> Option<String> {
+fn zip_text(zip: &mut Zip<'_>, name: &str) -> Option<String> {
     zip_read(zip, name).map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
-fn open_zip(bytes: &[u8]) -> anyhow::Result<Zip> {
-    zip::ZipArchive::new(Cursor::new(bytes.to_vec())).map_err(|_| anyhow::anyhow!("the file is not a valid container (it may be damaged or protected)"))
+fn open_zip(bytes: &[u8]) -> anyhow::Result<Zip<'_>> {
+    zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| anyhow::anyhow!("the file is not a valid container (it may be damaged or protected)"))
 }
 
 fn xml(text: &str) -> anyhow::Result<roxmltree::Document<'_>> {
@@ -765,17 +775,17 @@ fn parse_attrs(s: &str) -> Vec<(String, String)> {
 }
 
 /// Where a page's pictures come from: a folder, or the entries of a container (an EPUB).
-enum Pictures<'a> {
+enum Pictures<'a, 'z> {
     Folder(Option<&'a Path>),
-    Zip { zip: &'a mut Zip, file: String },
+    Zip { zip: &'a mut Zip<'z>, file: String },
 }
 
-struct HtmlCx<'a> {
-    pictures: Pictures<'a>,
+struct HtmlCx<'a, 'z> {
+    pictures: Pictures<'a, 'z>,
     lost: Lost,
 }
 
-impl HtmlCx<'_> {
+impl HtmlCx<'_, '_> {
     fn picture(&mut self, src: &str, alt: &str) -> Option<Image> {
         match &mut self.pictures {
             Pictures::Folder(base) => load_picture(src, alt, *base, &mut self.lost),
@@ -905,13 +915,13 @@ fn flatten(blocks: Vec<Block>) -> Vec<Span> {
     out
 }
 
-fn html_blocks(nodes: &[Node], out: &mut Vec<Block>, style: &Style, pre: bool, cx: &mut HtmlCx) {
+fn html_blocks(nodes: &[Node], out: &mut Vec<Block>, style: &Style, pre: bool, cx: &mut HtmlCx<'_, '_>) {
     let mut cur: Vec<Span> = Vec::new();
     html_run(nodes, out, &mut cur, style, pre, cx);
     flush(&mut cur, out);
 }
 
-fn html_run(nodes: &[Node], out: &mut Vec<Block>, cur: &mut Vec<Span>, style: &Style, pre: bool, cx: &mut HtmlCx) {
+fn html_run(nodes: &[Node], out: &mut Vec<Block>, cur: &mut Vec<Span>, style: &Style, pre: bool, cx: &mut HtmlCx<'_, '_>) {
     for node in nodes {
         let e = match node {
             Node::Text(t) => {
@@ -1037,7 +1047,7 @@ fn html_run(nodes: &[Node], out: &mut Vec<Block>, cur: &mut Vec<Span>, style: &S
     }
 }
 
-fn html_table(table: &El, style: &Style, cx: &mut HtmlCx) -> Option<Block> {
+fn html_table(table: &El, style: &Style, cx: &mut HtmlCx<'_, '_>) -> Option<Block> {
     fn rows_of<'a>(el: &'a El, out: &mut Vec<&'a El>, in_head: &mut bool, head_rows: &mut usize) {
         for k in &el.kids {
             if let Node::El(c) = k {
@@ -1091,8 +1101,8 @@ fn html_table(table: &El, style: &Style, cx: &mut HtmlCx) -> Option<Block> {
 // DOCX
 // ---------------------------------------------------------------------------------------------------------------------------
 
-struct DocxCx {
-    zip: Zip,
+struct DocxCx<'a> {
+    zip: Zip<'a>,
     /// relationship id → (target, external)
     rels: HashMap<String, (String, bool)>,
     /// style id → (name lower-case, outline level from its paragraph properties)
@@ -1222,13 +1232,13 @@ fn close_lists(stack: &mut Vec<ListBuild>, down_to: usize, out: &mut Vec<Block>)
     }
 }
 
-fn docx_body(body: roxmltree::Node<'_, '_>, out: &mut Vec<Block>, cx: &mut DocxCx) {
+fn docx_body(body: roxmltree::Node<'_, '_>, out: &mut Vec<Block>, cx: &mut DocxCx<'_>) {
     let mut lists: Vec<ListBuild> = Vec::new();
     docx_children(body, out, &mut lists, cx);
     close_lists(&mut lists, 0, out);
 }
 
-fn docx_children(parent: roxmltree::Node<'_, '_>, out: &mut Vec<Block>, lists: &mut Vec<ListBuild>, cx: &mut DocxCx) {
+fn docx_children(parent: roxmltree::Node<'_, '_>, out: &mut Vec<Block>, lists: &mut Vec<ListBuild>, cx: &mut DocxCx<'_>) {
     for n in parent.children().filter(|n| n.is_element()) {
         match n.tag_name().name() {
             "p" => docx_paragraph(n, out, lists, cx),
@@ -1249,7 +1259,7 @@ fn docx_children(parent: roxmltree::Node<'_, '_>, out: &mut Vec<Block>, lists: &
     }
 }
 
-fn docx_paragraph(p: roxmltree::Node<'_, '_>, out: &mut Vec<Block>, lists: &mut Vec<ListBuild>, cx: &mut DocxCx) {
+fn docx_paragraph(p: roxmltree::Node<'_, '_>, out: &mut Vec<Block>, lists: &mut Vec<ListBuild>, cx: &mut DocxCx<'_>) {
     let ppr = p.children().find(|c| is_el(*c, "pPr"));
     let style_id = ppr.and_then(|x| x.children().find(|c| is_el(*c, "pStyle"))).and_then(|c| attr(c, "val")).unwrap_or("");
     let style_name = cx.styles.get(style_id).cloned().unwrap_or_default();
@@ -1342,7 +1352,7 @@ fn heading_level(style_id_lower: &str, name_lower: &str) -> Option<u8> {
     None
 }
 
-fn docx_runs(parent: roxmltree::Node<'_, '_>, style: &Style, spans: &mut Vec<Span>, images: &mut Vec<Image>, cx: &mut DocxCx) {
+fn docx_runs(parent: roxmltree::Node<'_, '_>, style: &Style, spans: &mut Vec<Span>, images: &mut Vec<Image>, cx: &mut DocxCx<'_>) {
     // a field's instruction, read as the runs go by (a HYPERLINK field carries a link too)
     let mut instr = String::new();
     let mut in_instr = false;
@@ -1435,7 +1445,7 @@ fn docx_runs(parent: roxmltree::Node<'_, '_>, style: &Style, spans: &mut Vec<Spa
     }
 }
 
-fn docx_picture(drawing: roxmltree::Node<'_, '_>, images: &mut Vec<Image>, cx: &mut DocxCx) {
+fn docx_picture(drawing: roxmltree::Node<'_, '_>, images: &mut Vec<Image>, cx: &mut DocxCx<'_>) {
     let mut found = false;
     for d in drawing.descendants().filter(|d| d.is_element()) {
         let name = d.tag_name().name();
@@ -1470,7 +1480,7 @@ fn docx_picture(drawing: roxmltree::Node<'_, '_>, images: &mut Vec<Image>, cx: &
     }
 }
 
-fn docx_table(tbl: roxmltree::Node<'_, '_>, cx: &mut DocxCx) -> Option<Block> {
+fn docx_table(tbl: roxmltree::Node<'_, '_>, cx: &mut DocxCx<'_>) -> Option<Block> {
     let mut rows = Vec::new();
     let mut header = false;
     for (i, tr) in tbl.children().filter(|c| is_el(*c, "tr")).enumerate() {
@@ -1563,8 +1573,8 @@ pub fn epub(bytes: &[u8]) -> anyhow::Result<Document> {
 // ODT
 // ---------------------------------------------------------------------------------------------------------------------------
 
-struct OdtCx {
-    zip: Zip,
+struct OdtCx<'a> {
+    zip: Zip<'a>,
     /// text style name → (bold, italic, code)
     text_styles: HashMap<String, (bool, bool, bool)>,
     /// paragraph style names that are code
@@ -1624,7 +1634,7 @@ pub fn odt(bytes: &[u8]) -> anyhow::Result<Document> {
     Ok(Document { title, blocks, landscape, notes: cx.lost.into_notes() })
 }
 
-fn odt_blocks(parent: roxmltree::Node<'_, '_>, out: &mut Vec<Block>, list_style: Option<&str>, cx: &mut OdtCx) {
+fn odt_blocks(parent: roxmltree::Node<'_, '_>, out: &mut Vec<Block>, list_style: Option<&str>, cx: &mut OdtCx<'_>) {
     for n in parent.children().filter(|n| n.is_element()) {
         match n.tag_name().name() {
             "h" => {
@@ -1700,7 +1710,7 @@ fn odt_blocks(parent: roxmltree::Node<'_, '_>, out: &mut Vec<Block>, list_style:
     }
 }
 
-fn odt_inline(parent: roxmltree::Node<'_, '_>, style: &Style, spans: &mut Vec<Span>, images: &mut Vec<Image>, cx: &mut OdtCx) {
+fn odt_inline(parent: roxmltree::Node<'_, '_>, style: &Style, spans: &mut Vec<Span>, images: &mut Vec<Image>, cx: &mut OdtCx<'_>) {
     for n in parent.children() {
         if n.is_text() {
             if let Some(t) = n.text() {
@@ -1828,5 +1838,29 @@ mod tests {
         assert!(matches!(&d.blocks[0], Block::List { ordered: false, items, .. } if items.len() == 2));
         assert!(matches!(&d.blocks[1], Block::Para(_)));
         assert_eq!(d.notes, ["footnotes and endnotes are not carried", "headers and footers are not carried"]);
+    }
+
+    #[test]
+    fn image_from_bytes_enforces_pixel_and_alloc_limits() {
+        // Oversized BMP header claiming 10000 x 10000 (> MAX_PIXELS) must be refused.
+        let mut huge = [0u8; 54];
+        huge[0..2].copy_from_slice(b"BM");
+        huge[2..6].copy_from_slice(&54u32.to_le_bytes());
+        huge[10..14].copy_from_slice(&54u32.to_le_bytes());
+        huge[14..18].copy_from_slice(&40u32.to_le_bytes());
+        huge[18..22].copy_from_slice(&10_000i32.to_le_bytes());
+        huge[22..26].copy_from_slice(&10_000i32.to_le_bytes());
+        huge[26..28].copy_from_slice(&1u16.to_le_bytes());
+        huge[28..30].copy_from_slice(&32u16.to_le_bytes());
+        assert!(image_from_bytes(huge.to_vec(), "huge").is_none());
+
+        // Valid 4x4 BMP converts to PNG normally, and fails when max_alloc is below its pixel buffer.
+        let mut bmp = Vec::new();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([10, 20, 30, 255]))
+            .write_to(&mut Cursor::new(&mut bmp), image::ImageFormat::Bmp)
+            .unwrap();
+        assert!(decode_image_with_limits(&bmp, 16).is_none());
+        let ok = image_from_bytes(bmp, "tiny").unwrap();
+        assert_eq!((ok.ext, ok.width, ok.height), ("png", 4, 4));
     }
 }
