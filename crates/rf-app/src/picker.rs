@@ -198,6 +198,7 @@ fn use_windows_dialog(ws: &mut Workspace, window: &mut Window, cx: &mut Context<
         });
     }
     s.answer(Response { ok: false, paths: Vec::new(), filter_index: s.filter_ix.get(), windows: true });
+    Workspace::hide_window(window);
     Workspace::release_preview_host(window);
     window.remove_window();
 }
@@ -999,12 +1000,14 @@ fn finish(ws: &mut Workspace, paths: Vec<PathBuf>, window: &mut Window, cx: &mut
         }
         s.answer(Response { ok: true, paths: paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(), filter_index: s.filter_ix.get(), windows: false });
     }
+    Workspace::hide_window(window);
     Workspace::release_preview_host(window);
     window.remove_window();
 }
 
 pub(crate) fn cancel(ws: &mut Workspace, window: &mut Window) {
     answer_cancel(ws);
+    Workspace::hide_window(window);
     Workspace::release_preview_host(window);
     window.remove_window();
 }

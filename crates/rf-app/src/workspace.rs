@@ -1656,6 +1656,36 @@ pub fn refresh_places_everywhere(cx: &mut App) {
 /// When a main window was last asked to close (its close button, Alt+F4): what [`close_took`] measures from.
 static CLOSE_ASKED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
+/// Main windows that were asked to close and may still be on their way out (the window handle, when).
+static CLOSING: std::sync::Mutex<Vec<(isize, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+
+/// How long a window that was asked to close is taken for one that is going.
+const CLOSING_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn mark_closing(hwnd: isize) {
+    if let Ok(mut g) = CLOSING.lock() {
+        let now = std::time::Instant::now();
+        g.retain(|(_, t)| now.saturating_duration_since(*t) < CLOSING_TTL);
+        g.push((hwnd, now));
+    }
+}
+
+/// Pure part of [`going_away`]: whether `hwnd` is among the windows asked to close at `now`.
+fn closing_has(list: &[(isize, std::time::Instant)], hwnd: isize, now: std::time::Instant) -> bool {
+    hwnd != 0 && list.iter().any(|(h, t)| *h == hwnd && now.saturating_duration_since(*t) < CLOSING_TTL)
+}
+
+/// Whether a main window is on its way out: its close is queued, was asked for and has not finished, or the window is gone already.
+/// WHY: a request that is answered by such a window is lost with it (the window closes right after, and no window is left to show the
+/// request). Only the UI thread can look into a window's queue: call it from there.
+pub(crate) fn going_away(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    let asked = CLOSING.lock().is_ok_and(|g| closing_has(&g, hwnd, std::time::Instant::now()));
+    asked || !rf_win::window::exists(hwnd) || rf_win::window::close_pending(hwnd)
+}
+
 fn note_close_asked() {
     if let Ok(mut g) = CLOSE_ASKED.lock() {
         *g = Some(std::time::Instant::now());
@@ -1678,6 +1708,13 @@ fn timed_close_step<R>(what: &str, f: impl FnOnce() -> R) -> R {
         log::warn!("close: {what} took {ms} ms");
     }
     r
+}
+
+/// Every window, for quit paths that never go through `on_window_should_close` (see `save_and_quit`).
+pub(crate) fn hide_all_windows(cx: &mut App) {
+    for w in cx.windows() {
+        let _ = w.update(cx, |_, window, _| Workspace::hide_window(window));
+    }
 }
 
 pub fn save_all_sessions(cx: &mut App) {
@@ -2023,7 +2060,7 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
     for (handle, ws) in list.into_iter().rev() {
         let Some(ws) = ws.upgrade() else { continue };
         // a window whose close is already queued is going away: a tab opened in it would go with it
-        if handle.update(cx, |_, window, _| rf_win::window::close_pending(crate::look::window::hwnd_of(window))).unwrap_or(false) {
+        if handle.update(cx, |_, window, _| going_away(crate::look::window::hwnd_of(window))).unwrap_or(false) {
             continue;
         }
         // an Open/Save picker is another app's dialog: a launch never becomes one of its tabs
@@ -2078,7 +2115,7 @@ pub(crate) fn bring_forward_open_window(cx: &mut App) -> bool {
             continue;
         }
         // (a window whose close is already queued is going away: bringing it forward would answer a request with a window that is gone)
-        if handle.update(cx, |_, window, _| rf_win::window::close_pending(crate::look::window::hwnd_of(window))).unwrap_or(false) {
+        if handle.update(cx, |_, window, _| going_away(crate::look::window::hwnd_of(window))).unwrap_or(false) {
             continue;
         }
         let ok = handle
@@ -2684,19 +2721,19 @@ impl Workspace {
         let ws = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             note_close_asked();
+            mark_closing(crate::look::window::hwnd_of(window));
+            // The window goes off the screen FIRST, before the saves below: what follows a closing window can take a while
+            // (when it was the last one, the quit waits for the search index to come to rest (`save_and_quit`, up to 2 s, on this
+            // thread on purpose), and the window is only destroyed after that), so the window stood there for a second or two
+            // after the click, longer the longer it had been open, because the index then has more to write (issue 3699, since
+            // 1.3.0; the cause was pointed out in pull request 3892). Measured with a quit made to wait 1.5 s: the window was
+            // gone after 1510 ms without this and after 6 ms with it. Hiding does not disturb the save: placement is read
+            // through the window handle, not from what is on screen.
+            Self::hide_window(window);
             if let Some(ws) = ws.upgrade() {
                 timed_close_step("saving the session and the settings", || ws.update(cx, |w, cx| w.save_session(window, cx)));
             }
             timed_close_step("releasing the preview host", || Self::release_preview_host(window));
-            // The window goes off the screen NOW. What follows a closing window can take a while: when it was the last one, the
-            // quit waits for the search index to come to rest (`save_and_quit`, up to 2 s, on this thread on purpose), and the
-            // window is only destroyed after that. So the window stood there for a second or two after the click, longer the
-            // longer it had been open, because the index then has more to write (issue 3699, since 1.3.0; the cause was pointed
-            // out in pull request 3892). Hidden here, after the session was saved from it. Measured with a quit made to wait
-            // 1.5 s: the window was gone after 1510 ms without this and after 6 ms with it.
-            if let Some(h) = Self::hwnd(window) {
-                rf_win::window::hide(h);
-            }
             true
         });
         let prefs = cx.global::<crate::settings::Settings>().clone();
@@ -2926,7 +2963,12 @@ impl Workspace {
         self.sidebar_rail = cx.global::<crate::settings::Settings>().picker_sidebar_rail;
         // closing the window (X, Alt+F4) cancels; it is not the user's session
         let ws = cx.entity().downgrade();
+        // A second registration replaces the one from `Workspace::new` (GPUI keeps one should-close callback per window),
+        // so this one carries the hide too: an Open / Save dialog closed with X or Alt+F4 went through here only, and stood
+        // on screen while the answer was written and the preview host released (issue 3699).
         window.on_window_should_close(cx, move |window, cx| {
+            note_close_asked();
+            Self::hide_window(window);
             if let Some(ws) = ws.upgrade() {
                 ws.update(cx, |ws, _| crate::picker::answer_cancel(ws));
             }
@@ -3765,6 +3807,9 @@ impl Workspace {
                 }
                 return;
             }
+            // `remove_window` below does not go through `on_window_should_close`, so hide here: closing the last tab of
+            // the last window must vanish at once, before the save and the indexer's shutdown (issue 3699).
+            Self::hide_window(window);
             self.save_session(window, cx);
             Self::release_preview_host(window);
             window.remove_window();
@@ -4910,6 +4955,15 @@ impl Workspace {
         if let Some(owner) = Self::hwnd(window) {
             // (without waiting for the shell thread: it may be the one that is busy, see `detach_from`)
             rf_win::preview_host::detach_from(owner);
+        }
+    }
+
+    /// Takes a closing window off the screen before anything slow runs (issue 3699): the native
+    /// frame stays alive until the caller destroys it, so a synchronous save or the indexer's
+    /// shutdown never leaves the window standing as if the click had not been taken.
+    pub(crate) fn hide_window(window: &Window) {
+        if let Some(h) = Self::hwnd(window) {
+            rf_win::window::hide(h);
         }
     }
 
@@ -6943,6 +6997,7 @@ impl Workspace {
                 cx.spawn(async move |_, _| rf_win::dock::panel::hide(hwnd)).detach();
             }
             if self.tabs.len() <= 1 {
+                Self::hide_window(window);
                 self.save_session(window, cx);
                 Self::release_preview_host(window);
                 window.remove_window();
@@ -6981,6 +7036,8 @@ impl Workspace {
                         if this.tabs.len() <= 1 {
                             // the window's only tab went into another window: this one closes, whatever "When the last tab is closed" says
                             // (set to Home it stayed open on Home, issue 1294)
+                            // `remove_window` below does not go through `on_window_should_close`, so hide here (issue 3699).
+                            Self::hide_window(window);
                             this.save_session(window, cx);
                             Self::release_preview_host(window);
                             window.remove_window();
