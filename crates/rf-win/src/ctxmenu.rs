@@ -569,27 +569,31 @@ pub fn build_deferring(owner: HWND, target: &ShellTarget) -> anyhow::Result<(u64
 /// Fills the submenus [`build_deferring`] left for later in session `session`: (their [`ShellItem::deferred`] number, their
 /// items). Call on the shell STA thread, after `build_deferring`.
 pub fn fill_deferred(session: u64) -> anyhow::Result<Vec<(u8, Vec<ShellItem>)>> {
-    SESSIONS.with(|v| {
+    // The session's parts are copied out and SESSIONS is let go before any handler runs: a handler that pumps messages (the same
+    // reason `keep_session` drops outside the borrow) can re-enter `build` and `keep_session`, and that borrow_mut panicked with
+    // "already borrowed" while this one was held (issue 4630, right click on an app of shell:AppsFolder, "Show more options").
+    let (cm, deferred, ext) = SESSIONS.with(|v| {
         let v = v.borrow();
         let s = v.iter().find(|s| s.id == session).ok_or_else(|| anyhow::anyhow!("menu session expired"))?;
-        let cm3: Option<IContextMenu3> = s.cm.cast().ok();
-        let cm2: Option<IContextMenu2> = s.cm.cast().ok();
-        let mut out = Vec::new();
-        for (k, &(pos, sub)) in s.deferred.iter().enumerate() {
-            unsafe {
-                init_submenu(cm3.as_ref(), cm2.as_ref(), sub, pos);
-                let mut children = read_menu(&s.cm, cm3.as_ref(), cm2.as_ref(), sub, 1, None);
-                trim_separators(&mut children);
-                if let Some(ext) = &s.ext {
-                    unplate_app_icons(&mut children, ext);
-                }
-                out.push((k as u8, children));
+        Ok::<_, anyhow::Error>((s.cm.clone(), s.deferred.clone(), s.ext.clone()))
+    })?;
+    let cm3: Option<IContextMenu3> = cm.cast().ok();
+    let cm2: Option<IContextMenu2> = cm.cast().ok();
+    let mut out = Vec::new();
+    for (k, &(pos, sub)) in deferred.iter().enumerate() {
+        unsafe {
+            init_submenu(cm3.as_ref(), cm2.as_ref(), sub, pos);
+            let mut children = read_menu(&cm, cm3.as_ref(), cm2.as_ref(), sub, 1, None);
+            trim_separators(&mut children);
+            if let Some(ext) = &ext {
+                unplate_app_icons(&mut children, ext);
             }
+            out.push((k as u8, children));
         }
-        // a submenu filled now may have loaded handlers of its own: kept loaded as well (issue 605)
-        crate::extpin::pin_loaded();
-        Ok(out)
-    })
+    }
+    // a submenu filled now may have loaded handlers of its own: kept loaded as well (issue 605)
+    crate::extpin::pin_loaded();
+    Ok(out)
 }
 
 /// Lets a submenu that fills itself when it opens (Send to, Open with…) do so.
