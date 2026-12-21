@@ -2045,6 +2045,7 @@ pub fn route_ipc_shown(msg: String, cx: &mut App) -> bool {
         Some(crate::look::ipc::ToApp::LookClosed) => {
             crate::folder_view::QUICK_LOOK_OPEN.store(false, std::sync::atomic::Ordering::Relaxed);
             *LOOK_FOLLOWED.lock().unwrap() = None;
+            crate::quick_search::preview_closed(cx);
             return true;
         }
         Some(crate::look::ipc::ToApp::Step(forward)) => {
