@@ -48,9 +48,32 @@ fn now_ms() -> u64 {
 }
 
 /// Leaves the Explorer windows that appear in the next `d` alone: rustyfiles is opening Explorer itself (a place it hands back,
-/// "Open in File Explorer").
+/// "Open in File Explorer"). The moment is also written where the resident process can read it. The process that hands a shell
+/// place to Explorer ends at once and the window hook lives in the resident process. A signal held only in memory here never
+/// reaches that hook and Control Panel is veiled and given back behind the window in front (issue 4557).
 pub fn quiet_for(d: Duration) {
-    QUIET_UNTIL.store(now_ms() + d.as_millis() as u64, Ordering::Relaxed);
+    let until = now_ms() + d.as_millis() as u64;
+    QUIET_UNTIL.store(until, Ordering::Relaxed);
+    let _ = std::fs::write(quiet_log(), until.to_string());
+}
+
+/// Where the quiet moment is shared between the short lived process and the resident process.
+fn quiet_log() -> PathBuf {
+    std::env::temp_dir().join("rustyfiles-explorer-quiet.txt")
+}
+
+/// The quiet moment a shared note holds. Anything unreadable is no quiet at all.
+fn quiet_until_in(text: &str) -> u64 {
+    text.trim().parse().unwrap_or(0)
+}
+
+/// True while rustyfiles itself is opening Explorer. The shared note counts beside the memory of this process.
+fn quiet_now() -> bool {
+    let now = now_ms();
+    if now < QUIET_UNTIL.load(Ordering::Relaxed) {
+        return true;
+    }
+    std::fs::read_to_string(quiet_log()).is_ok_and(|text| now < quiet_until_in(&text))
 }
 
 /// Switches the taking over on or off. The first switch on starts the watching thread; `found` is called (on that thread) for
@@ -90,7 +113,7 @@ unsafe extern "system" fn on_show(_: HWINEVENTHOOK, _: u32, hwnd: HWND, id_objec
     if !SEEN.with(|s| s.borrow_mut().insert(key)) {
         return;
     }
-    if now_ms() < QUIET_UNTIL.load(Ordering::Relaxed) {
+    if quiet_now() {
         return;
     }
     // Out of sight at once, while it is read (issue 781: it was seen for about 750 ms before it closed). Made fully see-through,
@@ -225,6 +248,15 @@ pub fn args_for(c: &Caught) -> Vec<std::ffi::OsString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue 4557: the quiet moment crosses from the process that ends to the resident process through the shared note.
+    #[test]
+    fn the_shared_quiet_note_reads_back() {
+        assert_eq!(quiet_until_in("1797838378000"), 1797838378000);
+        assert_eq!(quiet_until_in(" 1797838378000\n"), 1797838378000);
+        assert_eq!(quiet_until_in(""), 0);
+        assert_eq!(quiet_until_in("soon"), 0);
+    }
 
     #[test]
     fn a_selected_item_of_the_folder_is_selected_and_anything_else_opens_the_folder() {
