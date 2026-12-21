@@ -53,6 +53,7 @@ static RESOLVED_CACHE: OnceLock<Mutex<HashMap<(String, String, u32), Option<Path
 /// [`DECODE_CACHE_LIMIT`] entries (matching `image_cache::SHARED_ICONS`).
 static DECODE_CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<RenderImage>>>>> = OnceLock::new();
 const DECODE_CACHE_LIMIT: usize = 512;
+const RESOLVED_CACHE_LIMIT: usize = 4096;
 const MAX_RASTER_SIDE: u32 = 8192;
 /// The installed-pack list is read at most once per directory change, not on every Settings render.
 static PACKS_CACHE: OnceLock<Mutex<Option<(Option<SystemTime>, Vec<String>)>>> = OnceLock::new();
@@ -538,15 +539,27 @@ pub fn image_names(cat: Category, ext: &str) -> Vec<&'static str> {
     }
 }
 
-/// Keep the resolved path once per pack, icon-name list and size: the file walk is the expensive part.
-fn cached_path(key: (String, String, u32), lookup: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
-    let cache = RESOLVED_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+fn cached_path_in(
+    cache: &Mutex<HashMap<(String, String, u32), Option<PathBuf>>>,
+    key: (String, String, u32),
+    lookup: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
     if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return hit.clone();
     }
     let found = lookup();
-    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, found.clone());
+    let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if map.len() >= RESOLVED_CACHE_LIMIT && !map.contains_key(&key) {
+        map.clear();
+    }
+    map.insert(key, found.clone());
     found
+}
+
+/// Keep the resolved path once per pack, icon-name list and size: the file walk is the expensive part.
+fn cached_path(key: (String, String, u32), lookup: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+    let cache = RESOLVED_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    cached_path_in(cache, key, lookup)
 }
 
 /// Icons used on the first paint of a folder, Home and the sidebar. Rasterizing them on a worker
@@ -959,6 +972,19 @@ mod tests {
         cache_decoded(&cache, "overflow".into(), None);
         assert_eq!(cache.lock().unwrap().len(), 1);
         assert!(cache.lock().unwrap().contains_key("overflow"));
+    }
+
+    #[test]
+    fn resolved_path_cache_is_bounded() {
+        let cache = Mutex::new(HashMap::new());
+        for i in 0..RESOLVED_CACHE_LIMIT {
+            cached_path_in(&cache, ("Pack".into(), format!("icon-{i}"), 32), || None);
+        }
+        assert_eq!(cache.lock().unwrap().len(), RESOLVED_CACHE_LIMIT);
+        let overflow = ("Pack".into(), "overflow".into(), 32);
+        cached_path_in(&cache, overflow.clone(), || Some(PathBuf::from("a.svg")));
+        assert_eq!(cache.lock().unwrap().len(), 1);
+        assert!(cache.lock().unwrap().contains_key(&overflow));
     }
 
     #[test]

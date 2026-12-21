@@ -383,6 +383,8 @@ fn arrivals() -> Vec<Recent> {
 /// that was written again has a new time and is read again.
 static LINK_TARGETS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, (std::time::SystemTime, Option<PathBuf>)>>> = std::sync::LazyLock::new(Default::default);
 
+const LINK_TARGETS_LIMIT: usize = 512;
+
 /// The target of `link` (written at `written`): the remembered one when the link has not been written since, else `read` asks the
 /// link and the answer, a missing one too, is remembered. Pure but for `read`.
 fn cached_target(
@@ -397,6 +399,9 @@ fn cached_target(
         return target.clone();
     }
     let target = read(link);
+    if cache.len() >= LINK_TARGETS_LIMIT && !cache.contains_key(link) {
+        cache.clear();
+    }
     cache.insert(link.to_path_buf(), (written, target.clone()));
     target
 }
@@ -425,6 +430,21 @@ mod link_cache_tests {
         assert_eq!(ask(&mut cache, t0 + Duration::from_secs(2), None), None);
         assert_eq!(ask(&mut cache, t0 + Duration::from_secs(2), Some(r"D:\z")), None, "a link that named nothing is not asked again either");
         assert_eq!(reads, 3);
+    }
+
+    #[test]
+    fn link_target_cache_is_bounded() {
+        let mut cache = Default::default();
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+        for i in 0..super::LINK_TARGETS_LIMIT {
+            let p = PathBuf::from(format!(r"C:\r\l{i}.lnk"));
+            cached_target(&mut cache, &p, t0, |_| None);
+        }
+        assert_eq!(cache.len(), super::LINK_TARGETS_LIMIT);
+        let overflow = PathBuf::from(r"C:\r\overflow.lnk");
+        cached_target(&mut cache, &overflow, t0, |_| Some(PathBuf::from(r"D:\x")));
+        assert_eq!(cache.len(), 1);
+        assert!(cache.contains_key(&overflow));
     }
 }
 

@@ -84,24 +84,47 @@ pub(crate) fn accepts_program(path: &Path) -> bool {
     path.extension().is_some_and(|e| ["exe", "com", "bat", "cmd", "lnk"].iter().any(|ext| e.eq_ignore_ascii_case(ext)))
 }
 
+const DROP_HANDLER_CACHE_LIMIT: usize = 1024;
+const DROP_HANDLER_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn takes_drops_in(
+    cache: &std::sync::Mutex<std::collections::HashMap<String, (bool, std::time::Instant)>>,
+    ext: String,
+    now: std::time::Instant,
+    query: impl FnOnce() -> bool,
+) -> bool {
+    {
+        let seen = cache.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(&(yes, at)) = seen.get(&ext)
+            && now.saturating_duration_since(at) < DROP_HANDLER_CACHE_TTL
+        {
+            return yes;
+        }
+    }
+    // Query the shell outside the mutex so slow drop-handler resolution never stalls other callers.
+    let yes = query();
+    let mut seen = cache.lock().unwrap_or_else(|p| p.into_inner());
+    if seen.len() >= DROP_HANDLER_CACHE_LIMIT && !seen.contains_key(&ext) {
+        seen.retain(|_, &mut (_, at)| now.saturating_duration_since(at) < DROP_HANDLER_CACHE_TTL);
+        if seen.len() >= DROP_HANDLER_CACHE_LIMIT {
+            seen.clear();
+        }
+    }
+    seen.insert(ext, (yes, now));
+    yes
+}
+
 /// Whether files dropped on `path` go to its type's drop handler, as Explorer gives them (a Python script runs with them, a zip takes
 /// them in; issue 865). Programs and shortcuts are not asked here: [`accepts_program`] starts them itself. Remembered per extension
 /// for a minute: every row of the list asks while it is drawn, and a type installed meanwhile is seen soon enough.
 pub(crate) fn takes_drops(path: &Path) -> bool {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
     static SEEN: OnceLock<Mutex<HashMap<String, (bool, Instant)>>> = OnceLock::new();
     let Some(ext) = path.extension().map(|e| e.to_string_lossy().to_lowercase()) else { return false };
-    let mut seen = SEEN.get_or_init(Default::default).lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(&(yes, at)) = seen.get(&ext)
-        && at.elapsed() < Duration::from_secs(60)
-    {
-        return yes;
-    }
-    let yes = rf_win::fileactions::has_drop_handler(path);
-    seen.insert(ext, (yes, Instant::now()));
-    yes
+    let cache = SEEN.get_or_init(Default::default);
+    takes_drops_in(cache, ext, Instant::now(), || rf_win::fileactions::has_drop_handler(path))
 }
 
 /// Starts an executable or a batch script, or returns the directory a shortcut points to.
@@ -292,5 +315,55 @@ mod tests {
                 Err(err) => panic!("could not clean up the batch test: {err}"),
             }
         }
+    }
+
+    #[test]
+    fn drop_handler_cache_releases_lock_and_evicts_expired_before_clearing() {
+        use super::{DROP_HANDLER_CACHE_LIMIT, DROP_HANDLER_CACHE_TTL, takes_drops_in};
+        use std::collections::HashMap;
+        use std::sync::Mutex;
+        use std::time::{Duration, Instant};
+
+        let cache = Mutex::new(HashMap::new());
+        let base = Instant::now();
+        let mut unlocked_during_query = false;
+        assert!(takes_drops_in(&cache, "py".into(), base, || {
+            unlocked_during_query = cache.try_lock().is_ok();
+            true
+        }));
+        assert!(unlocked_during_query, "shell drop-handler query must run without holding SEEN mutex");
+
+        // Cache hit within TTL does not query again.
+        let mut called = false;
+        assert!(takes_drops_in(&cache, "py".into(), base + Duration::from_secs(10), || {
+            called = true;
+            false
+        }));
+        assert!(!called);
+
+        // Fill to cap: half old (expired at t1), half fresh. Overflow should drop only expired entries.
+        let t1 = base + DROP_HANDLER_CACHE_TTL + Duration::from_secs(1);
+        {
+            let mut m = cache.lock().unwrap();
+            m.clear();
+            for i in 0..DROP_HANDLER_CACHE_LIMIT {
+                let at = if i < DROP_HANDLER_CACHE_LIMIT / 2 { base } else { t1 };
+                m.insert(format!("e{i}"), (false, at));
+            }
+        }
+        assert!(takes_drops_in(&cache, "fresh_new".into(), t1, || true));
+        assert_eq!(cache.lock().unwrap().len(), DROP_HANDLER_CACHE_LIMIT / 2 + 1);
+
+        // When every entry is still fresh at the cap, overflow clears the cache before inserting.
+        {
+            let mut m = cache.lock().unwrap();
+            m.clear();
+            for i in 0..DROP_HANDLER_CACHE_LIMIT {
+                m.insert(format!("f{i}"), (false, t1));
+            }
+        }
+        assert!(takes_drops_in(&cache, "overflow".into(), t1, || true));
+        assert_eq!(cache.lock().unwrap().len(), 1);
+        assert!(cache.lock().unwrap().contains_key("overflow"));
     }
 }

@@ -47,18 +47,33 @@ pub enum Kind {
 /// WHY (issue 307): thumbnails were asked for a fixed list of types only (pictures, videos, PDFs and a few more), so a type that a
 /// thumbnail extension such as SageThumbs 2K draws (`.pcraft`, `.swf`, a sound file's cover) stayed an icon here while Explorer
 /// showed its picture.
+const EXT_CACHE_LIMIT: usize = 2048;
+
+fn cached_ext_flag(
+    cache: &Mutex<Option<std::collections::HashMap<String, bool>>>,
+    ext: &str,
+    query: impl FnOnce(&str) -> bool,
+) -> bool {
+    if let Some(&known) = cache.lock().get_or_insert_with(Default::default).get(ext) {
+        return known;
+    }
+    // (asked outside the lock: two threads may both ask about a new extension, and both get the same answer)
+    let found = query(ext);
+    let mut guard = cache.lock();
+    let map = guard.get_or_insert_with(Default::default);
+    if map.len() >= EXT_CACHE_LIMIT && !map.contains_key(ext) {
+        map.clear();
+    }
+    map.insert(ext.to_string(), found);
+    found
+}
+
 pub fn has_provider(ext: &str) -> bool {
     static KNOWN: Mutex<Option<std::collections::HashMap<String, bool>>> = Mutex::new(None);
     if ext.is_empty() || ext.len() > 32 || !ext.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '+' | '~')) {
         return false;
     }
-    if let Some(&known) = KNOWN.lock().get_or_insert_with(Default::default).get(ext) {
-        return known;
-    }
-    // (asked outside the lock: two threads may both ask about a new extension, and both get the same answer)
-    let found = provider_of(ext).is_some_and(|p| Some(&p) != none_provider().as_ref());
-    KNOWN.lock().get_or_insert_with(Default::default).insert(ext.to_string(), found);
-    found
+    cached_ext_flag(&KNOWN, ext, |ext| provider_of(ext).is_some_and(|p| Some(&p) != none_provider().as_ref()))
 }
 
 /// What the shell answers for an extension nobody registered: a provider that stands for every file there is (should one exist)
@@ -93,17 +108,14 @@ fn provider_of(ext: &str) -> Option<String> {
 fn foreign_picture_provider(ext: &str) -> bool {
     static KNOWN: Mutex<Option<std::collections::HashMap<String, bool>>> = Mutex::new(None);
     let ext = ext.to_ascii_lowercase();
-    if let Some(&known) = KNOWN.lock().get_or_insert_with(Default::default).get(&ext) {
-        return known;
-    }
-    let found = provider_of(&ext).is_some_and(|clsid| {
-        use windows::Win32::System::Registry::HKEY_CLASSES_ROOT;
-        let dll = crate::bench::reg_string(HKEY_CLASSES_ROOT, &format!("CLSID\\{clsid}\\InprocServer32"), "");
-        let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
-        dll.is_some_and(|d| dll_is_outside_windows(&d, &windir))
-    });
-    KNOWN.lock().get_or_insert_with(Default::default).insert(ext, found);
-    found
+    cached_ext_flag(&KNOWN, &ext, |ext| {
+        provider_of(ext).is_some_and(|clsid| {
+            use windows::Win32::System::Registry::HKEY_CLASSES_ROOT;
+            let dll = crate::bench::reg_string(HKEY_CLASSES_ROOT, &format!("CLSID\\{clsid}\\InprocServer32"), "");
+            let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+            dll.is_some_and(|d| dll_is_outside_windows(&d, &windir))
+        })
+    })
 }
 
 /// Whether a provider's `InprocServer32` value names a DLL outside the Windows folder. A bare file name (`thumbcache.dll`) is looked
@@ -562,13 +574,7 @@ fn registered_per_file_icon(ext: &str) -> bool {
     if ext.is_empty() || ext.len() > 32 || !ext.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '+' | '~')) {
         return false;
     }
-    if let Some(&known) = KNOWN.lock().get_or_insert_with(Default::default).get(ext) {
-        return known;
-    }
-    // (asked outside the lock, as `has_provider` does)
-    let found = icon_registration(ext);
-    KNOWN.lock().get_or_insert_with(Default::default).insert(ext.to_string(), found);
-    found
+    cached_ext_flag(&KNOWN, ext, icon_registration)
 }
 
 /// Whether the text of a `DefaultIcon` value says that the icon is in the file itself: `%1`, with or without quotes or an icon index.
@@ -1124,6 +1130,32 @@ mod tests {
         for ext in ["mp3", "m4a", "opus", "flac", "wav", "ttf", "otf", "txt", "exe", "lnk", "url", "zip", "msi", "html", "svg", "docx", "swf", "pcraft"] {
             println!("{ext}: {:?}", super::provider_of(ext).filter(|p| Some(p) != super::none_provider().as_ref()));
         }
+    }
+
+    #[test]
+    fn ext_flag_cache_is_bounded_and_queries_outside_lock() {
+        let cache = Mutex::new(None);
+        let mut unlocked = false;
+        assert!(cached_ext_flag(&cache, "ext0", |_| {
+            unlocked = cache.try_lock().is_some();
+            true
+        }));
+        assert!(unlocked, "extension lookup must run without holding KNOWN lock");
+        let mut called = false;
+        assert!(cached_ext_flag(&cache, "ext0", |_| {
+            called = true;
+            false
+        }));
+        assert!(!called);
+        for i in 1..EXT_CACHE_LIMIT {
+            assert!(!cached_ext_flag(&cache, &format!("ext{i}"), |_| false));
+        }
+        assert_eq!(cache.lock().as_ref().unwrap().len(), EXT_CACHE_LIMIT);
+        assert!(cached_ext_flag(&cache, "overflow", |_| true));
+        let guard = cache.lock();
+        let map = guard.as_ref().unwrap();
+        assert_eq!(map.len(), 1);
+        assert_eq!(map.get("overflow"), Some(&true));
     }
 
     use super::*;
