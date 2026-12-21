@@ -220,6 +220,24 @@ fn mark_folder_check_busy(key: &FolderCheckKey) -> bool {
     map.insert(key.clone())
 }
 
+/// Records the result of a background check in `done_cell` and clears `key` from `busy_cell` before any view notification,
+/// so closing a tab while the check is running never leaks `key` in the busy set or drops the completed work.
+fn finish_cached_check<K: Eq + Hash + Clone, V>(
+    done_cell: &OnceLock<Mutex<HashMap<K, V>>>,
+    busy_cell: &OnceLock<Mutex<HashSet<K>>>,
+    key: K,
+    value: V,
+) {
+    {
+        let mut done = done_cell.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner());
+        if done.len() >= FOLDER_CHECK_LIMIT {
+            done.clear();
+        }
+        done.insert(key.clone(), value);
+    }
+    busy_cell.get_or_init(|| Mutex::new(HashSet::new())).lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+}
+
 /// The icons of customised folders are asked for again: a folder's icon was changed in our Properties, or the user refreshed (F5).
 ///
 /// WHY (issue 65: "anything changed does not get reflected in the treeview or fileview"): such an icon is kept under the folder's
@@ -602,25 +620,17 @@ impl ImageCache {
         let generation = FOLDER_ICON_GEN.load(std::sync::atomic::Ordering::Relaxed);
         let key = (path.to_path_buf(), generation);
         let done = done_cell.get_or_init(|| Mutex::new(HashMap::new()));
-        if let Some(found) = done.lock().unwrap().get(&key) {
+        if let Some(found) = done.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             return *found;
         }
         let busy = busy_cell.get_or_init(|| Mutex::new(HashSet::new()));
-        if busy.lock().unwrap().insert(key.clone()) {
+        if busy.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone()) {
             let folder = key.0.clone();
             let task = cx.background_spawn(async move { check(&folder) });
             cx.spawn(async move |this, cx| {
                 let found = task.await;
-                let _ = this.update(cx, |_, cx| {
-                    let mut done = done_cell.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
-                    if done.len() >= FOLDER_CHECK_LIMIT {
-                        done.clear();
-                    }
-                    done.insert(key.clone(), found);
-                    drop(done);
-                    busy_cell.get_or_init(|| Mutex::new(HashSet::new())).lock().unwrap().remove(&key);
-                    cx.notify();
-                });
+                finish_cached_check(done_cell, busy_cell, key, found);
+                let _ = this.update(cx, |_, cx| cx.notify());
             })
             .detach();
         }
@@ -637,12 +647,12 @@ impl ImageCache {
         let path = dir.join(&*e.name);
         let key: TsCheckKey = (path.clone(), e.modified_ms, e.size);
         let done = TS_CHECK_DONE.get_or_init(|| Mutex::new(HashMap::new()));
-        if let Some(&is_video) = done.lock().unwrap().get(&key) {
+        if let Some(&is_video) = done.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             return if is_video { crate::icons::Category::Video } else { crate::icons::Category::Code };
         }
         let busy = TS_CHECK_BUSY.get_or_init(|| Mutex::new(HashSet::new()));
         let insert = {
-            let mut b = busy.lock().unwrap();
+            let mut b = busy.lock().unwrap_or_else(|e| e.into_inner());
             if b.len() >= FOLDER_CHECK_LIMIT {
                 b.clear();
             }
@@ -651,19 +661,10 @@ impl ImageCache {
         if insert {
             let check_path = path;
             let task = cx.background_spawn(async move { crate::video_thumb::is_video_file(&check_path) });
-            let busy_key = key.clone();
             cx.spawn(async move |this, cx| {
                 let is_video = task.await;
-                let _ = this.update(cx, |_, cx| {
-                    let done = TS_CHECK_DONE.get_or_init(|| Mutex::new(HashMap::new()));
-                    let mut map = done.lock().unwrap();
-                    if map.len() >= FOLDER_CHECK_LIMIT {
-                        map.clear();
-                    }
-                    map.insert(key, is_video);
-                    TS_CHECK_BUSY.get_or_init(|| Mutex::new(HashSet::new())).lock().unwrap().remove(&busy_key);
-                    cx.notify();
-                });
+                finish_cached_check(&TS_CHECK_DONE, &TS_CHECK_BUSY, key, is_video);
+                let _ = this.update(cx, |_, cx| cx.notify());
             })
             .detach();
         }
@@ -1421,5 +1422,27 @@ mod tests {
             assert_eq!(folder_icon_shows_on_pin(&root), want, "{fields}");
         }
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn finish_cached_check_clears_busy_and_keeps_result_without_view() {
+        use std::collections::{HashMap, HashSet};
+        use std::sync::{Mutex, OnceLock};
+
+        let done: OnceLock<Mutex<HashMap<u32, bool>>> = OnceLock::new();
+        let busy: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
+
+        busy.get_or_init(|| Mutex::new(HashSet::new())).lock().unwrap().insert(42);
+        super::finish_cached_check(&done, &busy, 42, true);
+        assert!(busy.get().unwrap().lock().unwrap().is_empty(), "key must not leak in busy set");
+        assert_eq!(done.get().unwrap().lock().unwrap().get(&42), Some(&true));
+
+        // Respects FOLDER_CHECK_LIMIT and clears busy even when done rolls over.
+        for i in 0..=super::FOLDER_CHECK_LIMIT as u32 {
+            busy.get().unwrap().lock().unwrap().insert(i);
+            super::finish_cached_check(&done, &busy, i, i % 2 == 0);
+        }
+        assert!(busy.get().unwrap().lock().unwrap().is_empty());
+        assert_eq!(done.get().unwrap().lock().unwrap().len(), 1);
     }
 }
