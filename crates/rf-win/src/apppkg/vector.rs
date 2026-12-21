@@ -441,12 +441,24 @@ fn rect_el(r: Rect, p: &Paint, rx: f32) -> String {
     format!(r#"<rect x="{}" y="{}" width="{}" height="{}" rx="{rx}"{}/>"#, r.x, r.y, r.w, r.h, p.attrs("fill", 1.0))
 }
 
+const MAX_LAYER_SIDE: u32 = 8192;
+const MAX_LAYER_ALLOC: u64 = 64 * 1024 * 1024;
+
 /// A PNG / WebP layer, stretched to `r` (WebP turned into PNG for the renderer).
 fn image_el(bytes: &[u8], r: Rect) -> Option<String> {
     let png = if bytes.starts_with(b"\x89PNG") {
         bytes.to_vec()
     } else {
-        let img = image::load_from_memory(bytes).ok()?;
+        let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(MAX_LAYER_SIDE);
+        limits.max_image_height = Some(MAX_LAYER_SIDE);
+        limits.max_alloc = Some(MAX_LAYER_ALLOC);
+        reader.limits(limits);
+        let img = reader.decode().ok()?;
+        if img.width() == 0 || img.height() == 0 {
+            return None;
+        }
         let mut out = std::io::Cursor::new(Vec::new());
         img.write_to(&mut out, image::ImageFormat::Png).ok()?;
         out.into_inner()
@@ -562,5 +574,19 @@ mod tests {
         let img = image::load_from_memory(&png).unwrap().into_rgba8();
         assert_eq!(img.get_pixel(24, 24).0, [0, 0, 255, 255]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn oversized_image_layer_is_refused() {
+        let mut bmp = [0u8; 54];
+        bmp[0..2].copy_from_slice(b"BM");
+        bmp[2..6].copy_from_slice(&54u32.to_le_bytes());
+        bmp[10..14].copy_from_slice(&54u32.to_le_bytes());
+        bmp[14..18].copy_from_slice(&40u32.to_le_bytes());
+        bmp[18..22].copy_from_slice(&((MAX_LAYER_SIDE + 1) as i32).to_le_bytes());
+        bmp[22..26].copy_from_slice(&1i32.to_le_bytes());
+        bmp[26..28].copy_from_slice(&1u16.to_le_bytes());
+        bmp[28..30].copy_from_slice(&32u16.to_le_bytes());
+        assert!(image_el(&bmp, Rect { x: 0.0, y: 0.0, w: 48.0, h: 48.0 }).is_none());
     }
 }

@@ -273,9 +273,32 @@ fn from_file(p: &Path, index: i32, need: u32) -> Option<(Bgra, Used)> {
     }
 }
 
+const MAX_ICON_SIDE: u32 = 8192;
+const MAX_ICON_ALLOC: u64 = 64 * 1024 * 1024;
+
+fn icon_limits() -> image::Limits {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_ICON_SIDE);
+    limits.max_image_height = Some(MAX_ICON_SIDE);
+    limits.max_alloc = Some(MAX_ICON_ALLOC);
+    limits
+}
+
+fn decode_png_limited(bytes: &[u8]) -> Option<image::DynamicImage> {
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
+    reader.limits(icon_limits());
+    let img = reader.decode().ok()?;
+    (img.width() > 0 && img.height() > 0).then_some(img)
+}
+
 fn ico_file(p: &Path) -> Option<Bgra> {
     // (the decoder takes the biggest frame of the file)
-    let img = image::ImageReader::open(p).ok()?.with_guessed_format().ok()?.decode().ok()?;
+    let mut reader = image::ImageReader::open(p).ok()?.with_guessed_format().ok()?;
+    reader.limits(icon_limits());
+    let img = reader.decode().ok()?;
+    if img.width() == 0 || img.height() == 0 {
+        return None;
+    }
     Some(rgba_to_bgra(img.to_rgba8()))
 }
 
@@ -460,7 +483,7 @@ fn program_frame(p: &Path, index: i32, need: u32) -> Option<Bgra> {
 /// A frame as stored in an `RT_ICON` resource: a PNG (the 256 px frames of recent programs) or a DIB with its mask.
 fn decode_frame(bytes: &[u8], side: u32) -> Option<Bgra> {
     if bytes.starts_with(b"\x89PNG") {
-        let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?;
+        let img = decode_png_limited(bytes)?;
         return Some(rgba_to_bgra(img.to_rgba8()));
     }
     unsafe {
@@ -580,7 +603,7 @@ pub fn package_logo(aumid: &str, need: u32) -> Option<PackageLogo> {
         let pool: Vec<AssetVariant> = left.iter().map(|&i| variants[i].clone()).collect();
         let pick = left[iconpick::choose_asset(&pool, need)?];
         let (path, variant) = &found.files[pick];
-        if let Some(img) = std::fs::read(path).ok().and_then(|b| image::load_from_memory_with_format(&b, image::ImageFormat::Png).ok()) {
+        if let Some(img) = std::fs::read(path).ok().and_then(|b| decode_png_limited(&b)) {
             return Some(PackageLogo { bgra: rgba_to_bgra(img.to_rgba8()), variant: variant.clone() });
         }
         left.retain(|&i| i != pick);
@@ -606,7 +629,7 @@ pub fn package_unplated_file(family: &str, relative: &str, px: u32) -> Option<Bg
         .collect();
     let variants: Vec<AssetVariant> = files.iter().map(|(_, v)| v.clone()).collect();
     let (path, _) = &files[iconpick::choose_asset(&variants, px)?];
-    let img = image::load_from_memory_with_format(&std::fs::read(path).ok()?, image::ImageFormat::Png).ok()?;
+    let img = decode_png_limited(&std::fs::read(path).ok()?)?;
     Some(super::resample::square(&rgba_to_bgra(img.to_rgba8()), px))
 }
 
@@ -887,5 +910,46 @@ mod tests {
         assert!(package_dir("No.Such.Package_0000000000000").is_none());
         assert!(package_logo("No.Such.Package_0000000000000!App", 69).is_none());
         assert!(package_assets("not a package id").is_none());
+    }
+
+    #[test]
+    fn oversized_icon_decodes_are_refused() {
+        // Minimal PNG with a valid IHDR CRC claiming (MAX_ICON_SIDE + 1) x 1.
+        fn png_crc(data: &[u8]) -> u32 {
+            let mut c = 0xFFFF_FFFFu32;
+            for &b in data {
+                c ^= b as u32;
+                for _ in 0..8 {
+                    c = if (c & 1) != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+                }
+            }
+            !c
+        }
+        let mut ihdr = Vec::with_capacity(17);
+        ihdr.extend_from_slice(b"IHDR");
+        ihdr.extend_from_slice(&(MAX_ICON_SIDE + 1).to_be_bytes());
+        ihdr.extend_from_slice(&1u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(&ihdr);
+        png.extend_from_slice(&png_crc(&ihdr).to_be_bytes());
+        assert!(decode_png_limited(&png).is_none());
+        assert!(decode_frame(&png, 256).is_none());
+
+        let mut bmp = [0u8; 54];
+        bmp[0..2].copy_from_slice(b"BM");
+        bmp[2..6].copy_from_slice(&54u32.to_le_bytes());
+        bmp[10..14].copy_from_slice(&54u32.to_le_bytes());
+        bmp[14..18].copy_from_slice(&40u32.to_le_bytes());
+        bmp[18..22].copy_from_slice(&((MAX_ICON_SIDE + 1) as i32).to_le_bytes());
+        bmp[22..26].copy_from_slice(&1i32.to_le_bytes());
+        bmp[26..28].copy_from_slice(&1u16.to_le_bytes());
+        bmp[28..30].copy_from_slice(&32u16.to_le_bytes());
+        let p = std::env::temp_dir().join(format!("rf-oversized-icon-{}.ico", std::process::id()));
+        std::fs::write(&p, bmp).unwrap();
+        let res = ico_file(&p);
+        let _ = std::fs::remove_file(&p);
+        assert!(res.is_none());
     }
 }

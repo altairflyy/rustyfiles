@@ -233,10 +233,24 @@ fn read_at(img: &Bgra, scale: f32) -> Result<Text, OcrError> {
     Ok(Text { lines, spaced })
 }
 
+const MAX_OCR_SIDE: u32 = 16384;
+const MAX_OCR_ALLOC: u64 = 256 * 1024 * 1024;
+
 /// [`recognize`] for an encoded picture (a PNG from the clipboard or a snip).
 pub fn recognize_encoded(bytes: &[u8]) -> Result<Text, OcrError> {
-    let img = image::load_from_memory(bytes).map_err(|e| OcrError::Failed(e.to_string()))?.into_rgba8();
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| OcrError::Failed(e.to_string()))?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_OCR_SIDE);
+    limits.max_image_height = Some(MAX_OCR_SIDE);
+    limits.max_alloc = Some(MAX_OCR_ALLOC);
+    reader.limits(limits);
+    let img = reader.decode().map_err(|e| OcrError::Failed(e.to_string()))?.into_rgba8();
     let (width, height) = img.dimensions();
+    if width == 0 || height == 0 {
+        return Err(OcrError::Failed("empty image".into()));
+    }
     let mut data = img.into_raw();
     for px in data.chunks_exact_mut(4) {
         px.swap(0, 2);
@@ -372,5 +386,19 @@ mod tests {
         // the boxes are on the picture that was given, not on the larger one that was read
         let first = &text.lines[0][0];
         assert!(first.x >= 8.0 && first.x <= 16.0 && first.y >= 2.0 && first.y <= 15.0, "{first:?}");
+    }
+
+    #[test]
+    fn oversized_encoded_image_is_refused() {
+        let mut bmp = [0u8; 54];
+        bmp[0..2].copy_from_slice(b"BM");
+        bmp[2..6].copy_from_slice(&54u32.to_le_bytes());
+        bmp[10..14].copy_from_slice(&54u32.to_le_bytes());
+        bmp[14..18].copy_from_slice(&40u32.to_le_bytes());
+        bmp[18..22].copy_from_slice(&((MAX_OCR_SIDE + 1) as i32).to_le_bytes());
+        bmp[22..26].copy_from_slice(&1i32.to_le_bytes());
+        bmp[26..28].copy_from_slice(&1u16.to_le_bytes());
+        bmp[28..30].copy_from_slice(&32u16.to_le_bytes());
+        assert!(matches!(recognize_encoded(&bmp), Err(OcrError::Failed(_))));
     }
 }

@@ -352,9 +352,21 @@ fn scaled_files(path: &Path, px: u32) -> Vec<PathBuf> {
     out
 }
 
+const MAX_PROFILE_ICON_SIDE: u32 = 8192;
+const MAX_PROFILE_ICON_ALLOC: u64 = 64 * 1024 * 1024;
+
 fn picture_file(path: &Path, px: u32) -> Option<Bgra> {
-    let img = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?.to_rgba8();
+    let mut reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_PROFILE_ICON_SIDE);
+    limits.max_image_height = Some(MAX_PROFILE_ICON_SIDE);
+    limits.max_alloc = Some(MAX_PROFILE_ICON_ALLOC);
+    reader.limits(limits);
+    let img = reader.decode().ok()?.to_rgba8();
     let (width, height) = img.dimensions();
+    if width == 0 || height == 0 {
+        return None;
+    }
     let mut data = img.into_raw();
     data.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p.swap(0, 2));
     Some(crate::dock::resample::square(&Bgra { width, height, data }, px))
@@ -462,5 +474,23 @@ mod tests {
         assert_eq!(generated_icon(&raw("Developer Command Prompt for VS 18", "Windows.Terminal.VisualStudio")), Some("ms-appx:///ProfileIcons/vs-cmd.png"));
         assert_eq!(generated_icon(&raw("PowerShell 7 Preview", "Windows.Terminal.PowershellCore")), Some("ms-appx:///ProfileIcons/pwsh-preview.png"));
         assert_eq!(generated_icon(&raw("Git Bash", "Git")), None);
+    }
+
+    #[test]
+    fn oversized_profile_picture_is_refused() {
+        let mut bmp = [0u8; 54];
+        bmp[0..2].copy_from_slice(b"BM");
+        bmp[2..6].copy_from_slice(&54u32.to_le_bytes());
+        bmp[10..14].copy_from_slice(&54u32.to_le_bytes());
+        bmp[14..18].copy_from_slice(&40u32.to_le_bytes());
+        bmp[18..22].copy_from_slice(&((MAX_PROFILE_ICON_SIDE + 1) as i32).to_le_bytes());
+        bmp[22..26].copy_from_slice(&1i32.to_le_bytes());
+        bmp[26..28].copy_from_slice(&1u16.to_le_bytes());
+        bmp[28..30].copy_from_slice(&32u16.to_le_bytes());
+        let p = std::env::temp_dir().join(format!("rf-oversized-wt-{}.bmp", std::process::id()));
+        std::fs::write(&p, bmp).unwrap();
+        let res = picture_file(&p, 32);
+        let _ = std::fs::remove_file(&p);
+        assert!(res.is_none());
     }
 }
