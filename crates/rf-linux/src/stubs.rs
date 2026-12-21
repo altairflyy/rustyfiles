@@ -218,6 +218,7 @@ pub mod ctxmenu {
         Custom(u32),
         OpenLocation(PathBuf),
         NewFolder,
+        NewFile(PathBuf),
     }
 
     #[derive(Clone)]
