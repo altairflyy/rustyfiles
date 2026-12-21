@@ -9679,7 +9679,14 @@ impl FolderView {
     /// The Details columns shown here: the folder's own when it was given some in it (Settings › Layout › the same layout in all
     /// folders off; issue 755), else those of Settings.
     pub(crate) fn col_prefs<'a>(&'a self, cx: &'a App) -> &'a crate::settings::ColumnPrefs {
-        self.own_cols.as_ref().unwrap_or(&cx.global::<crate::settings::Settings>().columns)
+        let s = cx.global::<crate::settings::Settings>();
+        // with one layout everywhere a tab that was open before that was switched on still held its folder's own columns: a column
+        // moved there changed Settings' layout, which this tab never drew (Discord, 2026-12-21: "with multiple tabs open it doesn't
+        // follow")
+        if s.sync_layout {
+            return &s.columns;
+        }
+        self.own_cols.as_ref().unwrap_or(&s.columns)
     }
 
     /// Settings changed which columns are on. A folder that only resized its columns follows it at once (issue 4053).
