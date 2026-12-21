@@ -3482,10 +3482,17 @@ impl Workspace {
         // a file to be shown selected, asked for by another program: one pane, if so set (discussion 1244: "the same folder open on
         // both sides makes it harder to spot the selection")
         self.single_pane_once = select.is_some() && cx.global::<crate::settings::Settings>().reveal_single_pane;
+        let before = self.tabs.len();
         self.open_tab(loc, window, cx);
         self.single_pane_once = false;
         if let Some(name) = select {
-            self.active_tab().update(cx, |v, _| v.set_reselect(name));
+            if self.tabs.len() > before {
+                self.active_tab().update(cx, |v, _| v.set_reselect(name));
+            } else {
+                // the folder's open tab was reused (Settings > Tabs, issue 4533): it is listed already, so no listing to come would
+                // apply a pending selection; it is selected now (or once the tab's own listing still running ends)
+                self.active_tab().update(cx, |v, cx| v.select_now(name, cx));
+            }
         }
     }
 
