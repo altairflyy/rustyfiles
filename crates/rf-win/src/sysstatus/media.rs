@@ -236,9 +236,20 @@ pub fn rgba_to_bgra(px: &mut [u8]) {
 }
 
 /// Decodes a picture file's bytes to a square `size` x `size` BGRA bitmap (cut to the middle, not stretched). `None` for bytes that
-/// are no picture.
+/// are no picture or exceed decoder limits.
 pub fn decode_artwork(bytes: &[u8], size: u32, id: u64) -> Option<Artwork> {
-    let img = image::load_from_memory(bytes).ok()?;
+    if size == 0 {
+        return None;
+    }
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    reader.limits(limits);
+    let img = reader.decode().ok()?;
+    if img.width() == 0 || img.height() == 0 {
+        return None;
+    }
     let fitted = img.resize_to_fill(size, size, image::imageops::FilterType::Triangle);
     let mut rgba = fitted.to_rgba8().into_raw();
     rgba_to_bgra(&mut rgba);
@@ -600,6 +611,17 @@ mod tests {
         assert_eq!(&a.bgra[0..4], &[0, 0, 255, 255]);
         assert!(decode_artwork(b"not a picture", 8, 1).is_none());
         assert!(decode_artwork(&[], 8, 1).is_none());
+        // Oversized BMP header (9000x1): rejected by decoder limits.
+        let mut bmp = [0u8; 54];
+        bmp[0..2].copy_from_slice(b"BM");
+        bmp[2..6].copy_from_slice(&54u32.to_le_bytes());
+        bmp[10..14].copy_from_slice(&54u32.to_le_bytes());
+        bmp[14..18].copy_from_slice(&40u32.to_le_bytes());
+        bmp[18..22].copy_from_slice(&9000i32.to_le_bytes());
+        bmp[22..26].copy_from_slice(&1i32.to_le_bytes());
+        bmp[26..28].copy_from_slice(&1u16.to_le_bytes());
+        bmp[28..30].copy_from_slice(&32u16.to_le_bytes());
+        assert!(decode_artwork(&bmp, 8, 1).is_none());
     }
 
     fn key(app: &str, title: &str) -> ArtKey {
