@@ -273,21 +273,21 @@ static PENDING: Mutex<Option<UpdateInfo>> = Mutex::new(None);
 static AVAILABLE: Mutex<Option<AvailableUpdate>> = Mutex::new(None);
 
 pub fn state() -> State {
-    STATE.lock().unwrap().clone().unwrap_or(State::Idle)
+    STATE.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or(State::Idle)
 }
 
 fn set(s: State) {
     if matches!(s, State::Ready(_)) && !matches!(state(), State::Ready(_)) {
-        *READY_SINCE.lock().unwrap() = Some(std::time::Instant::now());
+        *READY_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
     }
-    *STATE.lock().unwrap() = Some(s);
+    *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
 }
 
 static READY_SINCE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
 /// When the downloaded update became ready (the Status Center button pulses for a few seconds).
 pub fn ready_since() -> Option<std::time::Instant> {
-    *READY_SINCE.lock().unwrap()
+    *READY_SINCE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// A check or download is running (the About page redraws while this is true).
@@ -942,7 +942,7 @@ fn fetch(um: &UpdateManager, info: UpdateInfo, origin: Option<RepoOrigin>) {
     let _ = progress.join();
     match result {
         Ok(()) => {
-            *PENDING.lock().unwrap() = Some(info);
+            *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(info);
             *STATE_ORIGIN.lock().unwrap_or_else(|p| p.into_inner()) = origin;
             set(State::Ready(v.clone()));
             learn_importance(&v, origin);
@@ -1023,7 +1023,7 @@ pub fn restart_to_update() {
         return;
     }
     let Some(um) = manager() else { return };
-    let pending = PENDING.lock().unwrap().clone();
+    let pending = PENDING.lock().unwrap_or_else(|e| e.into_inner()).clone();
     rf_win::single_instance::send_to(&crate::look::ipc::app_name(), &crate::look::ipc::Msg::Quit.encode());
     std::thread::sleep(Duration::from_millis(300));
     // the dock is its own process and holds the exe open too; the new version's start brings it back

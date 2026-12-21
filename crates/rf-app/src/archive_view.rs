@@ -101,7 +101,7 @@ static PASSWORDS: Mutex<Option<HashMap<PathBuf, String>>> = Mutex::new(None);
 
 pub fn set_password(archive: &Path, pw: Option<String>) {
     {
-        let mut g = PASSWORDS.lock().unwrap();
+        let mut g = PASSWORDS.lock().unwrap_or_else(|e| e.into_inner());
         let m = g.get_or_insert_with(HashMap::new);
         match pw {
             Some(p) => {
@@ -113,20 +113,20 @@ pub fn set_password(archive: &Path, pw: Option<String>) {
         }
     }
     // a listing made without the password may be incomplete (7z hides even names)
-    if let Some(c) = LISTINGS.lock().unwrap().as_mut() {
+    if let Some(c) = LISTINGS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         c.remove(archive);
     }
 }
 
 pub fn options(archive: &Path) -> rf_archive::Options {
-    let direct = PASSWORDS.lock().unwrap().as_ref().and_then(|m| m.get(archive).cloned());
+    let direct = PASSWORDS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(archive).cloned());
     // the copy of an archive inside another archive (issue 2973) also answers to the password
     // remembered for its place inside the outer archive: the extract menu asks by that place
     let password = direct.or_else(|| {
-        let member = NESTED_COPIES.lock().unwrap().as_ref().and_then(|m| {
+        let member = NESTED_COPIES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| {
             m.iter().find(|(_, real)| real.as_path() == archive).map(|((outer, _, inner), _)| outer.join(inner))
         })?;
-        PASSWORDS.lock().unwrap().as_ref().and_then(|m| m.get(&member).cloned())
+        PASSWORDS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&member).cloned())
     });
     rf_archive::Options { password, ..Default::default() }
 }
@@ -162,14 +162,14 @@ pub fn password_gate(archive: &Path) -> Option<bool> {
 fn needs_password_kept(archive: &Path) -> bool {
     let stamp = archive_stamp(archive);
     if let Some(stamp) = stamp
-        && let Some(&(kept, needs)) = PROBES.lock().unwrap().as_ref().and_then(|c| c.get(archive))
+        && let Some(&(kept, needs)) = PROBES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|c| c.get(archive))
         && kept == stamp
     {
         return needs;
     }
     let Ok(b) = rf_archive::needs_password(archive) else { return false };
     if let Some(stamp) = stamp {
-        let mut g = PROBES.lock().unwrap();
+        let mut g = PROBES.lock().unwrap_or_else(|e| e.into_inner());
         let c = g.get_or_insert_with(HashMap::new);
         if c.len() > 32 {
             c.clear();
@@ -196,7 +196,7 @@ pub fn needs_password_now(archive: &Path) -> bool {
 static WRITING: Mutex<Option<HashMap<PathBuf, usize>>> = Mutex::new(None);
 
 fn writing(archive: &Path, on: bool) {
-    let mut g = WRITING.lock().unwrap();
+    let mut g = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     let m = g.get_or_insert_with(HashMap::new);
     if on {
         *m.entry(archive.to_path_buf()).or_insert(0) += 1;
@@ -210,7 +210,7 @@ fn writing(archive: &Path, on: bool) {
 
 /// Whether one of our operations is writing `archive` (the folder view's watcher asks before it reads a change notice as a change).
 pub fn is_writing(archive: &Path) -> bool {
-    WRITING.lock().unwrap().as_ref().is_some_and(|m| m.contains_key(archive))
+    WRITING.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|m| m.contains_key(archive))
 }
 
 /// The end of an operation that rewrote `archive`, on the UI thread and however it ended (a cancelled rewrite has changed some of
@@ -440,7 +440,7 @@ fn archive_stamp(p: &Path) -> Option<SystemTime> {
 fn listing(archive: &Path) -> anyhow::Result<Listing> {
     let stamp = archive_stamp(archive);
     if let Some(stamp) = stamp {
-        let g = LISTINGS.lock().unwrap();
+        let g = LISTINGS.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((kept, l)) = g.as_ref().and_then(|c| c.get(archive))
             && *kept == stamp
         {
@@ -449,7 +449,7 @@ fn listing(archive: &Path) -> anyhow::Result<Listing> {
     }
     let l: Listing = Arc::new(rf_archive::list_with(archive, &options(archive))?);
     if let Some(stamp) = stamp {
-        let mut g = LISTINGS.lock().unwrap();
+        let mut g = LISTINGS.lock().unwrap_or_else(|e| e.into_inner());
         let c = g.get_or_insert_with(HashMap::new);
         if c.len() > 32 {
             c.clear();
@@ -499,7 +499,7 @@ fn nested_place(archive: &Path, place: &Path) -> bool {
 fn nested_copy(archive: &Path, inner: &Path, cancelled: &dyn Fn() -> bool) -> Option<PathBuf> {
     let key = archive_stamp(archive).map(|stamp| (archive.to_path_buf(), stamp, inner.to_path_buf()));
     if let Some(key) = &key
-        && let Some(p) = NESTED_COPIES.lock().unwrap().as_ref().and_then(|m| m.get(key).cloned()).filter(|p| p.exists())
+        && let Some(p) = NESTED_COPIES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(key).cloned()).filter(|p| p.exists())
     {
         return Some(p);
     }
@@ -523,7 +523,7 @@ fn nested_copy(archive: &Path, inner: &Path, cancelled: &dyn Fn() -> bool) -> Op
         return None;
     }
     if let Some(key) = key {
-        let mut g = NESTED_COPIES.lock().unwrap();
+        let mut g = NESTED_COPIES.lock().unwrap_or_else(|e| e.into_inner());
         let m = g.get_or_insert_with(HashMap::new);
         if m.len() > 64 {
             m.clear();
@@ -568,16 +568,16 @@ pub fn member_file_with(path: &Path, cancelled: &dyn Fn() -> bool) -> Option<Pat
 /// DirectLook and the preview pane. A rewrite of the archive must be read again even when its date did not move (a FAT drive keeps
 /// dates to two seconds, and a split set's volumes bring their own), and a copy kept by the old date shows the old bytes.
 pub fn forget(archive: &Path) {
-    if let Some(c) = LISTINGS.lock().unwrap().as_mut() {
+    if let Some(c) = LISTINGS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         c.remove(archive);
     }
-    if let Some(c) = PROBES.lock().unwrap().as_mut() {
+    if let Some(c) = PROBES.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         c.remove(archive);
     }
-    if let Some(c) = LOOK_COPIES.lock().unwrap().as_mut() {
+    if let Some(c) = LOOK_COPIES.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         c.retain(|(a, _, _), _| a != archive);
     }
-    if let Some(c) = NESTED_COPIES.lock().unwrap().as_mut() {
+    if let Some(c) = NESTED_COPIES.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         c.retain(|(a, _, _), _| a != archive);
     }
 }
@@ -930,7 +930,7 @@ pub fn real_copy_with(path: &Path, cancelled: &dyn Fn() -> bool) -> Option<PathB
     let (archive, inner) = split(path)?;
     let key = archive_stamp(&archive).map(|stamp| (archive, stamp, inner));
     if let Some(key) = &key
-        && let Some(p) = LOOK_COPIES.lock().unwrap().as_ref().and_then(|m| m.get(key).cloned()).filter(|p| p.exists())
+        && let Some(p) = LOOK_COPIES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(key).cloned()).filter(|p| p.exists())
     {
         return Some(p);
     }
@@ -938,7 +938,7 @@ pub fn real_copy_with(path: &Path, cancelled: &dyn Fn() -> bool) -> Option<PathB
         Ok(mut v) => {
             let p = v.pop()?;
             if let Some(key) = key {
-                let mut g = LOOK_COPIES.lock().unwrap();
+                let mut g = LOOK_COPIES.lock().unwrap_or_else(|e| e.into_inner());
                 let m = g.get_or_insert_with(HashMap::new);
                 if m.len() > 256 {
                     m.clear();

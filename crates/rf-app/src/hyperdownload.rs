@@ -680,7 +680,7 @@ pub fn download_source(source: Source, dir: PathBuf, cx: &mut gpui_kit::App) {
                         }
                         let _ = rpc.call("aria2.removeDownloadResult", vec![json!(gid)]);
                         if let Some(p) = s.path {
-                            t.results.lock().unwrap().push((PathBuf::from(&url), p));
+                            t.results.lock().unwrap_or_else(|e| e.into_inner()).push((PathBuf::from(&url), p));
                         }
                         (t.on_progress)(1, 1, None);
                         return Ok(true);

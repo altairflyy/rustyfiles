@@ -62,37 +62,37 @@ static PACKS_CACHE: OnceLock<Mutex<Option<(Option<SystemTime>, Vec<String>)>>> =
 pub fn clear_caches() {
     for clear in [
         || {
-            if let Some(c) = THEME_CACHE.get() { c.lock().unwrap().clear(); }
+            if let Some(c) = THEME_CACHE.get() { c.lock().unwrap_or_else(|e| e.into_inner()).clear(); }
         },
         || {
-            if let Some(c) = EFFECTIVE_CACHE.get() { c.lock().unwrap().clear(); }
+            if let Some(c) = EFFECTIVE_CACHE.get() { c.lock().unwrap_or_else(|e| e.into_inner()).clear(); }
         },
         || {
-            if let Some(c) = RESOLVED_CACHE.get() { c.lock().unwrap().clear(); }
+            if let Some(c) = RESOLVED_CACHE.get() { c.lock().unwrap_or_else(|e| e.into_inner()).clear(); }
         },
         || {
-            if let Some(c) = DECODE_CACHE.get() { c.lock().unwrap().clear(); }
+            if let Some(c) = DECODE_CACHE.get() { c.lock().unwrap_or_else(|e| e.into_inner()).clear(); }
         },
     ] {
         clear();
     }
     if let Some(c) = PACKS_CACHE.get() {
-        *c.lock().unwrap() = None;
+        *c.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
 
 /// Rescan the pack folder. Called when the Settings dropdown opens: a pack installed while the app runs shows at once.
 pub fn refresh_packs() {
-    if let Some(c) = THEME_CACHE.get() { c.lock().unwrap().clear(); }
-    if let Some(c) = EFFECTIVE_CACHE.get() { c.lock().unwrap().clear(); }
-    if let Some(c) = RESOLVED_CACHE.get() { c.lock().unwrap().clear(); }
-    if let Some(c) = PACKS_CACHE.get() { *c.lock().unwrap() = None; }
+    if let Some(c) = THEME_CACHE.get() { c.lock().unwrap_or_else(|e| e.into_inner()).clear(); }
+    if let Some(c) = EFFECTIVE_CACHE.get() { c.lock().unwrap_or_else(|e| e.into_inner()).clear(); }
+    if let Some(c) = RESOLVED_CACHE.get() { c.lock().unwrap_or_else(|e| e.into_inner()).clear(); }
+    if let Some(c) = PACKS_CACHE.get() { *c.lock().unwrap_or_else(|e| e.into_inner()) = None; }
 }
 
 /// Folder names of installed freedesktop packs. A pack is a directory with an `index.theme`.
 pub fn available_packs() -> Vec<String> {
     let cache = PACKS_CACHE.get_or_init(|| Mutex::new(None));
-    let mut cache = cache.lock().unwrap();
+    let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, packs)) = cache.as_ref() {
         return packs.clone();
     }
@@ -183,11 +183,11 @@ fn effective_pack(pack: &str) -> String {
     }
     let cache = EFFECTIVE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let key = (pack.to_owned(), crate::settings::effective_dark());
-    if let Some(hit) = cache.lock().unwrap().get(&key) {
+    if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return hit.clone();
     }
     let resolved = appearance_pack(pack, key.1, &available_packs());
-    cache.lock().unwrap().insert(key, resolved.clone());
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, resolved.clone());
     resolved
 }
 
@@ -322,11 +322,11 @@ fn split_names(value: &str) -> Vec<String> {
 
 fn theme(pack: &str) -> Option<(PathBuf, Theme)> {
     let cache = THEME_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(hit) = cache.lock().unwrap().get(pack) {
+    if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(pack) {
         return hit.clone();
     }
     let found = pack_root(pack).and_then(|root| parse_index(&root).map(|t| (root, t)));
-    cache.lock().unwrap().insert(pack.to_owned(), found.clone());
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(pack.to_owned(), found.clone());
     found
 }
 
@@ -465,7 +465,7 @@ fn decode_raster_bytes(bytes: &[u8], px: u32) -> Option<Arc<RenderImage>> {
 }
 
 fn cache_decoded(cache: &Mutex<HashMap<String, Option<Arc<RenderImage>>>>, key: String, img: Option<Arc<RenderImage>>) {
-    let mut map = cache.lock().unwrap();
+    let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
     if map.len() >= DECODE_CACHE_LIMIT && !map.contains_key(&key) {
         map.clear();
     }
@@ -475,7 +475,7 @@ fn cache_decoded(cache: &Mutex<HashMap<String, Option<Arc<RenderImage>>>>, key: 
 fn decode(path: &Path, px: u32) -> Option<Arc<RenderImage>> {
     let cache = DECODE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let key = format!("{}:{px}", path.to_string_lossy());
-    if let Some(hit) = cache.lock().unwrap().get(&key) {
+    if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return hit.clone();
     }
     let bytes = read_asset(path)?;
@@ -541,11 +541,11 @@ pub fn image_names(cat: Category, ext: &str) -> Vec<&'static str> {
 /// Keep the resolved path once per pack, icon-name list and size: the file walk is the expensive part.
 fn cached_path(key: (String, String, u32), lookup: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
     let cache = RESOLVED_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(hit) = cache.lock().unwrap().get(&key) {
+    if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return hit.clone();
     }
     let found = lookup();
-    cache.lock().unwrap().insert(key, found.clone());
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, found.clone());
     found
 }
 

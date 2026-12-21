@@ -361,7 +361,7 @@ fn refresh_list(cx: &mut App) {
             st.refreshing = false;
             match got {
                 Ok((ups, m)) => {
-                    *WAITING.lock().unwrap() = ups;
+                    *WAITING.lock().unwrap_or_else(|e| e.into_inner()) = ups;
                     // (the logos are read again too, from the web this once)
                     st.fresh_logos = m.addons.iter().map(|a| a.id.clone()).collect();
                     st.logos.clear();
@@ -598,7 +598,7 @@ pub fn start_checks(cx: &mut App) {
                         state(cx).manifest = Some(Ok(m));
                         cx.global::<crate::settings::Settings>().addons_auto_update
                     });
-                    *WAITING.lock().unwrap() = ups.clone();
+                    *WAITING.lock().unwrap_or_else(|e| e.into_inner()) = ups.clone();
                     cx.update(|cx| cx.refresh_windows());
                     if auto {
                         for info in ups {
