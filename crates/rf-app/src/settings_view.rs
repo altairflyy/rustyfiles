@@ -415,9 +415,11 @@ fn search_words(title: &str) -> &'static str {
     SEARCH_WORDS.iter().find(|(t, _)| *t == title || crate::i18n::t(t) == title).map_or("", |(_, w)| w)
 }
 
-/// Full matches keep their previous page order. If no setting has every word, allow one
-/// unmatched term in a multi-word query (#3546). A match on a later copy of the same row
-/// must still count: deduplicate only after choosing the exact or fallback results.
+/// Full matches keep their previous page order, with settings that name the words themselves
+/// (title, description, search words) listed before those found only through their page's name
+/// or blurb (issue 4694). If no setting has every word, allow one unmatched term in a multi-word
+/// query (#3546). A match on a later copy of the same row must still count: deduplicate only
+/// after choosing the exact or fallback results.
 fn matching(all: Vec<Found>, query: &str) -> Vec<Found> {
     let mut words: Vec<String> = query.split_whitespace().map(rf_core::entry::fold_case).filter(|w| !w.is_empty()).collect();
     if words.is_empty() {
@@ -425,6 +427,12 @@ fn matching(all: Vec<Found>, query: &str) -> Vec<Found> {
     }
     words.sort_unstable();
     words.dedup();
+    let own_match = |f: &Found| {
+        let desc = f.desc.as_deref().unwrap_or("");
+        let english = [crate::i18n::english_of(&f.title), crate::i18n::english_of(desc)];
+        let text = rf_core::entry::fold_case(&format!("{} {} {} {}", f.title, desc, english.iter().flatten().copied().collect::<Vec<_>>().join(" "), search_words(&f.title)));
+        words.iter().all(|w| text.contains(w.as_str()))
+    };
     let (mut exact, mut fallback) = (Vec::new(), Vec::new());
     for f in all {
         // (the English name too, in any other language: issue 381, a setting known from an English issue or changelog)
@@ -442,7 +450,10 @@ fn matching(all: Vec<Found>, query: &str) -> Vec<Found> {
     }
     let best = if exact.is_empty() { fallback } else { exact };
     let mut seen = HashSet::new();
-    best.into_iter().filter(|f| seen.insert((f.title.clone(), f.sub))).collect()
+    let mut found: Vec<Found> = best.into_iter().filter(|f| seen.insert((f.title.clone(), f.sub))).collect();
+    // (a stable sort: each part stays in the pages' order)
+    found.sort_by_key(|f| !own_match(f));
+    found
 }
 
 /// Every setting of every page: the pages are built once with the builders noting their texts.
@@ -7602,6 +7613,17 @@ mod search_tests {
         assert_eq!(titles("zoom"), vec!["Simge büyütme"]);
         assert_eq!(titles("folder size"), vec!["Klasör boyutlarını hesapla"]);
         assert_eq!(titles("şeffaf"), vec!["Düz arka plan"]);
+    }
+
+    /// Issue 4694: "weather" found the whole "Start, search, weather" page through its blurb, in page order, with the one weather
+    /// setting at the bottom. The settings that name the words themselves come first; the page's others still follow.
+    #[test]
+    fn a_setting_that_names_the_words_comes_before_those_its_page_names() {
+        let f = |title: &str| Found { title: title.into(), desc: None, sub: Sub::DockLeft, expander: None };
+        let all = vec![f("Başlat düğmesi"), f("Arama kutusu"), f("Hava durumu şehri")];
+        let titles = matching(all, "weather").into_iter().map(|f| f.title).collect::<Vec<_>>();
+        assert_eq!(titles.first().map(String::as_str), Some("Hava durumu şehri"), "{titles:?}");
+        assert_eq!(titles.len(), 3, "the page's other settings are still found: {titles:?}");
     }
 
     /// Issue 3448: a setting is found by the name of the sub-page it lives on, although its own title and description never
