@@ -49,8 +49,11 @@ static EFFECTIVE_CACHE: OnceLock<Mutex<HashMap<(String, bool), String>>> = OnceL
 /// Resolved asset path per pack, icon names and size. Without this every visible row repeats
 /// dozens of `is_file` calls over the pack's directories.
 static RESOLVED_CACHE: OnceLock<Mutex<HashMap<(String, String, u32), Option<PathBuf>>>> = OnceLock::new();
-/// Rasterized artwork. Cleared with the other caches when the pack or the OS appearance changes.
+/// Rasterized artwork. Cleared with the other caches when the pack or the OS appearance changes, and capped at
+/// [`DECODE_CACHE_LIMIT`] entries (matching `image_cache::SHARED_ICONS`).
 static DECODE_CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<RenderImage>>>>> = OnceLock::new();
+const DECODE_CACHE_LIMIT: usize = 512;
+const MAX_RASTER_SIDE: u32 = 8192;
 /// The installed-pack list is read at most once per directory change, not on every Settings render.
 static PACKS_CACHE: OnceLock<Mutex<Option<(Option<SystemTime>, Vec<String>)>>> = OnceLock::new();
 
@@ -439,6 +442,29 @@ pub(crate) fn raster_svg_bytes(svg: &[u8], px: u32) -> Option<Arc<RenderImage>> 
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
 }
 
+fn decode_raster_bytes(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_RASTER_SIDE);
+    limits.max_image_height = Some(MAX_RASTER_SIDE);
+    reader.limits(limits);
+    let img = reader.decode().ok()?;
+    if img.width() == 0 || img.height() == 0 {
+        return None;
+    }
+    let mut buf = img.to_rgba8();
+    to_bgra(buf.as_mut());
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
+}
+
+fn cache_decoded(cache: &Mutex<HashMap<String, Option<Arc<RenderImage>>>>, key: String, img: Option<Arc<RenderImage>>) {
+    let mut map = cache.lock().unwrap();
+    if map.len() >= DECODE_CACHE_LIMIT && !map.contains_key(&key) {
+        map.clear();
+    }
+    map.insert(key, img);
+}
+
 fn decode(path: &Path, px: u32) -> Option<Arc<RenderImage>> {
     let cache = DECODE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let key = format!("{}:{px}", path.to_string_lossy());
@@ -449,13 +475,9 @@ fn decode(path: &Path, px: u32) -> Option<Arc<RenderImage>> {
     let img = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
         raster_svg_bytes(&bytes, px)
     } else {
-        image::load_from_memory(&bytes).ok().map(|i| {
-            let mut buf = i.to_rgba8();
-            to_bgra(buf.as_mut());
-            Arc::new(RenderImage::new(vec![image::Frame::new(buf)]))
-        })
+        decode_raster_bytes(&bytes)
     };
-    cache.lock().unwrap().insert(key, img.clone());
+    cache_decoded(cache, key, img.clone());
     img
 }
 
@@ -893,6 +915,32 @@ mod tests {
         assert!(read_asset(&path).is_none());
         assert!(decode(&path, 32).is_none());
         std::fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn oversized_raster_pack_artwork_is_refused() {
+        let mut bmp = [0u8; 54];
+        bmp[0..2].copy_from_slice(b"BM");
+        bmp[2..6].copy_from_slice(&54u32.to_le_bytes());
+        bmp[10..14].copy_from_slice(&54u32.to_le_bytes());
+        bmp[14..18].copy_from_slice(&40u32.to_le_bytes());
+        bmp[18..22].copy_from_slice(&9000i32.to_le_bytes());
+        bmp[22..26].copy_from_slice(&1i32.to_le_bytes());
+        bmp[26..28].copy_from_slice(&1u16.to_le_bytes());
+        bmp[28..30].copy_from_slice(&32u16.to_le_bytes());
+        assert!(decode_raster_bytes(&bmp).is_none(), "oversized raster icon must be rejected");
+    }
+
+    #[test]
+    fn decode_cache_is_bounded() {
+        let cache = Mutex::new(HashMap::new());
+        for i in 0..DECODE_CACHE_LIMIT {
+            cache_decoded(&cache, format!("k{i}"), None);
+        }
+        assert_eq!(cache.lock().unwrap().len(), DECODE_CACHE_LIMIT);
+        cache_decoded(&cache, "overflow".into(), None);
+        assert_eq!(cache.lock().unwrap().len(), 1);
+        assert!(cache.lock().unwrap().contains_key("overflow"));
     }
 
     #[test]
