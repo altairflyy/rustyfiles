@@ -159,7 +159,7 @@ fn handle(m: HookMsg, cx: &mut App) {
     let visible = LookManager::is_visible(cx);
     match m.ev.action {
         LookAction::Toggle => {
-            if visible {
+            if visible && !LookManager::active_behind_foreground(cx) {
                 LookManager::close(cx);
             } else if let Some(p) = m.path {
                 cx.default_global::<LookSystem>().source = Some((m.ev.target, m.ev.hwnd));
