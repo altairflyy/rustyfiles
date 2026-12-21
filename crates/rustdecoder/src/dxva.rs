@@ -78,9 +78,24 @@ pub struct SliceShort {
     pub bad_slice_chopping: u16,
 }
 
+/// Plain packed DXVA parameter structures with no padding bytes.
+///
+/// # Safety
+/// Implementors must be `#[repr(C, packed)]` (or otherwise have zero padding) and accept all bit patterns.
+pub unsafe trait PackedBytes: Copy {}
+unsafe impl PackedBytes for PicParams {}
+unsafe impl PackedBytes for QMatrix {}
+unsafe impl PackedBytes for SliceShort {}
+unsafe impl PackedBytes for crate::dxva_av1::PicParams {}
+unsafe impl PackedBytes for crate::dxva_h264::PicParams {}
+unsafe impl PackedBytes for crate::dxva_h264::QMatrix {}
+unsafe impl PackedBytes for crate::dxva_mpeg2::PicParams {}
+unsafe impl PackedBytes for crate::dxva_mpeg2::QMatrix {}
+unsafe impl PackedBytes for crate::dxva_vp9::PicParams {}
+
 /// The bytes of a plain-data structure.
-pub fn bytes_of<T: Copy>(v: &T) -> &[u8] {
-    // SAFETY: the structures here are `repr(C, packed)` plain integers without padding.
+pub fn bytes_of<T: PackedBytes>(v: &T) -> &[u8] {
+    // SAFETY: `PackedBytes` restricts callers to `repr(C, packed)` plain integers without padding.
     unsafe { std::slice::from_raw_parts(v as *const T as *const u8, std::mem::size_of::<T>()) }
 }
 

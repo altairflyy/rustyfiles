@@ -1527,13 +1527,23 @@ fn read_u64(r: &mut impl Read) -> std::io::Result<u64> {
     Ok(u64::from_le_bytes(b))
 }
 
+/// Plain little-endian integer types with no padding and every bit pattern valid.
+///
+/// # Safety
+/// Implementors must have no padding bytes and accept all bit patterns.
+unsafe trait PlainInt: Copy {}
+unsafe impl PlainInt for u16 {}
+unsafe impl PlainInt for u32 {}
+unsafe impl PlainInt for u64 {}
+
 /// The arrays as stored: little-endian, which is what Windows' targets are in memory too.
-fn as_bytes<T: Copy>(v: &[T]) -> &[u8] {
-    // u8/u16/u32 only: no padding, every bit pattern valid
+fn as_bytes<T: PlainInt>(v: &[T]) -> &[u8] {
+    // SAFETY: `PlainInt` guarantees no padding and every bit pattern valid.
     unsafe { std::slice::from_raw_parts(v.as_ptr() as *const u8, std::mem::size_of_val(v)) }
 }
 
-fn as_bytes_mut<T: Copy>(v: &mut [T]) -> &mut [u8] {
+fn as_bytes_mut<T: PlainInt>(v: &mut [T]) -> &mut [u8] {
+    // SAFETY: `PlainInt` guarantees no padding and every bit pattern valid.
     unsafe { std::slice::from_raw_parts_mut(v.as_mut_ptr() as *mut u8, std::mem::size_of_val(v)) }
 }
 
