@@ -490,6 +490,7 @@ fn hbitmap_to_bgra(hbmp: HBITMAP) -> anyhow::Result<Bgra> {
         anyhow::ensure!(n as usize >= std::mem::size_of::<BITMAP>(), "GetObject failed");
         let bm = ds.dsBm;
         anyhow::ensure!(!bm.bmBits.is_null() && bm.bmBitsPixel == 32, "unsupported bitmap");
+        anyhow::ensure!(bm.bmWidth > 0 && bm.bmHeight != 0 && bm.bmHeight != i32::MIN, "unsupported bitmap size");
         let w = bm.bmWidth as u32;
         let h = bm.bmHeight.unsigned_abs();
         // Let GDI hand the rows over top-down: the DIB's own row order can't be trusted (for
@@ -510,6 +511,7 @@ fn hbitmap_to_bgra(hbmp: HBITMAP) -> anyhow::Result<Bgra> {
             ..Default::default()
         };
         let dc = GetDC(None);
+        anyhow::ensure!(!dc.is_invalid(), "GetDC failed");
         let lines = GetDIBits(dc, hbmp, 0, h, Some(data.as_mut_ptr() as *mut _), &mut bmi, DIB_RGB_COLORS);
         ReleaseDC(None, dc);
         anyhow::ensure!(lines as u32 == h, "GetDIBits failed");

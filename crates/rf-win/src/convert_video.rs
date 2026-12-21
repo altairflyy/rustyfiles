@@ -537,10 +537,10 @@ fn audio_wav(job: &VideoJob, rep: &mut dyn Reporter) -> Result<()> {
             let buf = unsafe { s.ConvertToContiguousBuffer()? };
             let (mut p, mut len) = (std::ptr::null_mut::<u8>(), 0u32);
             unsafe { buf.Lock(&mut p, None, Some(&mut len))? };
-            let r = if p.is_null() { Ok(()) } else { out.write_all(unsafe { std::slice::from_raw_parts(p, len as usize) }) };
+            let r = if p.is_null() { Ok(0u64) } else { out.write_all(unsafe { std::slice::from_raw_parts(p, len as usize) }).map(|()| len as u64) };
             unsafe { buf.Unlock()? };
-            r?;
-            bytes += len as u64;
+            let wrote = r?;
+            bytes += wrote;
             // (a WAV file counts its data in 32 bits)
             ensure!(bytes < u32::MAX as u64 - 64, "the sound is too long for a WAV file (4 GB)");
             if duration > 0 {

@@ -382,8 +382,9 @@ pub fn screen_color(hwnd: isize, x: i32, y0: i32, y1: i32) -> Option<[u8; 3]> {
     use windows::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
     };
-    let h = (y1 - y0).max(0);
-    if h == 0 {
+    const MAX_SAMPLE_H: i32 = 16_384;
+    let h = y1.checked_sub(y0)?;
+    if h <= 0 || h > MAX_SAMPLE_H {
         return None;
     }
     unsafe {
@@ -392,8 +393,20 @@ pub fn screen_color(hwnd: isize, x: i32, y0: i32, y1: i32) -> Option<[u8; 3]> {
             return None;
         }
         let screen = GetDC(None);
+        if screen.is_invalid() {
+            return None;
+        }
         let mem = CreateCompatibleDC(Some(screen));
+        if mem.is_invalid() {
+            ReleaseDC(None, screen);
+            return None;
+        }
         let bmp = CreateCompatibleBitmap(screen, 1, h);
+        if bmp.is_invalid() {
+            let _ = DeleteDC(mem);
+            ReleaseDC(None, screen);
+            return None;
+        }
         let old = SelectObject(mem, bmp.into());
         let copied = BitBlt(mem, 0, 0, 1, h, Some(screen), p.x, p.y, SRCCOPY).is_ok();
         let mut info = BITMAPINFO {
