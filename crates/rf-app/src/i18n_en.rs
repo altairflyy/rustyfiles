@@ -2948,6 +2948,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Ses", "Sound"),
     ("Yukarı taşı", "Move up"),
     ("Yan adalar Dock kadar yüksek olsun", "Side islands as tall as the Dock"),
+    ("Orta ada yan adalar kadar alçak olsun", "Middle island as low as the side islands"),
+    ("Orta ada her zaman sol ve sağ ada kadar alçak çizilir ve fare üzerine gelince büyümez; Dock'un ayırdığı yer de incelir. Simge büyütme ayarı etkilenmez.", "The middle island is always drawn as low as the left and right islands and does not grow when the pointer comes over it; the room the Dock keeps gets thinner too. The icon magnification setting is not affected."),
     ("Sol ve sağ ada orta adayla aynı yükseklikte çizilir. Kapalıyken daha alçaktırlar. Dock bir pencere büyütüldüğü için inceldiğinde üçü de ince olur.", "The left and the right island are drawn as tall as the middle one. When off they are lower. While the Dock is thin because a window is maximised, all three are thin."),
     ("Webde ara", "Search the web"),
     ("Başlat", "Start"),

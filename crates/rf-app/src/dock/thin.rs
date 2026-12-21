@@ -358,11 +358,13 @@ pub fn docks_changed(cx: &mut App) {
 pub fn on_settings(cx: &mut App) {
     let (want_thin, keep_thin_on_hover, want_backdrop, one_bar) = cx.try_global::<Settings>().map_or((false, false, false, false), |s| {
         // (task buttons live in the thin bar: the bar is thin with them whatever the thin-dock switch says)
+        // ("Orta ada yan adalar kadar alçak": the thin dock with a window always on the band, as in the one bar, and no growing under
+        // the pointer)
         (
-            s.dock_thin_when_maximized || titles_wanted(s),
-            s.dock_thin_when_maximized && s.dock_keep_thin_on_hover,
+            s.dock_thin_when_maximized || titles_wanted(s) || s.dock_middle_low,
+            (s.dock_thin_when_maximized && s.dock_keep_thin_on_hover) || s.dock_middle_low,
             s.dock_maximized_backdrop.needs_maximized_watch(s.dock_backdrop_always, s.dock_backdrop_hide_maximized),
-            (s.dock_backdrop_always || s.dock_backdrop_hide_maximized) && s.dock_maximized_backdrop.is_on(),
+            ((s.dock_backdrop_always || s.dock_backdrop_hide_maximized) && s.dock_maximized_backdrop.is_on()) || s.dock_middle_low,
         )
     });
     let want_watch = want_thin || want_backdrop;
@@ -646,7 +648,7 @@ fn middle_popup_requests_full_height(keep_thin: bool, open: impl FnOnce() -> boo
 /// thin middle island grew back to full size whenever one of them opened over a full-screen window (the dock
 /// should not grow when the tray opens).
 fn open_anything(cx: &App) -> bool {
-    let keep_thin = cx.try_global::<Settings>().is_some_and(|s| s.dock_thin_when_maximized && s.dock_keep_thin_on_hover);
+    let keep_thin = cx.try_global::<Settings>().is_some_and(|s| (s.dock_thin_when_maximized && s.dock_keep_thin_on_hover) || s.dock_middle_low);
     middle_popup_requests_full_height(keep_thin, || {
         super::app_menu::is_open(cx) || super::island_menu::is_open_on(host::Kind::Middle, cx) || super::hover_preview::is_shown(cx)
     })
