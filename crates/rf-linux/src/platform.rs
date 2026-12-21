@@ -5116,6 +5116,8 @@ pub mod wide {
 
 pub mod window {
     pub fn hide(_hwnd: isize) {}
+    // (no window queue to look into: a close is never seen as pending, PR 3709)
+    pub fn close_pending(_hwnd: isize) -> bool { false }
     pub fn set_topmost(_hwnd: isize, _on: bool) -> anyhow::Result<()> { Ok(()) }
     pub fn is_topmost(_hwnd: isize) -> bool { false }
     pub fn app_in_front() -> bool { true }

@@ -154,7 +154,7 @@ fn sleeps_by_modern_standby(aoac: bool, classic: [bool; 3]) -> bool {
 fn modern_standby_only() -> bool {
     use windows::Win32::System::Power::{GetPwrCapabilities, SYSTEM_POWER_CAPABILITIES};
     let mut caps = SYSTEM_POWER_CAPABILITIES::default();
-    unsafe { GetPwrCapabilities(&mut caps) } && sleeps_by_modern_standby(caps.AoAc, [caps.SystemS1, caps.SystemS2, caps.SystemS3])
+    (unsafe { GetPwrCapabilities(&mut caps) }) && sleeps_by_modern_standby(caps.AoAc, [caps.SystemS1, caps.SystemS2, caps.SystemS3])
 }
 
 /// Puts a Modern Standby PC to sleep: there, switching the display off is what starts standby. The request goes to a hidden window of
