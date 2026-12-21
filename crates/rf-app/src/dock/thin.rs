@@ -183,6 +183,13 @@ pub fn squeeze(mon: MonId, cx: &App) -> Squeeze {
 }
 
 /// Whether this maximised dock is set to stay thin under the pointer while its icon magnification remains active.
+/// Whether a thin middle island sets its icons close together (`dock_compact_when_thin`). The middle island kept as low as the side
+/// islands (`dock_middle_low`) always does: it never grows, so the room left between its icons for the magnified ones stayed empty
+/// for good (the user, 2026-12-21: "in this mode only, no such gaps between the icons").
+pub fn compact_wanted(s: &Settings) -> bool {
+    s.dock_compact_when_thin || s.dock_middle_low
+}
+
 pub fn keep_thin_on_hover(mon: MonId, cx: &App) -> bool {
     cx.try_global::<ThinHost>().and_then(|h| h.mon(mon).map(|m| m.model.inputs.keep_thin_on_hover)).unwrap_or(false)
 }
@@ -1008,6 +1015,10 @@ mod tests {
         let on = Settings { dock_compact_when_thin: true, ..Default::default() };
         let back = Settings::parse_lenient_pub(&toml::to_string_pretty(&on).unwrap()).unwrap();
         assert!(back.dock_compact_when_thin);
+        // the middle island as low as the side islands is always compact; neither switch alone changes the other's value
+        assert!(super::compact_wanted(&Settings { dock_middle_low: true, ..Default::default() }));
+        assert!(super::compact_wanted(&on));
+        assert!(!super::compact_wanted(&Settings::default()));
     }
 
     #[test]

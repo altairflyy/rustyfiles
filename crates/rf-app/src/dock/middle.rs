@@ -902,7 +902,7 @@ impl MiddleIsland {
     /// icon is drawn in (see `anchor_span`).
     fn icon_anchor_x(&self, ix: usize, cx: &App) -> Option<f32> {
         let compact_thin = !super::thin::window_titles()
-            && cx.try_global::<Settings>().is_some_and(|s| s.dock_compact_when_thin)
+            && cx.try_global::<Settings>().is_some_and(super::thin::compact_wanted)
             && super::thin::keep_thin_on_hover(self.mon, cx);
         let (x, w) = anchor_span(&self.rest_items, &self.slots, ix, compact_thin, super::thin::squeeze(self.mon, cx), self.width())?;
         let glass = host::visible_glass_rect_on(self.mon, Kind::Middle, cx)?;
@@ -1676,7 +1676,7 @@ impl Render for MiddleIsland {
         let real = vw - ml - mr;
         let rest_width = if real > 0.0 { real.min(self.width()) } else { self.width() };
         let rest = if titles { plan::task_rest_layout(&self.slots, &self.running_flags(), rest_width) } else { plan::rest_layout(&self.slots, rest_width) };
-        let compact = !titles && cx.try_global::<Settings>().is_some_and(|s| s.dock_compact_when_thin);
+        let compact = !titles && cx.try_global::<Settings>().is_some_and(super::thin::compact_wanted);
         let entry_width = compact.then(|| (rest_width - rf_win::dock::thin::Squeeze::at(0.0).removed_width(&self.slots, &rest)) * host::env_on(mon, cx).unit());
         super::thin::set_entry_width(mon, entry_width, cx);
         // (a pressed button holds the sizes it went down with)
