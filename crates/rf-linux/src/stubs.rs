@@ -1406,6 +1406,7 @@ pub mod tray {
     pub fn show(_labels: Labels) {}
     pub fn hide() {}
     pub fn set_icon_file(_file: Option<&str>) {}
+    pub fn set_icon_resource(_id: u16) {}
     pub fn notify(title: &str, body: &str) {
         let _ = std::process::Command::new("notify-send").args(["--app-name=RustyFiles", title, body]).spawn();
     }

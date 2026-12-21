@@ -130,12 +130,24 @@ impl ToApp {
     }
 }
 
-/// directlook.exe: bu programın yanında.
+/// The program DirectLook runs in: rustyfiles itself, with `--directlook` first (`app::DISPATCH_ARG`). Started directly, not through
+/// rf-launcher's directlook.exe stub, so a preview waits for no extra process. (On Linux the program is plain "rustyfiles", issue 2.)
 pub fn exe() -> Option<PathBuf> {
     let me = std::env::current_exe().ok()?;
-    // (no ".exe" outside Windows: on Linux the file is plain "directlook", issue 2)
-    let p = me.with_file_name(format!("directlook{}", std::env::consts::EXE_SUFFIX));
-    p.exists().then_some(p)
+    let p = me.with_file_name(format!("rustyfiles{}", std::env::consts::EXE_SUFFIX));
+    Some(if p.exists() { p } else { me })
+}
+
+/// What the "Start with Windows" entry of DirectLook starts: rf-launcher's directlook.exe stub next to the program when it is
+/// there (Task Manager's startup list then says "DirectLook", not a second "rustyfiles", and older entries already point at it),
+/// else the program itself with `--directlook` (Linux, a build without the stub).
+pub fn start_with_windows_command() -> Option<(PathBuf, Vec<&'static str>)> {
+    let me = std::env::current_exe().ok()?;
+    let stub = me.with_file_name(format!("directlook{}", std::env::consts::EXE_SUFFIX));
+    if cfg!(windows) && stub.exists() {
+        return Some((stub, vec!["--background"]));
+    }
+    Some((exe()?, vec![super::app::DISPATCH_ARG, "--background"]))
 }
 
 /// İletiyi DirectLook'a gönderir; çalışmıyorsa (ve `start` ise) onu bu iletiyle başlatır.
@@ -151,10 +163,11 @@ pub fn send(msg: Msg, start: bool) {
             return;
         }
         let Some(exe) = exe() else {
-            log::warn!("directlook.exe bulunamadı");
+            log::warn!("DirectLook: the program could not be found");
             return;
         };
         let mut cmd = std::process::Command::new(exe);
+        cmd.arg(super::app::DISPATCH_ARG);
         if text.is_empty() {
             cmd.arg("--background");
         } else {

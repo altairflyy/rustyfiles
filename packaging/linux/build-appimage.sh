@@ -35,7 +35,7 @@ fetch "$TOOL_URL" "$TOOL" "$TOOL_SHA256"
 chmod +x "$TOOL"
 fetch "$RUNTIME_URL" "$RUNTIME" "$RUNTIME_SHA256"
 
-cargo build --release --locked -p rf-app --bin rustyfiles --bin directlook
+cargo build --release --locked -p rf-app --bin rustyfiles
 
 OUT_DIR="$ROOT/target/linux-appimage"
 APPDIR="$OUT_DIR/RustyFiles.AppDir"
@@ -47,7 +47,6 @@ mkdir -p "$APPDIR/usr/bin" \
          "$APPDIR/usr/share/doc/rustyfiles"
 
 install -m 755 target/release/rustyfiles "$APPDIR/usr/bin/rustyfiles"
-install -m 755 target/release/directlook "$APPDIR/usr/bin/directlook"
 install -m 644 crates/rf-app/assets/rustyfiles.png "$APPDIR/usr/share/icons/hicolor/256x256/apps/rustyfiles.png"
 install -m 644 crates/rf-app/assets/rustyfiles.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/rustyfiles.svg"
 install -m 644 packaging/linux/copyright "$APPDIR/usr/share/doc/rustyfiles/copyright"

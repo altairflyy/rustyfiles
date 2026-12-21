@@ -11,7 +11,7 @@ VER="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
 # Debian versions order a pre-release before the final release with '~' (1.3.0~beta.1 < 1.3.0).
 DEBVER="${VER/-/\~}"
 
-cargo build --release --locked -p rf-app --bin rustyfiles --bin directlook
+cargo build --release --locked -p rf-app --bin rustyfiles
 
 OUT_DIR="$ROOT/target/linux-deb"
 STAGE="$OUT_DIR/rustyfiles_${DEBVER}_amd64"
@@ -24,7 +24,6 @@ mkdir -p "$STAGE/DEBIAN" \
          "$STAGE/usr/share/doc/rustyfiles"
 
 install -m 755 target/release/rustyfiles "$STAGE/usr/bin/rustyfiles"
-install -m 755 target/release/directlook "$STAGE/usr/bin/directlook"
 install -m 644 packaging/linux/rustyfiles.desktop "$STAGE/usr/share/applications/rustyfiles.desktop"
 install -m 644 crates/rf-app/assets/rustyfiles.png "$STAGE/usr/share/icons/hicolor/256x256/apps/rustyfiles.png"
 install -m 644 crates/rf-app/assets/rustyfiles.svg "$STAGE/usr/share/icons/hicolor/scalable/apps/rustyfiles.svg"
