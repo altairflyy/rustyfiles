@@ -1240,6 +1240,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Eşlenmiş ağ sürücüleri Sürücüler yerine Ağ bölümünde listelenir", "Mapped network drives are listed in the Network section instead of under Drives"),
     ("Sayılar kullanılan yerine boş alanı ve toplamı söyler", "The numbers give the free space and the total instead of the used space"),
     ("Diğer programların simge işaretlerini göster", "Show other programs' icon overlays"),
+    ("Bulut kotası için Google One’a bakın", "See Google One for cloud storage"),
     ("Google Drive, OneDrive, TortoiseGit gibi programların Gezgin'de simgelerin köşesine koyduğu durum işaretleri.", "The status marks programs such as Google Drive, OneDrive and TortoiseGit put in the corner of icons in Explorer."),
     ("WSL'e kopyalarken indirme işaretini bırakma", "Leave no download mark when copying into WSL"),
     ("Windows, internetten inen bir dosyanın yanına WSL'de ayrı bir \"Zone.Identifier\" dosyası yazar. Açıkken kopyalama onu siler.", "In WSL, Windows writes a separate \"Zone.Identifier\" file beside a file downloaded from the internet. When on, copying deletes it."),

@@ -9144,7 +9144,10 @@ impl Workspace {
             let active = cur == loc;
             let frac = d.used_fraction();
             // (the bar can be switched off, discussion 830; the numbers then stand alone under the name)
-            let bar = (d.total > 0 && (bars || space_numbers)).then(|| {
+            let cloud_mount = crate::places::is_google_drive_mount(&d);
+            let bar = if cloud_mount {
+                space_numbers.then(|| div().mt(px(2.)).text_xs().text_color(p.text_tertiary).child(t!("Bulut kotası için Google One’a bakın")).into_any_element())
+            } else { (d.total > 0 && (bars || space_numbers)).then(|| {
                 let line = div()
                     .mt(px(5.))
                     .h(px(2.))
@@ -9161,7 +9164,7 @@ impl Workspace {
                     .when(bars, |c| c.child(line))
                     .child(div().mt(px(2.)).text_xs().text_color(p.text_tertiary).whitespace_nowrap().child(drive_space_text(d.total, d.free, free_numbers)))
                     .into_any_element()
-            });
+            }) };
             let row = self.sidebar_item(
                 ("sb-drive", i).into(),
                 places::drive_icon(&d),

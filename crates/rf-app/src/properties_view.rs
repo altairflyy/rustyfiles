@@ -1411,6 +1411,7 @@ impl PropsView {
             DriveKind::Optical => t!("CD/DVD sürücüsü"),
             _ => t!("Yerel Disk"),
         };
+        let cloud_mount = crate::places::is_google_drive_mount(d);
         let used = d.total.saturating_sub(d.free);
         let frac = d.used_fraction().clamp(0.0, 1.0);
         let bytes = |n: u64| crate::preview::size_and_bytes(n);
@@ -1437,7 +1438,9 @@ impl PropsView {
                 },
             ],
         )];
-        out.push(card(
+        out.push(if cloud_mount {
+            card(p, vec![div().py(px(7.)).text_sm().text_color(p.text_secondary).child(t!("Bulut kotası için Google One’a bakın")).into_any_element()])
+        } else { card(
             p,
             vec![
                 h_flex().gap_3().py(px(7.)).text_sm().items_center().child(swatch(used_color)).child(div().w(px(120.)).text_color(p.text_secondary).child(t!("Kullanılan alan"))).child(bytes(used)).into_any_element(),
@@ -1461,8 +1464,8 @@ impl PropsView {
                     .child(div().pb_1().text_xs().text_color(p.text_secondary).child(format!("{} {}", t!("Dolu:"), crate::i18n::pct(frac * 100.0))))
                     .into_any_element(),
             ],
-        ));
-        if d.kind != DriveKind::Network && d.kind != DriveKind::Optical {
+        ) });
+        if !cloud_mount && d.kind != DriveKind::Network && d.kind != DriveKind::Optical {
             let letter = d.letter;
             out.push(
                 link_button(p, "cleanup", L::Eraser, t!("Disk Temizleme…"))

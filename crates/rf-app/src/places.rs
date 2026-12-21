@@ -111,6 +111,38 @@ pub fn drive_name(d: &Drive) -> String {
     }
 }
 
+/// Drive for desktop's virtual volume reports Windows space, not the Google account quota.
+pub fn is_google_drive_mount(d: &Drive) -> bool {
+    cfg!(windows) && matches_google_drive_mount(d.kind, d.external, &d.fs, &d.label)
+}
+
+fn matches_google_drive_mount(kind: DriveKind, external: bool, fs: &str, label: &str) -> bool {
+    // Like the indexer's cloud-drive check, but require the observed filesystem and provider label
+    // rather than treating every fixed FAT32 disk as Google Drive.
+    kind == DriveKind::Fixed && !external && fs.eq_ignore_ascii_case("FAT32") && label.trim().eq_ignore_ascii_case("Google Drive")
+}
+
+#[cfg(test)]
+mod google_drive_mount_tests {
+    use super::{DriveKind, matches_google_drive_mount};
+
+    #[test]
+    fn recognizes_the_google_mount_without_a_drive_letter() {
+        assert!(matches_google_drive_mount(DriveKind::Fixed, false, "FAT32", "Google Drive"));
+        assert!(matches_google_drive_mount(DriveKind::Fixed, false, "fat32", " Google Drive "));
+    }
+
+    #[test]
+    fn preserves_capacity_for_ordinary_volumes() {
+        assert!(!matches_google_drive_mount(DriveKind::Fixed, false, "FAT32", "DATA"));
+        assert!(!matches_google_drive_mount(DriveKind::Fixed, false, "NTFS", "Google Drive"));
+        assert!(!matches_google_drive_mount(DriveKind::Fixed, true, "FAT32", "Google Drive"));
+        assert!(!matches_google_drive_mount(DriveKind::Removable, false, "FAT32", "Google Drive"));
+        assert!(!matches_google_drive_mount(DriveKind::Network, false, "FAT32", "Google Drive"));
+        assert!(!matches_google_drive_mount(DriveKind::Fixed, false, "", "Google Drive"));
+    }
+}
+
 /// Freedesktop icon names for a drive, tried in order. Drives are locations, not folders.
 pub fn drive_icon_names(kind: DriveKind) -> &'static [&'static str] {
     match kind {
