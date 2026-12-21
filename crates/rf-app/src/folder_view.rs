@@ -6386,6 +6386,14 @@ impl FolderView {
     }
 
     fn render_grid_rows(&mut self, range: std::ops::Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        // Like Details, answer uniform_list's height probes without building every tile in row zero.
+        // Before asking for visible rows GPUI records the current padded viewport, even on resize.
+        if range == (0..1) && !self.grid_grouped() && self.visible.len() > self.grid_cols.max(1) {
+            let height = self.grid_row_h();
+            if self.scroll.0.borrow().last_item_size.is_some_and(|s| s.item.height >= height * 2.) {
+                return vec![div().w_full().h(height).into_any_element()];
+            }
+        }
         let hover_select = cx.global::<crate::settings::Settings>().select_on_hover;
         let alternating = cx.global::<crate::settings::Settings>().alternating_rows;
         let p = Palette::for_window(window);
