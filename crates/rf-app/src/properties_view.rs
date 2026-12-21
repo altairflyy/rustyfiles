@@ -1337,7 +1337,8 @@ impl PropsView {
 
     fn render_attrs(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let a = self.attrs;
-        let dir = self.is_dir() || self.paths.iter().any(|p| p.is_dir());
+        // (what the background reads found: asking the disk here, on every frame, froze the app on a network drive that does not answer)
+        let dir = self.is_dir() || self.totals.as_ref().is_some_and(|t| t.sel_dirs > 0);
         let flag = |id: &'static str, label: &'static str, f: Flag, pick: fn(&mut Attrs) -> &mut Flag, cx: &mut Context<Self>| {
             check_row(p, id, label, f.now, cx.listener(move |v, _, _, cx| {
                 pick(&mut v.attrs).toggle();
