@@ -47,14 +47,19 @@ fn cached_icon(key: &str) -> Option<Arc<RenderImage>> {
     ICONS.with(|c| c.borrow().get(key).cloned())
 }
 
-fn remember_icon(key: String, img: Arc<RenderImage>) {
+fn remember_icon(key: String, img: Arc<RenderImage>) -> Vec<Arc<RenderImage>> {
     ICONS.with(|c| {
         let mut c = c.borrow_mut();
-        if c.len() >= ICON_CACHE_MAX {
-            c.clear();
+        let mut evicted = if c.len() >= ICON_CACHE_MAX {
+            c.drain().map(|(_, v)| v).collect()
+        } else {
+            Vec::new()
+        };
+        if let Some(old) = c.insert(key, img) {
+            evicted.push(old);
         }
-        c.insert(key, img);
-    });
+        evicted
+    })
 }
 
 /// The picture GPUI draws from the shell's bitmap (straight BGRA, as the dock's icons are).
@@ -325,11 +330,19 @@ impl SwitcherView {
             let task = cx.spawn(async move |this, cx| {
                 let bgra = cx.background_executor().spawn(async move { icon_bgra_chain(&chain, side).ok() }).await;
                 if let Some(img) = bgra.and_then(to_image) {
-                    if stable {
-                        remember_icon(key.clone(), img.clone());
-                    }
+                    let evicted = if stable { remember_icon(key.clone(), img.clone()) } else { Vec::new() };
                     let _ = this.update(cx, |this, cx| {
                         this.icons.insert(key, img);
+                        if !evicted.is_empty() {
+                            // Drop evicted atlas textures after this window update, skipping any still held by an open view.
+                            cx.defer(move |cx| {
+                                for old in evicted {
+                                    if Arc::strong_count(&old) == 1 {
+                                        cx.drop_image(old, None);
+                                    }
+                                }
+                            });
+                        }
                         cx.notify();
                     });
                 }
