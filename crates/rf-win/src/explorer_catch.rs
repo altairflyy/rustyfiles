@@ -20,8 +20,9 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, EVENT_OBJECT_SHOW, GA_ROOT, GetAncestor, GetMessageW, KillTimer, MSG, OBJID_WINDOW, PostMessageW, SW_HIDE, SW_SHOW, SetTimer, ShowWindow,
-    TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_TIMER,
+    DispatchMessageW, EVENT_OBJECT_SHOW, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetMessageW, GetWindowLongPtrW, KillTimer, LWA_ALPHA, MSG, OBJID_WINDOW,
+    PostMessageW, SW_HIDE, SW_SHOW, SetLayeredWindowAttributes, SetTimer, SetWindowLongPtrW, ShowWindow, TranslateMessage, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_TIMER, WS_EX_LAYERED,
 };
 
 /// Where an Explorer window was: its folder, and the item selected in it.
@@ -72,6 +73,9 @@ thread_local! {
     /// Windows seen (shown at least once), and those waiting to be read: (window, first seen).
     static SEEN: std::cell::RefCell<HashSet<isize>> = std::cell::RefCell::new(HashSet::new());
     static WAITING: std::cell::RefCell<Vec<(isize, Instant)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// How each waiting window was put out of sight: its extended style before it was made see-through, or `None` when it had to
+    /// be hidden.
+    static VEILED: std::cell::RefCell<Vec<(isize, Option<isize>)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 unsafe extern "system" fn on_show(_: HWINEVENTHOOK, _: u32, hwnd: HWND, id_object: i32, id_child: i32, _: u32, _: u32) {
@@ -89,18 +93,51 @@ unsafe extern "system" fn on_show(_: HWINEVENTHOOK, _: u32, hwnd: HWND, id_objec
     if now_ms() < QUIET_UNTIL.load(Ordering::Relaxed) {
         return;
     }
-    // Hidden at once, while it is read (issue 781: it was seen for about 750 ms before it closed; hidden here, about 18 ms). The
-    // shell's list of windows still reads a hidden window. One that turns out not to be ours is shown again (`look_at_waiting`).
-    unsafe {
-        let _ = ShowWindow(hwnd, SW_HIDE);
-    }
+    // Out of sight at once, while it is read (issue 781: it was seen for about 750 ms before it closed). Made fully see-through,
+    // not hidden: a hidden window gives the foreground away, and one that turns out not to be ours (Control Panel) came back
+    // behind the window in front, after a flash (issues 4556 and 2864). Hidden only when it cannot be made see-through.
+    let veil = veil(hwnd);
+    VEILED.with(|v| v.borrow_mut().push((key, veil)));
     WAITING.with(|w| w.borrow_mut().push((key, Instant::now())));
 }
 
-/// Shows again a window that was hidden while it was read and is not taken over.
-fn give_back(key: isize) {
+/// Makes an Explorer window fully see-through (it stays shown, active and in its place); its extended style before, or `None`
+/// when that did not work and it was hidden instead.
+fn veil(hwnd: HWND) -> Option<isize> {
     unsafe {
-        let _ = ShowWindow(HWND(key as *mut _), SW_SHOW);
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if ex & WS_EX_LAYERED.0 as isize == 0 {
+            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED.0 as isize);
+        }
+        if SetLayeredWindowAttributes(hwnd, windows::Win32::Foundation::COLORREF(0), 0, LWA_ALPHA).is_ok() {
+            return Some(ex);
+        }
+        let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+        let _ = ShowWindow(hwnd, SW_HIDE);
+        None
+    }
+}
+
+/// Brings back a window that was put out of sight while it was read and is not taken over.
+fn give_back(key: isize) {
+    let hwnd = HWND(key as *mut _);
+    let how = VEILED.with(|v| {
+        let mut v = v.borrow_mut();
+        let at = v.iter().position(|(k, _)| *k == key);
+        at.map(|i| v.remove(i).1)
+    });
+    unsafe {
+        match how {
+            Some(Some(ex)) => {
+                let _ = SetLayeredWindowAttributes(hwnd, windows::Win32::Foundation::COLORREF(0), 255, LWA_ALPHA);
+                if ex & WS_EX_LAYERED.0 as isize == 0 {
+                    let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
+                }
+            }
+            _ => {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
+        }
     }
 }
 
@@ -143,6 +180,7 @@ fn look_at_waiting() {
         use crate::look::target::ExplorerPlace;
         let done = match crate::look::target::explorer_place_now(key) {
             ExplorerPlace::Folder(c) => {
+                VEILED.with(|v| v.borrow_mut().retain(|(k, _)| *k != key));
                 let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
                 log::info!("explorer catch: took over {:?}", c.folder);
                 if let Ok(h) = HANDLER.lock()
