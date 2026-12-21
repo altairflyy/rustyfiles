@@ -825,6 +825,29 @@ struct Marquee {
     start: Point<Pixels>,
     cur: Point<Pixels>,
     base: HashSet<u32>,
+    /// Ctrl was held: the items under the box flip against `base` instead of joining it, so a box over selected items takes them
+    /// off, as in Explorer (issue 4633).
+    toggle: bool,
+}
+
+/// The selection a box gives: the items under it (`band`) join `base`, or with Ctrl (`toggle`) flip against it (issue 4633).
+fn marquee_selection(base: &HashSet<u32>, band: HashSet<u32>, toggle: bool) -> HashSet<u32> {
+    if toggle { base.symmetric_difference(&band).copied().collect() } else { base.union(&band).copied().collect() }
+}
+
+#[cfg(test)]
+mod marquee_ctrl_tests {
+    use super::marquee_selection;
+    use std::collections::HashSet;
+
+    #[test]
+    fn a_ctrl_box_over_selected_items_takes_them_off() {
+        let base: HashSet<u32> = [1, 2, 3, 4].into();
+        let band: HashSet<u32> = [3, 4, 5].into();
+        assert_eq!(marquee_selection(&base, band.clone(), true), [1, 2, 5].into());
+        assert_eq!(marquee_selection(&base, band, false), [1, 2, 3, 4, 5].into(), "without Ctrl the box adds");
+        assert_eq!(marquee_selection(&base, HashSet::new(), true), base, "a box over nothing changes nothing");
+    }
 }
 
 pub enum FolderEvent {
@@ -7508,10 +7531,11 @@ impl FolderView {
             }
             let start = self.content_point(press.origin);
             let base = if add { self.selected.clone() } else { HashSet::new() };
+            let toggle = add && ev.modifiers.control && !ev.modifiers.shift;
             self.drag_origin = None;
             self.slow_click = None;
             self.hover_pick = None;
-            self.marquee = Some(Marquee { start, cur: start, base });
+            self.marquee = Some(Marquee { start, cur: start, base, toggle });
             self.update_marquee(ev.position, cx);
             return;
         }
@@ -7537,7 +7561,8 @@ impl FolderView {
         }
         let p = self.content_point(ev.position);
         let base = if ev.modifiers.control || ev.modifiers.shift { self.selected.clone() } else { HashSet::new() };
-        self.marquee = Some(Marquee { start: p, cur: p, base });
+        let toggle = ev.modifiers.control && !ev.modifiers.shift;
+        self.marquee = Some(Marquee { start: p, cur: p, base, toggle });
     }
 
     /// The pointer moved while a selection box is being drawn, wherever it is now: over the list, over another part of the window
@@ -7589,7 +7614,8 @@ impl FolderView {
         m.cur = cur;
         let (x0, x1) = (f32::from(m.start.x.min(cur.x)), f32::from(m.start.x.max(cur.x)));
         let (y0, y1) = (f32::from(m.start.y.min(cur.y)), f32::from(m.start.y.max(cur.y)));
-        let mut sel = m.base.clone();
+        // (the items under the box; `marquee_selection` puts them together with the selection the box started from)
+        let mut sel = HashSet::new();
         let n = self.visible.len();
         if n > 0 && (y1 - y0 > 2.0 || x1 - x0 > 2.0) {
             match self.view_mode {
@@ -7703,7 +7729,9 @@ impl FolderView {
                 }
             }
         }
-        self.selected = sel;
+        if let Some(m) = self.marquee.as_ref() {
+            self.selected = marquee_selection(&m.base, sel, m.toggle);
+        }
         self.focus_walk = false;
         cx.notify();
     }
