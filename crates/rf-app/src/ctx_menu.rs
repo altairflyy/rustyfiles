@@ -1149,8 +1149,7 @@ fn sort_items(me: &Me, sort: rf_core::SortSpec, offers: crate::folder_view::sort
     let (prop_items, by_prop) = props;
     let by = |label: &str, k: SortKey| {
         Item::action(label.to_string(), MenuIcon::None, act(me, move |v, _, cx| {
-            let mut s = v.sort;
-            s.key = k;
+            let s = v.sort.with_key(k);
             v.set_sort_spec(s, cx)
         }))
         .checked(sort.key == k && !by_prop)
