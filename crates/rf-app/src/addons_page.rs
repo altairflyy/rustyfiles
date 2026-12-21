@@ -467,6 +467,27 @@ fn file_age(path: &std::path::Path) -> Option<std::time::Duration> {
 /// were downloaded again at every start).
 const LOGO_KEEP: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
 
+/// Downloads a picture, decodes it once, writes it to `path` only if valid, and optionally falls back to an older kept copy.
+fn fetch_and_cache<T>(
+    path: Option<&std::path::Path>,
+    fetch: impl FnOnce() -> Option<Vec<u8>>,
+    decode: impl Fn(&[u8]) -> Option<T>,
+    fallback_to_disk: bool,
+) -> Option<T> {
+    if let Some(bytes) = fetch()
+        && let Some(decoded) = decode(&bytes)
+    {
+        if let Some(path) = path {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(path, &bytes);
+        }
+        return Some(decoded);
+    }
+    fallback_to_disk.then(|| path.and_then(|p| std::fs::read(p).ok()).and_then(|b| decode(&b))).flatten()
+}
+
 /// A screenshot: the copy kept on disk when there is one (its file is named after its address, so a new picture has a new
 /// address and an old copy is never stale), else from the web, and kept. Runs off the interface thread.
 fn read_shot(url: &str) -> Option<(Arc<RenderImage>, f32)> {
@@ -474,15 +495,7 @@ fn read_shot(url: &str) -> Option<(Arc<RenderImage>, f32)> {
     if let Some(kept) = path.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|b| decode_shot(&b)) {
         return Some(kept);
     }
-    let fresh = addons::read_source_max(url, 8 << 20).ok().filter(|b| decode_shot(b).is_some());
-    if let (Some(bytes), Some(path)) = (&fresh, &path) {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(path, bytes);
-    }
-    let bytes = fresh.or_else(|| path.and_then(|p| std::fs::read(p).ok()))?;
-    decode_shot(&bytes)
+    fetch_and_cache(path.as_deref(), || addons::read_source_max(url, 8 << 20).ok(), decode_shot, false)
 }
 
 /// A screenshot's picture at twice its drawn height (for a 2x screen), with its width over its height. A picture from the web is
@@ -912,21 +925,13 @@ fn logo_path(id: &str, url: &str) -> Option<std::path::PathBuf> {
 /// thread.
 fn read_logo(id: &str, url: &str, fresh_wanted: bool) -> Option<Arc<RenderImage>> {
     let path = logo_path(id, url);
-    if !fresh_wanted
-        && kept_is_enough(path.as_deref().and_then(file_age), Some(LOGO_KEEP))
+    let tried_kept = !fresh_wanted && kept_is_enough(path.as_deref().and_then(file_age), Some(LOGO_KEEP));
+    if tried_kept
         && let Some(kept) = path.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|b| decode_logo(&b, url))
     {
         return Some(kept);
     }
-    let fresh = addons::read_source_max(url, 2 << 20).ok().filter(|b| decode_logo(b, url).is_some());
-    if let (Some(bytes), Some(path)) = (&fresh, &path) {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(path, bytes);
-    }
-    let bytes = fresh.or_else(|| path.and_then(|p| std::fs::read(p).ok()))?;
-    decode_logo(&bytes, url)
+    fetch_and_cache(path.as_deref(), || addons::read_source_max(url, 2 << 20).ok(), |b| decode_logo(b, url), !tried_kept)
 }
 
 /// A PNG, ICO or SVG's picture for the card (twice its 44 px, for a 2x screen). Pure.
@@ -2063,6 +2068,58 @@ mod tests {
         assert!(super::kept_is_enough(Some(Duration::from_secs(7 * 24 * 3600)), week));
         assert!(!super::kept_is_enough(Some(Duration::from_secs(8 * 24 * 3600)), week), "older than a week: asked again");
         assert!(super::kept_is_enough(Some(Duration::from_secs(400 * 24 * 3600)), None), "a screenshot's copy never ages");
+    }
+
+    #[test]
+    fn fetched_picture_is_decoded_once_and_broken_fetch_falls_back_to_disk() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = std::env::temp_dir().join(format!("rf-addons-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("logo.png");
+        let decodes = AtomicUsize::new(0);
+        let got = super::fetch_and_cache(
+            Some(&path),
+            || Some(b"valid".to_vec()),
+            |b| {
+                decodes.fetch_add(1, Ordering::Relaxed);
+                (b == b"valid").then(|| b.len())
+            },
+            true,
+        );
+        assert_eq!(got, Some(5));
+        assert_eq!(decodes.load(Ordering::Relaxed), 1, "fresh picture must be decoded once");
+        assert_eq!(std::fs::read(&path).unwrap(), b"valid");
+
+        // Broken fresh download must not overwrite the valid kept copy and falls back to disk when requested.
+        std::fs::write(&path, b"valid").unwrap();
+        let decodes = AtomicUsize::new(0);
+        let got = super::fetch_and_cache(
+            Some(&path),
+            || Some(b"broken".to_vec()),
+            |b| {
+                decodes.fetch_add(1, Ordering::Relaxed);
+                (b == b"valid").then(|| b.len())
+            },
+            true,
+        );
+        assert_eq!(got, Some(5));
+        assert_eq!(decodes.load(Ordering::Relaxed), 2, "fresh attempt once + disk fallback once");
+        assert_eq!(std::fs::read(&path).unwrap(), b"valid");
+
+        // When disk was already checked, do not re-read or re-decode it on a broken fetch.
+        let decodes = AtomicUsize::new(0);
+        let got = super::fetch_and_cache(
+            Some(&path),
+            || Some(b"broken".to_vec()),
+            |b| {
+                decodes.fetch_add(1, Ordering::Relaxed);
+                (b == b"valid").then(|| b.len())
+            },
+            false,
+        );
+        assert_eq!(got, None);
+        assert_eq!(decodes.load(Ordering::Relaxed), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An automatic update waits while something downloads, not while a finished torrent seeds.
