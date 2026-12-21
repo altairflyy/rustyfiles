@@ -791,6 +791,7 @@ impl Preview {
         if self.occluded {
             return;
         }
+        let bounds = visible_part(bounds, window);
         let r = Self::screen_rect(bounds, window);
         let Some(owner) = Self::owner(window) else { return };
         let Some(media) = self.real_of(&path) else { return };
@@ -967,6 +968,7 @@ impl Preview {
         if self.occluded {
             return;
         }
+        let bounds = visible_part(bounds, window);
         let scale = window.scale_factor();
         let origin = window.bounds().origin;
         let r = [
@@ -2259,4 +2261,13 @@ mod tests {
         assert_eq!(target_decision(&same, &other), TargetDecision::New);
         assert_eq!(target_decision(&None, &None), TargetDecision::Same);
     }
+}
+
+/// The part of a box that is shown: what the panes around it clip away is left out. A preview handler or the video draws in a
+/// window of its own, which no clipping of ours reaches, so it is placed over this part only. WHY (issue 4536): in a short
+/// Open / Save window the preview's box (at least 232 px high) ran past the bottom of its pane, and the Word or PDF preview
+/// covered the Open and Cancel buttons.
+fn visible_part(bounds: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {
+    let shown = bounds.intersect(&window.content_mask().bounds);
+    if shown.size.width <= px(0.) || shown.size.height <= px(0.) { Bounds { origin: bounds.origin, size: Size::default() } } else { shown }
 }
