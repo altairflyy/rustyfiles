@@ -83,10 +83,23 @@ impl HyperView {
         .detach();
     }
 
+    /// Releases the currently held cover texture from every window's sprite atlas.
+    fn drop_cover(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, old)) = self.cover.take() {
+            cx.defer(move |cx| cx.drop_image(old, None));
+        }
+    }
+
     /// The cover of a music activity's track, when Windows gave one: made into a picture once per cover.
     fn cover_of(&mut self, a: &Activity, cx: &mut Context<Self>) -> Option<std::sync::Arc<RenderImage>> {
-        let Activity::Music { title, .. } = a else { return None };
-        let art = super::sources::cover_for(title)?;
+        let Activity::Music { title, .. } = a else {
+            self.drop_cover(cx);
+            return None;
+        };
+        let Some(art) = super::sources::cover_for(title) else {
+            self.drop_cover(cx);
+            return None;
+        };
         if self.cover.as_ref().map(|c| c.0) != Some(art.id) {
             let next = super::super::control_centre::art_image(&art).map(|i| (art.id, i));
             if let Some((_, old)) = std::mem::replace(&mut self.cover, next) {
@@ -100,6 +113,7 @@ impl HyperView {
         self.shown = false;
         self.popup = None;
         self._watch = None;
+        self.drop_cover(cx);
         cx.notify();
     }
 }
@@ -174,6 +188,7 @@ impl Render for HyperView {
         };
         let (form, compact, minimal) = super::model(cx).map_or((Form::Hidden, None, None), |m| (m.form(), m.compact().cloned(), m.minimal().cloned()));
         let Some(a) = compact else {
+            self.drop_cover(cx);
             return div().size_full().into_any_element();
         };
         let cover = self.cover_of(&a, cx);
