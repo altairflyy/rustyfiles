@@ -442,16 +442,23 @@ pub(crate) fn raster_svg_bytes(svg: &[u8], px: u32) -> Option<Arc<RenderImage>> 
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
 }
 
-fn decode_raster_bytes(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+fn decode_raster_bytes(bytes: &[u8], px: u32) -> Option<Arc<RenderImage>> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_RASTER_SIDE);
     limits.max_image_height = Some(MAX_RASTER_SIDE);
+    limits.max_alloc = Some(64 * 1024 * 1024);
     reader.limits(limits);
     let img = reader.decode().ok()?;
     if img.width() == 0 || img.height() == 0 {
         return None;
     }
+    let max_side = raster_px(px).saturating_mul(2).min(1024);
+    let img = if img.width() > max_side || img.height() > max_side {
+        img.resize(max_side, max_side, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
     let mut buf = img.to_rgba8();
     to_bgra(buf.as_mut());
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buf)])))
@@ -475,7 +482,7 @@ fn decode(path: &Path, px: u32) -> Option<Arc<RenderImage>> {
     let img = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
         raster_svg_bytes(&bytes, px)
     } else {
-        decode_raster_bytes(&bytes)
+        decode_raster_bytes(&bytes, px)
     };
     cache_decoded(cache, key, img.clone());
     img
@@ -928,7 +935,18 @@ mod tests {
         bmp[22..26].copy_from_slice(&1i32.to_le_bytes());
         bmp[26..28].copy_from_slice(&1u16.to_le_bytes());
         bmp[28..30].copy_from_slice(&32u16.to_le_bytes());
-        assert!(decode_raster_bytes(&bmp).is_none(), "oversized raster icon must be rejected");
+        assert!(decode_raster_bytes(&bmp, 32).is_none(), "oversized raster icon must be rejected");
+    }
+
+    #[test]
+    fn oversized_icon_is_downscaled_for_cache() {
+        let img = image::RgbaImage::from_pixel(512, 512, image::Rgba([20, 40, 60, 255]));
+        let mut png = Vec::new();
+        img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let decoded = decode_raster_bytes(&png, 32).unwrap();
+        let bytes = decoded.as_bytes(0).unwrap();
+        // 2x HiDPI cap for px=32 is 64x64 BGRA (16 KiB) instead of 512x512 (1 MiB).
+        assert_eq!(bytes.len(), 64 * 64 * 4);
     }
 
     #[test]
