@@ -23,9 +23,18 @@ fn locales() {
     found.sort();
     // A `static`, not a `const`: a const is written out again where it is used, and the release build came to hold every translation
     // twice (6.8 MB more in rustyfiles.exe and in directlook.exe, seen in 0.9.8 against 0.9.4, and a start some 14 ms longer: issue 289).
-    let mut out = String::from("pub static LOCALES: &[(&str, &str)] = &[\n");
+    // Each file is stored DEFLATED and opened when its language is first used: 13 MB of JSON took that much of the program, which is
+    // read from the disk at every start (~2 ms a MB measured on 2026-12-20), and the download carried it for every language.
+    let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    let mut out = String::from("pub static LOCALES: &[(&str, &[u8])] = &[\n");
     for (code, path) in &found {
-        out += &format!("    ({code:?}, include_str!({:?})),\n", path.display().to_string());
+        use std::io::Write as _;
+        let json = std::fs::read(path).expect("read a locale file");
+        let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+        enc.write_all(&json).expect("deflate a locale file");
+        let packed = out_dir.join(format!("{code}.json.deflate"));
+        std::fs::write(&packed, enc.finish().expect("deflate a locale file")).expect("write a locale file");
+        out += &format!("    ({code:?}, include_bytes!({:?})),\n", packed.display().to_string());
     }
     out += "];\n";
     let dest = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("locales.rs");

@@ -301,10 +301,21 @@ static EN: LazyLock<HashMap<&'static str, &'static str>> =
 /// Parsed locale files, each on first use. Texts are leaked once (a few hundred per language).
 static TABLES: LazyLock<Vec<OnceLock<HashMap<u32, &'static str>>>> = LazyLock::new(|| LOCALES.iter().map(|_| OnceLock::new()).collect());
 
+/// A locale file as build.rs stored it (deflated) back to its text; an unreadable one is empty (and its language falls back to English).
+fn inflate(packed: &[u8]) -> String {
+    use std::io::Read as _;
+    let mut text = String::new();
+    if let Err(e) = flate2::read::DeflateDecoder::new(packed).read_to_string(&mut text) {
+        log::warn!("i18n: a locale file could not be unpacked: {e}");
+        text.clear();
+    }
+    text
+}
+
 fn table(i: u16) -> Option<&'static HashMap<u32, &'static str>> {
     let cell = TABLES.get(i as usize)?;
     Some(cell.get_or_init(|| {
-        let raw: HashMap<String, String> = serde_json::from_str(LOCALES[i as usize].1).unwrap_or_else(|e| {
+        let raw: HashMap<String, String> = serde_json::from_str(&inflate(LOCALES[i as usize].1)).unwrap_or_else(|e| {
             log::warn!("i18n: {} unreadable: {e}", LOCALES[i as usize].0);
             HashMap::new()
         });
@@ -472,6 +483,19 @@ macro_rules! t {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every locale is stored deflated (build.rs) and comes back as a table of its texts: one that failed would fall back to
+    /// English silently.
+    #[test]
+    fn every_stored_locale_unpacks_into_its_texts() {
+        assert!(LOCALES.len() > 40, "the locale files are embedded");
+        for (i, (code, packed)) in LOCALES.iter().enumerate() {
+            assert!(!packed.is_empty(), "{code}");
+            let text = inflate(packed);
+            assert!(text.trim_start().starts_with('{'), "{code} is JSON after unpacking");
+            assert!(table(i as u16).is_some_and(|t| t.len() > 100), "{code} has its texts");
+        }
+    }
 
     #[test]
     fn en_keys_unique_and_nonempty() {

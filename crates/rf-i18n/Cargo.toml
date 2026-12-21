@@ -15,6 +15,11 @@ log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 parking_lot.workspace = true
+# the locale files are stored deflated in the program and opened when their language is used (build.rs)
+flate2.workspace = true
+
+[build-dependencies]
+flate2.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
