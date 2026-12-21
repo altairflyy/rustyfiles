@@ -1685,9 +1685,9 @@ impl FolderView {
         .detach();
     }
 
-    /// Starts an OLE drag of the selection (to Explorer, the desktop, another tab…).
-    pub fn start_drag_out(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
-        let items = self.selection_paths();
+    /// Starts an OLE drag of the selection (to Explorer, the desktop, another tab…). `grabbed`: the entry the press was on.
+    pub fn start_drag_out(&mut self, grabbed: u32, _window: &mut Window, _cx: &mut Context<Self>) {
+        let items = from_grabbed(self.selection_paths(), self.path_of(grabbed).as_ref());
         // Members of an archive: Windows' own ZIP folder would hand them over as virtual files, which our windows (and many programs)
         // cannot take, so a drop on the sidebar did nothing. Up to a size they are extracted first and dragged as real files, as WinRAR
         // and 7-Zip do; dropping them anywhere then copies them there.
@@ -1709,6 +1709,15 @@ impl FolderView {
         }
         drag_paths_out(items);
     }
+}
+
+/// `items` in the order a drag hands them over: from the grabbed one to the end, then the ones before it. Explorer does the same, and
+/// a program that plays or opens what is dropped starts with the first (discussion 4612).
+pub(crate) fn from_grabbed<T: PartialEq>(mut items: Vec<T>, grabbed: Option<&T>) -> Vec<T> {
+    if let Some(at) = grabbed.and_then(|g| items.iter().position(|i| i == g)) {
+        items.rotate_left(at);
+    }
+    items
 }
 
 /// [`drag_paths_out`] for items of an FTP server: downloaded on a thread of their own into a temp folder first, then dragged as real
@@ -2399,6 +2408,23 @@ pub(crate) fn drop_on_program(program: PathBuf, files: Vec<PathBuf>, window: &mu
 /// The extension (with its dot) that a list hides for `e` under `ext`, preserving its original casing for rename commit.
 fn hidden_ext_for(e: &rf_core::Entry, ext: crate::folder_view::ExtDisplay) -> Option<String> {
     (!e.is_dir() && ext.hides(&e.ext)).then(|| e.name[e.stem_len()..].to_string())
+}
+
+#[cfg(test)]
+mod drag_order_tests {
+    use super::from_grabbed;
+
+    #[test]
+    fn a_drag_starts_with_the_grabbed_item_and_wraps_around() {
+        // (the orders File Explorer's own data object gave for the same selections)
+        assert_eq!(from_grabbed(vec![1, 2, 3, 4, 5, 6, 7, 8], Some(&4)), vec![4, 5, 6, 7, 8, 1, 2, 3]);
+        assert_eq!(from_grabbed(vec![1, 2, 3], Some(&1)), vec![1, 2, 3]);
+        assert_eq!(from_grabbed(vec![1, 2, 3], Some(&3)), vec![3, 1, 2]);
+        assert_eq!(from_grabbed(vec![2, 5, 7], Some(&5)), vec![5, 7, 2]);
+        // not among them, or not known: the order stays
+        assert_eq!(from_grabbed(vec![2, 5, 7], Some(&9)), vec![2, 5, 7]);
+        assert_eq!(from_grabbed(vec![2, 5, 7], None), vec![2, 5, 7]);
+    }
 }
 
 #[cfg(test)]

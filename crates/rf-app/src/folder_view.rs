@@ -1871,7 +1871,8 @@ pub struct FolderView {
     /// Where the right button went down on an item of the details or grid list: a move from there starts a drag with the right button
     /// (dropped on Explorer or the desktop, Windows asks Copy here / Move here), a release without one opens the menu (issue 557: the
     /// menu opened on the press, so a right-button drag never started). The columns layout still opens it on the press.
-    right_press: Option<Point<Pixels>>,
+    /// With the entry it was on.
+    right_press: Option<(Point<Pixels>, u32)>,
     /// The item of Home's recent list that a click selected: shown in the preview pane, given to the menu (issue 440).
     home_selected: Option<PathBuf>,
     /// Home's tiles that a click can select, group by group as drawn, for the arrow keys (issue 2072); set by `render_home`.
@@ -7137,7 +7138,7 @@ impl FolderView {
             }
         }
         let band = row_press_band(self.view_mode, on_name || on_icon || on_text, was_selected, cx.global::<crate::settings::Settings>().row_selection_box, plain);
-        self.drag_origin = Some(RowPress { origin: ev.position, open_on_release: plain && single && !second, on_release, band });
+        self.drag_origin = Some(RowPress { origin: ev.position, item: ei, open_on_release: plain && single && !second, on_release, band });
         // Explorer: a click on the name of the item that was already the only one selected
         // renames it, once the double-click time passes without a second click or a drag
         if plain && !single && ev.click_count == 1 && on_name && was_only && had_focus && !was_renaming {
@@ -7595,10 +7596,11 @@ impl FolderView {
             return;
         }
         if d.x.abs() + d.y.abs() > px(8.) {
+            let grabbed = press.item;
             self.drag_origin = None;
             self.slow_click = None;
             self.hover_pick = None;
-            self.start_drag_out(window, cx);
+            self.start_drag_out(grabbed, window, cx);
         }
     }
 
@@ -8938,7 +8940,8 @@ impl FolderView {
             return;
         }
         window.focus(&self.focus, cx);
-        if let Some(&ei) = self.visible.get(vi) {
+        let on = self.visible.get(vi).copied();
+        if let Some(ei) = on {
             if !self.selected.contains(&ei) {
                 self.select_only(vi);
                 self.reveal_item(vi);
@@ -8946,7 +8949,7 @@ impl FolderView {
         }
         cx.notify();
         match at {
-            Some(at) => self.right_press = Some(at),
+            Some(at) => self.right_press = on.map(|ei| (at, ei)),
             None => self.show_context_menu(false, window, cx),
         }
     }
@@ -10724,13 +10727,13 @@ impl FolderView {
                                         if std::mem::take(&mut v.pointer_away) {
                                             cx.notify();
                                         }
-                                        if let Some(at) = v.right_press {
+                                        if let Some((at, grabbed)) = v.right_press {
                                             if ev.pressed_button != Some(MouseButton::Right) {
                                                 v.right_press = None;
                                             } else if (ev.position - at).x.abs() + (ev.position - at).y.abs() > px(8.) {
                                                 // Windows follows the right button too, so the drop asks what to do.
                                                 v.right_press = None;
-                                                v.start_drag_out(window, cx);
+                                                v.start_drag_out(grabbed, window, cx);
                                             }
                                             return;
                                         }
@@ -13864,6 +13867,8 @@ struct ColPick {
 
 struct RowPress {
     origin: Point<Pixels>,
+    /// The entry the press was on: a drag hands the selection over starting from it.
+    item: u32,
     open_on_release: bool,
     on_release: Release,
     /// Pressed beside the item's icon and name (Details and Columns, whose rows are as wide as the list): moved, the press draws a
