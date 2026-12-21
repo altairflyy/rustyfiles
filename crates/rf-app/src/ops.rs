@@ -1607,11 +1607,10 @@ impl FolderView {
                 MenuOutcome::Custom(MENU_REFRESH) => v.refresh(cx),
                 MenuOutcome::Custom(MENU_NEW_FOLDER) | MenuOutcome::NewFolder => v.create_new_here(true, cx),
                 MenuOutcome::Custom(MENU_NEW_TEXT) => v.create_new_here(false, cx),
-                // (Windows made the file, New > Text Document or another type: it is selected and, with "Rename a new item right
-                // away" on, its name box opens, as for a new folder; issue 2544)
+                // (Windows made the file, New > Text Document or another type: it is selected and its rename box opens,
+                // as for a new folder; issue 2544)
                 MenuOutcome::NewFile(path) => {
-                    let open_rename = crate::settings::starts_rename_after_create(cx.global::<crate::settings::Settings>());
-                    v.expect_new_item(path.file_name().map(|n| n.to_string_lossy().into_owned()), open_rename, cx);
+                    v.expect_new_item(path.file_name().map(|n| n.to_string_lossy().into_owned()), cx);
                 }
                 MenuOutcome::Custom(MENU_COPY_PATH) => v.copy_path(cx),
                 MenuOutcome::Custom(MENU_COPY_NAME) if background => copy_folder_name(&paste_dir_ui, cx),

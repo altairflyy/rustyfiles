@@ -5649,7 +5649,7 @@ impl Workspace {
                                 })
                                 .child(Icon::new(L::SquareTerminal).size(px(12.)))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(move |_this, ev: &ClickEvent, _, cx| {
+                                .on_click(cx.listener(move |_this, ev: &ClickEvent, _, _cx| {
                                     let dir = dir.clone();
                                     // (inalterm when it is the terminal chosen, as the menu's row; a Discord report, 2026-12-19;
                                     // Ctrl+Shift+click as administrator, issue 4619)
@@ -6238,7 +6238,7 @@ impl Workspace {
                         })
                         .child(Icon::new(L::SquareTerminal).size(px(12.)))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |_this, ev: &ClickEvent, _, cx| {
+                        .on_click(cx.listener(move |_this, ev: &ClickEvent, _, _cx| {
                             let dir = dir.clone();
                             // (inalterm when it is the terminal chosen, as the menu's row; a Discord report, 2026-12-19;
                             // Ctrl+Shift+click as administrator, issue 4619)
