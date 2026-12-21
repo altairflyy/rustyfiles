@@ -1050,10 +1050,11 @@ unsafe fn bitmap_bgra(hbm: windows::Win32::Graphics::Gdi::HBITMAP) -> Option<She
     if unsafe { GetObjectW(HGDIOBJ(hbm.0), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _)) } == 0 {
         return None;
     }
-    let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
-    if bm.bmBitsPixel == 0 || w <= 0 || h <= 0 || w > 256 || h > 256 {
+    let (w, h) = (bm.bmWidth, bm.bmHeight.unsigned_abs());
+    if bm.bmBitsPixel == 0 || w <= 0 || h == 0 || w > 256 || h > 256 {
         return None;
     }
+    let h = h as i32;
     let mut bi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
