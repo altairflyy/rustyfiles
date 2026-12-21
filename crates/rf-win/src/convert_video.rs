@@ -623,12 +623,14 @@ impl Frames {
         let (mut p, mut len) = (std::ptr::null_mut::<u8>(), 0u32);
         unsafe { buf.Lock(&mut p, None, Some(&mut len))? };
         let result = (|| {
-            ensure!(!p.is_null() && len as usize >= w * h * 4, "a picture of the video came back too short");
-            let src = unsafe { std::slice::from_raw_parts(p, w * h * 4) };
-            let mut out = vec![0u8; w * h * 4];
+            let row_bytes = w.checked_mul(4).ok_or_else(|| anyhow!("a picture of the video is too large"))?;
+            let total = row_bytes.checked_mul(h).ok_or_else(|| anyhow!("a picture of the video is too large"))?;
+            ensure!(!p.is_null() && len as usize >= total, "a picture of the video came back too short");
+            let src = unsafe { std::slice::from_raw_parts(p, total) };
+            let mut out = vec![0u8; total];
             for y in 0..h {
                 let from = if self.bottom_up { h - 1 - y } else { y };
-                let (s, d) = (&src[from * w * 4..(from + 1) * w * 4], &mut out[y * w * 4..(y + 1) * w * 4]);
+                let (s, d) = (&src[from * row_bytes..(from + 1) * row_bytes], &mut out[y * row_bytes..(y + 1) * row_bytes]);
                 for (sp, dp) in s.chunks_exact(4).zip(d.chunks_exact_mut(4)) {
                     // (BGRX to RGBA, solid)
                     dp.copy_from_slice(&[sp[2], sp[1], sp[0], 255]);

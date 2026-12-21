@@ -495,7 +495,8 @@ fn hbitmap_to_bgra(hbmp: HBITMAP) -> anyhow::Result<Bgra> {
         // Let GDI hand the rows over top-down: the DIB's own row order can't be trusted (for
         // EXIF-rotated photos the shell returns a top-down section that GetObject reports as
         // bottom-up, which turned those thumbnails upside down).
-        let mut data = vec![0u8; (w * h * 4) as usize];
+        let byte_len = (w as usize).checked_mul(h as usize).and_then(|px| px.checked_mul(4)).ok_or_else(|| anyhow::anyhow!("bitmap size overflow"))?;
+        let mut data = vec![0u8; byte_len];
         let mut bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,

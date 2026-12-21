@@ -51,6 +51,9 @@ unsafe fn sid_string(sid: PSID) -> Option<String> {
     let mut p = PWSTR::null();
     unsafe {
         ConvertSidToStringSidW(sid, &mut p).ok()?;
+        if p.0.is_null() {
+            return None;
+        }
         let s = from_wide(std::slice::from_raw_parts(p.0, wcslen(p.0)));
         let _ = LocalFree(Some(HLOCAL(p.0.cast())));
         Some(s)

@@ -266,8 +266,13 @@ pub(crate) fn hicon_to_bgra(icon: windows::Win32::UI::WindowsAndMessaging::HICON
             return None;
         }
         let (w, h) = (bm.bmWidth as u32, bm.bmHeight as u32);
+        if w > 1024 || h > 1024 {
+            free(&ii);
+            return None;
+        }
         let read = |bmp: windows::Win32::Graphics::Gdi::HBITMAP| -> Option<Vec<u8>> {
-            let mut data = vec![0u8; (w * h * 4) as usize];
+            let byte_len = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+            let mut data = vec![0u8; byte_len];
             let mut bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: size_of::<BITMAPINFOHEADER>() as u32,

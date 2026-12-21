@@ -87,7 +87,7 @@ fn list_shares(server: &str) -> std::io::Result<Vec<Share>> {
             for it in items {
                 // (printer shares too: File Explorer lists them next to the folders, issue 2488)
                 let Some(printer) = share_kind(it.shi1_type.0) else { continue };
-                let name = unsafe { it.shi1_netname.to_string() }.unwrap_or_default();
+                let name = if it.shi1_netname.is_null() { String::new() } else { unsafe { it.shi1_netname.to_string() }.unwrap_or_default() };
                 if name.is_empty() || name.ends_with('$') {
                     continue;
                 }
