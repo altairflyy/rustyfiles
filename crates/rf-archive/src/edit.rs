@@ -378,10 +378,10 @@ fn rewrite_zip(
         encrypted |= f.encrypted();
         let name = names::entry_name(f.name_raw(), f.name().context(crate::tr::tr("Zip girdi adı çözülemedi"))?).into_owned();
         if !removed(&name) {
-            keep_bytes += f.compressed_size();
+            keep_bytes = keep_bytes.saturating_add(f.compressed_size());
         }
     }
-    ctx.total += keep_bytes;
+    ctx.total = ctx.total.saturating_add(keep_bytes);
     let pw = if encrypted { opts.pw() } else { None };
     let mut zw = zip::ZipWriter::new(BufWriter::with_capacity(CHUNK, crate::create_part(part)?));
     let mut n_removed = 0u64;
@@ -662,19 +662,19 @@ fn rewrite_7z(
         if removed(&e.name) {
             gone[b] += 1;
         } else {
-            kept[b] += e.size;
+            kept[b] = kept[b].saturating_add(e.size);
         }
     }
     // A raw copy needs every entry's CRC (a lone entry may keep it on the block).
     let raw: Vec<bool> = (0..blocks).map(|b| gone[b] == 0 && (crcs[b] || files[b] == 1 && ar.blocks[b].has_crc)).collect();
     let (firsts, sizes) = (ar.stream_map.block_first_pack_stream_index(), ar.pack_sizes());
     for b in (0..blocks).filter(|&b| files[b] > 0) {
-        ctx.total += if raw[b] {
+        ctx.total = ctx.total.saturating_add(if raw[b] {
             let end = firsts.get(b + 1).copied().unwrap_or(sizes.len());
-            sizes.get(firsts[b]..end).map_or(0, |s| s.iter().sum())
+            sizes.get(firsts[b]..end).map_or(0, |s| s.iter().copied().fold(0u64, u64::saturating_add))
         } else {
             kept[b]
-        };
+        });
     }
 
     let file = crate::create_part(part).with_context(|| crate::tr::tr("7z oluşturulamadı"))?;
@@ -734,7 +734,7 @@ fn rewrite_tar(
     ctx: &mut CompressCtx,
 ) -> Result<u64> {
     let old_len = super::source_len(archive)?;
-    ctx.total += old_len;
+    ctx.total = ctx.total.saturating_add(old_len);
     let counter = Rc::new(Cell::new(0u64));
     let mut ar = tar::Archive::new(open_stream(kind, archive, counter.clone())?);
     let out = BufWriter::with_capacity(CHUNK, crate::create_part(part)?);

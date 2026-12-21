@@ -121,18 +121,18 @@ impl Store {
         }
         let size = kept.size();
         // Can it fit at all once every unpinned entry is gone? If not, nothing is evicted for it.
-        let (pinned, pinned_bytes) = self.list.iter().filter(|e| e.pinned).fold((0usize, 0usize), |(n, b), e| (n + 1, b + e.kept.size()));
-        if pinned + 1 > self.limits.max_entries || pinned_bytes + size > self.limits.max_total_bytes {
+        let (pinned, pinned_bytes) = self.list.iter().filter(|e| e.pinned).fold((0usize, 0usize), |(n, b), e| (n + 1, b.saturating_add(e.kept.size())));
+        if pinned + 1 > self.limits.max_entries || pinned_bytes.saturating_add(size) > self.limits.max_total_bytes {
             let mut kept = kept;
             kept.wipe();
             return None;
         }
         // Evict oldest unpinned first until the new one fits.
-        while self.list.len() + 1 > self.limits.max_entries || self.total + size > self.limits.max_total_bytes {
+        while self.list.len() + 1 > self.limits.max_entries || self.total.saturating_add(size) > self.limits.max_total_bytes {
             match self.list.iter().rposition(|e| !e.pinned) {
                 Some(i) => {
                     let mut gone = self.list.remove(i).unwrap();
-                    self.total -= gone.kept.size();
+                    self.total = self.total.saturating_sub(gone.kept.size());
                     gone.kept.wipe();
                 }
                 None => return None,
@@ -140,7 +140,7 @@ impl Store {
         }
         let id = self.next_id;
         self.next_id += 1;
-        self.total += size;
+        self.total = self.total.saturating_add(size);
         self.list.push_front(Entry { id, kept, pinned: false, at_ms: now_ms });
         Some(id)
     }
