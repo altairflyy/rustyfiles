@@ -64,7 +64,13 @@ pub fn decode_square(bytes: &[u8], px: u32) -> Option<Bgra> {
     if !(1..=1024).contains(&px) {
         return None;
     }
-    let rgba = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let rgba = reader.decode().ok()?.to_rgba8();
     let (w, h) = rgba.dimensions();
     if w == 0 || h == 0 {
         return None;
@@ -193,6 +199,16 @@ mod tests {
         assert!(decode_square(b"not a picture", 32).is_none());
         assert!(decode_square(&bytes, 0).is_none());
         assert!(decode_square(&bytes, 5000).is_none());
+        let mut bmp = [0u8; 54];
+        bmp[0..2].copy_from_slice(b"BM");
+        bmp[2..6].copy_from_slice(&54u32.to_le_bytes());
+        bmp[10..14].copy_from_slice(&54u32.to_le_bytes());
+        bmp[14..18].copy_from_slice(&40u32.to_le_bytes());
+        bmp[18..22].copy_from_slice(&9000i32.to_le_bytes());
+        bmp[22..26].copy_from_slice(&1i32.to_le_bytes());
+        bmp[26..28].copy_from_slice(&1u16.to_le_bytes());
+        bmp[28..30].copy_from_slice(&32u16.to_le_bytes());
+        assert!(decode_square(&bmp, 32).is_none());
     }
 
     /// Reads this account's picture if it has one and says its size; changes nothing. Needs the account's own session.

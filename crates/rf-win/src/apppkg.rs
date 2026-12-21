@@ -41,7 +41,13 @@ pub struct AppInfo {
 
 /// The package icon, decoded and at most `max` pixels on a side.
 pub fn icon(bytes: &[u8], max: u32) -> Option<crate::thumbs::Bgra> {
-    let img = image::load_from_memory(bytes).ok()?;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let img = reader.decode().ok()?;
     let img = if img.width() > max || img.height() > max { img.resize(max, max, image::imageops::FilterType::Triangle) } else { img };
     let mut rgba = img.into_rgba8();
     for px in rgba.chunks_exact_mut(4) {
@@ -945,5 +951,19 @@ mod tests {
     #[test]
     fn unescapes_entities() {
         assert_eq!(unescape("A &amp; B &lt;x&gt; &#252;&#x131; &bogus; &"), "A & B <x> üı &bogus; &");
+    }
+
+    #[test]
+    fn oversized_package_icon_is_refused() {
+        let mut bmp = [0u8; 54];
+        bmp[0..2].copy_from_slice(b"BM");
+        bmp[2..6].copy_from_slice(&54u32.to_le_bytes());
+        bmp[10..14].copy_from_slice(&54u32.to_le_bytes());
+        bmp[14..18].copy_from_slice(&40u32.to_le_bytes());
+        bmp[18..22].copy_from_slice(&9000i32.to_le_bytes());
+        bmp[22..26].copy_from_slice(&1i32.to_le_bytes());
+        bmp[26..28].copy_from_slice(&1u16.to_le_bytes());
+        bmp[28..30].copy_from_slice(&32u16.to_le_bytes());
+        assert!(icon(&bmp, 64).is_none());
     }
 }
