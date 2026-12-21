@@ -84,11 +84,14 @@ impl HyperView {
     }
 
     /// The cover of a music activity's track, when Windows gave one: made into a picture once per cover.
-    fn cover_of(&mut self, a: &Activity) -> Option<std::sync::Arc<RenderImage>> {
+    fn cover_of(&mut self, a: &Activity, cx: &mut Context<Self>) -> Option<std::sync::Arc<RenderImage>> {
         let Activity::Music { title, .. } = a else { return None };
         let art = super::sources::cover_for(title)?;
         if self.cover.as_ref().map(|c| c.0) != Some(art.id) {
-            self.cover = super::super::control_centre::art_image(&art).map(|i| (art.id, i));
+            let next = super::super::control_centre::art_image(&art).map(|i| (art.id, i));
+            if let Some((_, old)) = std::mem::replace(&mut self.cover, next) {
+                cx.defer(move |cx| cx.drop_image(old, None));
+            }
         }
         self.cover.as_ref().map(|c| c.1.clone())
     }
@@ -173,7 +176,7 @@ impl Render for HyperView {
         let Some(a) = compact else {
             return div().size_full().into_any_element();
         };
-        let cover = self.cover_of(&a);
+        let cover = self.cover_of(&a, cx);
         let body = if form == Form::Expanded { expanded(&a, cover, ink, cx) } else { capsule(&a, cover, minimal.as_ref(), ink) };
         div()
             .id("hyperisland")
