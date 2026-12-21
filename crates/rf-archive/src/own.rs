@@ -119,7 +119,7 @@ struct OpenFile {
 impl DiskSink<'_> {
     /// Records `e` as the reason extraction stops and returns the error rarchive passes up.
     fn fail(&self, e: anyhow::Error) -> io::Error {
-        self.sh.error.lock().unwrap().get_or_insert(e);
+        parwrite::lock_or_recover(&self.sh.error).get_or_insert(e);
         io::Error::other("extraction stopped")
     }
 
@@ -204,11 +204,11 @@ impl rarchive::Sink for DiskSink<'_> {
             return Ok(false);
         }
         if e.is_link {
-            self.sh.stats.lock().unwrap().skipped += 1;
+            parwrite::lock_or_recover(&self.sh.stats).skipped += 1;
             return Ok(false);
         }
         let at = {
-            let mut relinked = self.sh.relinked.lock().unwrap_or_else(|p| p.into_inner());
+            let mut relinked = parwrite::lock_or_recover(&self.sh.relinked);
             match crate::unlinked(self.sh.dest, &rel, e.is_dir, &mut relinked) {
                 Ok(r) => r,
                 Err(x) => {
@@ -221,12 +221,12 @@ impl rarchive::Sink for DiskSink<'_> {
         if e.is_dir {
             std::fs::create_dir_all(&wanted)
                 .map_err(|x| self.fail(anyhow::Error::new(x).context(crate::tr::tr("Klasör oluşturulamadı: {path}").replace("{path}", &wanted.display().to_string()))))?;
-            self.sh.stats.lock().unwrap().dirs += 1;
+            parwrite::lock_or_recover(&self.sh.stats).dirs += 1;
             return Ok(false);
         }
         // the pool only makes new files: one that takes another's place is written below
         if self.pool.is_some() && !over && e.size <= parwrite::SMALL {
-            *self.sh.current.lock().unwrap() = name;
+            *parwrite::lock_or_recover(&self.sh.current) = name;
             self.small = Some(SmallFile { wanted, mtime: mtime(e), data: Vec::with_capacity(e.size as usize) });
             return Ok(true);
         }
@@ -250,9 +250,9 @@ impl rarchive::Sink for DiskSink<'_> {
             }
         };
         if target != wanted && !over {
-            self.sh.stats.lock().unwrap().renamed += 1;
+            parwrite::lock_or_recover(&self.sh.stats).renamed += 1;
         }
-        *self.sh.current.lock().unwrap() = name;
+        *parwrite::lock_or_recover(&self.sh.current) = name;
         let over = (over && target != wanted).then_some(wanted);
         self.open = Some(OpenFile { w: BufWriter::with_capacity(1 << 20, file), target, over, mtime: mtime(e), written: 0 });
         Ok(true)
@@ -299,7 +299,7 @@ impl rarchive::Sink for DiskSink<'_> {
             let _ = std::fs::remove_file(&target);
             return Err(self.fail(x));
         }
-        let mut st = self.sh.stats.lock().unwrap();
+        let mut st = parwrite::lock_or_recover(&self.sh.stats);
         st.files += 1;
         st.bytes += o.written;
         Ok(())
@@ -403,7 +403,7 @@ pub(crate) fn extract(
         relinked: Mutex::new(std::collections::HashMap::new()),
     };
     let report = |progress: &mut dyn FnMut(Progress), sh: &Shared| {
-        let current = sh.current.lock().unwrap().clone();
+        let current = parwrite::lock_or_recover(&sh.current).clone();
         progress(Progress { done_bytes: sh.done.load(Ordering::Relaxed), total_bytes: total, current });
     };
     // a solid archive decodes on one thread, which would also create every file, one by one
@@ -420,7 +420,7 @@ pub(crate) fn extract(
                 }
                 match pool.finish() {
                     Ok((files, bytes, renamed)) => {
-                        let mut st = sh.stats.lock().unwrap();
+                        let mut st = parwrite::lock_or_recover(&sh.stats);
                         st.files += files;
                         st.bytes += bytes;
                         st.renamed += renamed;
@@ -428,7 +428,7 @@ pub(crate) fn extract(
                     // Cancellation while draining must not replace a decoder failure.
                     Err(x) if r.is_err() && x.is::<Cancelled>() => {}
                     Err(x) => {
-                        sh.error.lock().unwrap().get_or_insert(x);
+                        parwrite::lock_or_recover(&sh.error).get_or_insert(x);
                         r = r.and(Err(rarchive::Error::Io(io::Error::other("writing stopped"))));
                     }
                 }
@@ -449,13 +449,13 @@ pub(crate) fn extract(
         }
     });
     if let Err(e) = result {
-        if let Some(own) = sh.error.lock().unwrap().take() {
+        if let Some(own) = parwrite::lock_or_recover(&sh.error).take() {
             return Err(own);
         }
         return Err(map_err(e));
     }
-    *sh.current.lock().unwrap() = String::new();
+    *parwrite::lock_or_recover(&sh.current) = String::new();
     report(progress, &sh);
-    Ok(sh.stats.into_inner().unwrap())
+    Ok(sh.stats.into_inner().unwrap_or_else(|e| e.into_inner()))
 }
 

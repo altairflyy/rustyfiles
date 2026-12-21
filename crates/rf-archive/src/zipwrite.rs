@@ -127,7 +127,7 @@ impl<'a, T> Pool<'a, T> {
         loop {
             // take the next in-memory file, once its memory fits (or nothing else is held)
             let i = {
-                let mut d = self.dispatch.lock().unwrap();
+                let mut d = crate::parwrite::lock_or_recover(&self.dispatch);
                 loop {
                     if self.stop.load(Ordering::Relaxed) {
                         return;
@@ -144,18 +144,18 @@ impl<'a, T> Pool<'a, T> {
                         d.next += 1;
                         break d.next - 1;
                     }
-                    d = self.room.wait(d).unwrap();
+                    d = crate::parwrite::wait_or_recover(&self.room, d);
                 }
             };
             let r = (self.work)(&self.items[i]);
-            self.done.lock().unwrap().insert(i, r);
+            crate::parwrite::lock_or_recover(&self.done).insert(i, r);
             self.ready.notify_all();
         }
     }
 
     fn release(&self, i: usize) {
         let need = self.items[i].size.max(1) * 2;
-        let mut d = self.dispatch.lock().unwrap();
+        let mut d = crate::parwrite::lock_or_recover(&self.dispatch);
         d.reserved = d.reserved.saturating_sub(need);
         drop(d);
         self.room.notify_all();
@@ -169,7 +169,7 @@ impl<'a, T> Pool<'a, T> {
 
 /// Waits for result `i` in `done`, polling `cancelled` meanwhile; `None` when cancelled.
 fn wait_for<T>(done: &Mutex<BTreeMap<usize, Result<T>>>, ready: &Condvar, i: usize, cancelled: &dyn Fn() -> bool) -> Option<Result<T>> {
-    let mut done = done.lock().unwrap();
+    let mut done = crate::parwrite::lock_or_recover(done);
     loop {
         if let Some(r) = done.remove(&i) {
             return Some(r);
@@ -177,7 +177,7 @@ fn wait_for<T>(done: &Mutex<BTreeMap<usize, Result<T>>>, ready: &Condvar, i: usi
         if cancelled() {
             return None;
         }
-        done = ready.wait_timeout(done, std::time::Duration::from_millis(25)).unwrap().0;
+        done = crate::parwrite::wait_timeout_or_recover(ready, done, std::time::Duration::from_millis(25));
     }
 }
 
@@ -383,13 +383,13 @@ pub(crate) fn write_stream(s: &mut crate::convert::Stream, part: &mut crate::Par
     std::thread::scope(|sc| -> Result<()> {
         for _ in 0..threads {
             sc.spawn(|| loop {
-                let job = inbox.lock().unwrap().recv();
+                let job = crate::parwrite::lock_or_recover(&inbox).recv();
                 let Ok((i, raw)) = job else { return };
                 if stop.load(Ordering::Relaxed) {
                     return;
                 }
                 let r = pack_bytes(raw, level);
-                done.lock().unwrap().insert(i, r);
+                crate::parwrite::lock_or_recover(&done).insert(i, r);
                 ready.notify_all();
             });
         }
@@ -454,7 +454,7 @@ impl Queue {
         let Some(job) = self.waiting.front().map(|(_, job)| *job) else { return Ok(false) };
         let packed = match job {
             None => None,
-            Some((i, _)) if !wait && !done.lock().unwrap().contains_key(&i) => return Ok(false),
+            Some((i, _)) if !wait && !crate::parwrite::lock_or_recover(done).contains_key(&i) => return Ok(false),
             Some((i, need)) => {
                 let Some(p) = wait_for(done, ready, i, ctx.cancelled) else {
                     ctx.was_cancelled = true;

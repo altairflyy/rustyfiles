@@ -10,12 +10,24 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::SystemTime;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
 
 use super::{Cancelled, unique_path};
+
+pub(crate) fn lock_or_recover<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(crate) fn wait_or_recover<'a, T>(cv: &Condvar, guard: MutexGuard<'a, T>) -> MutexGuard<'a, T> {
+    cv.wait(guard).unwrap_or_else(|e| e.into_inner())
+}
+
+pub(crate) fn wait_timeout_or_recover<'a, T>(cv: &Condvar, guard: MutexGuard<'a, T>, dur: Duration) -> MutexGuard<'a, T> {
+    cv.wait_timeout(guard, dur).unwrap_or_else(|e| e.into_inner()).0
+}
 
 /// Files up to this size go to the pool (bigger ones are streamed by the caller).
 pub(crate) const SMALL: u64 = 4 << 20;
@@ -66,9 +78,9 @@ pub(crate) fn write_new(wanted: &Path, data: &[u8], mtime: Option<SystemTime>, m
     // each folder once (asking the file system again per file costs two calls through the
     // antivirus filter)
     if let Some(parent) = wanted.parent() {
-        if !made.lock().unwrap().contains(parent) {
+        if !lock_or_recover(made).contains(parent) {
             fs::create_dir_all(parent).with_context(|| crate::tr::tr("Klasör oluşturulamadı: {path}").replace("{path}", &parent.display().to_string()))?;
-            made.lock().unwrap().insert(parent.to_path_buf());
+            lock_or_recover(made).insert(parent.to_path_buf());
         }
     }
     // the plain name first; only a clash looks for a free one
@@ -124,9 +136,9 @@ impl ParWriter {
         self.check()?;
         let n = data.len() as u64;
         {
-            let mut q = self.sh.queued.lock().unwrap();
+            let mut q = lock_or_recover(&self.sh.queued);
             while *q > 0 && *q + n > BUDGET && !self.sh.failed.load(Ordering::Relaxed) {
-                q = self.sh.room.wait(q).unwrap();
+                q = wait_or_recover(&self.sh.room, q);
             }
             *q += n;
         }
@@ -140,7 +152,7 @@ impl ParWriter {
     /// A writer's error, if one happened.
     pub(crate) fn check(&self) -> Result<()> {
         if self.sh.failed.load(Ordering::Relaxed) {
-            if let Some(e) = self.sh.error.lock().unwrap().take() {
+            if let Some(e) = lock_or_recover(&self.sh.error).take() {
                 return Err(e);
             }
             anyhow::bail!(crate::tr::tr("Yazma hatası"));
@@ -182,7 +194,7 @@ impl Drop for ParWriter {
 
 fn worker(rx: &Mutex<Receiver<Job>>, sh: &Shared) {
     loop {
-        let job = match rx.lock().unwrap().recv() {
+        let job = match lock_or_recover(rx).recv() {
             Ok(j) => j,
             Err(_) => return,
         };
@@ -199,7 +211,7 @@ fn worker(rx: &Mutex<Receiver<Job>>, sh: &Shared) {
                     }
                 }
                 Err(e) => {
-                    let mut slot = sh.error.lock().unwrap();
+                    let mut slot = lock_or_recover(&sh.error);
                     if slot.is_none() {
                         *slot = Some(e);
                     }
@@ -208,7 +220,9 @@ fn worker(rx: &Mutex<Receiver<Job>>, sh: &Shared) {
             }
         }
         drop(job);
-        *sh.queued.lock().unwrap() -= n;
+        let mut q = lock_or_recover(&sh.queued);
+        *q = q.saturating_sub(n);
+        drop(q);
         sh.room.notify_all();
     }
 }
@@ -279,5 +293,52 @@ mod tests {
         pw.abandon();
         drop(pw); // joins the writers
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn poisoned_locks_and_condvars_recover_without_panicking() {
+        let made = Arc::new(Mutex::new(HashSet::new()));
+        let made_c = made.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = made_c.lock().unwrap();
+            panic!("poison made mutex");
+        })
+        .join();
+        assert!(made.is_poisoned());
+
+        let d = tmp("poison");
+        let target = d.join("sub/file.txt");
+        let renamed = write_new(&target, b"ok", None, &made).unwrap();
+        assert!(!renamed);
+        assert_eq!(fs::read(&target).unwrap(), b"ok");
+        let _ = fs::remove_dir_all(&d);
+
+        let pair = Arc::new((Mutex::new(false), Condvar::new()));
+        let pair_c = pair.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = pair_c.0.lock().unwrap();
+            panic!("poison condvar mutex");
+        })
+        .join();
+        assert!(pair.0.is_poisoned());
+
+        let g = lock_or_recover(&pair.0);
+        let g = wait_timeout_or_recover(&pair.1, g, Duration::from_millis(1));
+        assert!(!*g);
+        drop(g);
+
+        let pair_w = pair.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            *lock_or_recover(&pair_w.0) = true;
+            pair_w.1.notify_all();
+        });
+        let mut g = lock_or_recover(&pair.0);
+        while !*g {
+            g = wait_or_recover(&pair.1, g);
+        }
+        assert!(*g);
+        drop(g);
+        handle.join().unwrap();
     }
 }
