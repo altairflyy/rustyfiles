@@ -1196,11 +1196,20 @@ fn region_differs(last: Option<&[hit::Part]>, parts: &[hit::Part]) -> bool {
 
 /// Shows or hides the islands of one dock (a full-screen application is in front on its monitor, or left it).
 fn apply_visibility(mon: MonId, cx: &mut App) {
-    // a slide under way stops here, and its windows go back to their places
-    let stopped = host_mut(cx).and_then(|h| h.dock_mut(mon)).map(|d| {
-        d.slide_gen = d.slide_gen.wrapping_add(1);
-        std::mem::replace(&mut d.sliding, false)
-    });
+    // A slide that takes the dock away is left to run: it hides the islands at its end anyway. Stopped here, the dock vanished in the
+    // middle of its slide whenever a full-screen program came in front during it: the Windows key that put the Start panel away over
+    // a game gives the game the keyboard back only after the panel has shrunk into its island, by which time auto-hide's slide has
+    // begun (a click on the game brings the game in front before the slide begins, and the dock slid away in full).
+    let leaving = host_mut(cx).and_then(|h| h.dock_mut(mon)).is_some_and(|d| slide_ends_hidden(d.sliding, d.tucked));
+    // any other slide under way stops here, and its windows go back to their places
+    let stopped = if leaving {
+        None
+    } else {
+        host_mut(cx).and_then(|h| h.dock_mut(mon)).map(|d| {
+            d.slide_gen = d.slide_gen.wrapping_add(1);
+            std::mem::replace(&mut d.sliding, false)
+        })
+    };
     // (the middle island tells the shell hook again where minimized windows go: at the icon that is on screen, or nowhere while the
     // dock is away (issue 2759); taken out first so the borrow of the host below is free)
     let middle = host_mut(cx).and_then(|h| h.dock_mut(mon)).and_then(|d| d.middle.take());
@@ -1217,7 +1226,8 @@ fn apply_visibility(mon: MonId, cx: &mut App) {
     let Some(dock) = host.dock(mon) else { return };
     let visible = !dock.fullscreen && !dock.tucked;
     let for_fullscreen = dock.fullscreen;
-    let hwnds: Vec<isize> = dock.placed.iter().map(|p| p.hwnd).collect();
+    // (a slide left to run hides and puts back the islands itself)
+    let hwnds: Vec<isize> = if leaving { Vec::new() } else { dock.placed.iter().map(|p| p.hwnd).collect() };
     let home: Vec<(isize, Rect)> = if stopped == Some(true) { island_windows(dock) } else { Vec::new() };
     let panel_here = host.active_dock().id == mon;
     on_message_loop(cx, move || {
@@ -2485,6 +2495,12 @@ fn keep_peek(pointer: Option<(i32, i32)>, islands: Option<&layout::Islands>, our
         .any(|r| r.right > r.left && x >= r.left - SLACK && x < r.right + SLACK && y >= r.top - SLACK && y < r.bottom + SLACK)
 }
 
+/// Whether a slide under way goes on when the dock's visibility is applied again: one that takes the dock away (auto-hide tucked it,
+/// and a slide's direction is the dock's `tucked` when it began, a change of which starts a new slide) ends with the islands hidden. Pure.
+fn slide_ends_hidden(sliding: bool, tucked: bool) -> bool {
+    sliding && tucked
+}
+
 fn hidden_for_fullscreen(told: bool, peek_until: Option<Instant>, now: Instant) -> bool {
     told && !peek_until.is_some_and(|until| now < until)
 }
@@ -3344,6 +3360,16 @@ mod tests {
         assert!(!super::hidden_for_fullscreen(true, Some(until), now + Duration::from_millis(1499)));
         assert!(super::hidden_for_fullscreen(true, Some(until), until), "the moment is over");
         assert!(!super::hidden_for_fullscreen(false, Some(until), now), "nothing full-screen in front: shown either way");
+    }
+
+    /// A full-screen program that comes in front while auto-hide slides the dock away lets the slide finish; a slide that brings the
+    /// dock up is stopped as before, and there is nothing to finish when no slide runs.
+    #[test]
+    fn a_slide_away_is_not_cut_short() {
+        assert!(super::slide_ends_hidden(true, true), "sliding away: it hides the islands at its end");
+        assert!(!super::slide_ends_hidden(true, false), "sliding up: stopped, the islands are hidden at once");
+        assert!(!super::slide_ends_hidden(false, true), "already away, no slide");
+        assert!(!super::slide_ends_hidden(false, false));
     }
 
     /// A dock brought up over a game stays up while the pointer is on it or its menu or preview is open, and goes when the pointer
