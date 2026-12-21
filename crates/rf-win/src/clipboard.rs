@@ -115,15 +115,15 @@ fn shell_id_list(paths: &[PathBuf]) -> Option<Vec<u8>> {
     if paths.iter().any(|p| p.parent() != Some(parent.as_path())) {
         return None;
     }
-    unsafe fn bytes_of(pidl: *const ITEMIDLIST) -> Vec<u8> {
+    unsafe fn bytes_of(pidl: *const ITEMIDLIST) -> Option<Vec<u8>> {
         if pidl.is_null() {
-            return Vec::new();
+            return None;
         }
         let n = unsafe { ILGetSize(Some(pidl)) } as usize;
         if n == 0 {
-            return Vec::new();
+            return None;
         }
-        unsafe { std::slice::from_raw_parts(pidl as *const u8, n).to_vec() }
+        Some(unsafe { std::slice::from_raw_parts(pidl as *const u8, n).to_vec() })
     }
     unsafe {
         let mut folder: *mut ITEMIDLIST = std::ptr::null_mut();
@@ -138,7 +138,11 @@ fn shell_id_list(paths: &[PathBuf]) -> Option<Vec<u8>> {
         let mut ok = !up.is_null();
         if ok {
             let _ = ILRemoveLastID(Some(up));
-            parts.push(bytes_of(up));
+            if let Some(b) = bytes_of(up) {
+                parts.push(b);
+            } else {
+                ok = false;
+            }
             ILFree(Some(up));
         }
         ILFree(Some(folder));
@@ -152,7 +156,13 @@ fn shell_id_list(paths: &[PathBuf]) -> Option<Vec<u8>> {
                 ok = false;
                 break;
             }
-            parts.push(bytes_of(ILFindLastID(item)));
+            if let Some(b) = bytes_of(ILFindLastID(item)) {
+                parts.push(b);
+            } else {
+                ok = false;
+                ILFree(Some(item));
+                break;
+            }
             ILFree(Some(item));
         }
         if !ok {

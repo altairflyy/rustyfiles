@@ -319,11 +319,14 @@ unsafe fn id_lists(folder: &Path) -> Vec<Vec<u8>> {
         let mut out: Vec<Vec<u8>> = Vec::new();
         let mut take = |pidl: *mut ITEMIDLIST| {
             if !pidl.is_null() {
-                let bytes = std::slice::from_raw_parts(pidl as *const u8, ILGetSize(Some(pidl)) as usize).to_vec();
-                CoTaskMemFree(Some(pidl as *const _));
-                if !out.contains(&bytes) {
-                    out.push(bytes);
+                let n = ILGetSize(Some(pidl)) as usize;
+                if n > 0 {
+                    let bytes = std::slice::from_raw_parts(pidl as *const u8, n).to_vec();
+                    if !out.contains(&bytes) {
+                        out.push(bytes);
+                    }
                 }
+                CoTaskMemFree(Some(pidl as *const _));
             }
         };
         let mut parsed: *mut ITEMIDLIST = std::ptr::null_mut();
