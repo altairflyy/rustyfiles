@@ -134,7 +134,8 @@ fn resources(mut b: &[u8]) -> Resources {
         }
         let size = be32(&b[at..at + 4]) as usize;
         at += 4;
-        let Some(data) = b.get(at..at + size) else { break };
+        let Some(end) = at.checked_add(size) else { break };
+        let Some(data) = b.get(at..end) else { break };
         match id {
             1057 if data.len() >= 5 => out.merged = Some(data[4] != 0),
             1036 | 1033 => {
@@ -144,18 +145,26 @@ fn resources(mut b: &[u8]) -> Resources {
             }
             _ => {}
         }
-        let next = at + ((size + 1) & !1);
+        let Some(next) = size.checked_add(1).map(|n| n & !1).and_then(|n| at.checked_add(n)) else { break };
         b = b.get(next..).unwrap_or(&[]);
     }
     out
 }
+
+const MAX_THUMB_SIDE: u32 = 4096;
 
 /// Resource 1036 (1033: the same in Photoshop 4, its JPEG in BGR order): a 28-byte header, then a JFIF JPEG.
 fn thumbnail_resource(d: &[u8], bgr: bool) -> Option<RgbaImage> {
     if d.len() < 28 || be32(&d[0..4]) != 1 {
         return None;
     }
-    let mut img = image::load_from_memory_with_format(&d[28..], image::ImageFormat::Jpeg).ok()?.to_rgba8();
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&d[28..]), image::ImageFormat::Jpeg);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_THUMB_SIDE);
+    limits.max_image_height = Some(MAX_THUMB_SIDE);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let mut img = reader.decode().ok()?.to_rgba8();
     if bgr {
         for px in img.pixels_mut() {
             px.0.swap(0, 2);
@@ -376,5 +385,26 @@ mod tests {
     fn no_real_merged_data_and_no_thumbnail() {
         assert!(decode(&tiny_psd(Some(false))).is_none());
         assert!(decode(&tiny_psd(None)).is_some());
+    }
+
+    #[test]
+    fn resource_huge_size_and_oversized_jpeg_are_refused() {
+        // Huge resource block length must break cleanly instead of overflowing.
+        let mut res = Vec::new();
+        res.extend_from_slice(b"8BIM");
+        res.extend_from_slice(&1036u16.to_be_bytes());
+        res.extend_from_slice(&[0, 0]); // empty Pascal name, padded
+        res.extend_from_slice(&u32::MAX.to_be_bytes());
+        let parsed = resources(&res);
+        assert!(parsed.thumbnail.is_none());
+
+        // Minimal JPEG header (SOI + SOF0) claiming 5000 x 1 (> MAX_THUMB_SIDE) inside resource 1036.
+        let mut data = vec![0u8; 28];
+        data[0..4].copy_from_slice(&1u32.to_be_bytes());
+        data.extend_from_slice(&[0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08]);
+        data.extend_from_slice(&1u16.to_be_bytes());
+        data.extend_from_slice(&(MAX_THUMB_SIDE as u16 + 904).to_be_bytes());
+        data.extend_from_slice(&[1, 1, 0x11, 0, 0xFF, 0xD9]);
+        assert!(thumbnail_resource(&data, false).is_none());
     }
 }
