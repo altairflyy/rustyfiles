@@ -29,6 +29,10 @@ const HEAD: usize = 256 * 1024;
 const MIN_SIDE: u32 = 320;
 /// A preview larger than this in bytes is not read (a full-size JPEG inside a RAW: the shell's way is no slower then).
 const MAX_BYTES: usize = 24 << 20;
+/// Upper bound on embedded preview dimensions (guards against header-bomb JPEGs).
+const MAX_EMBEDDED_SIDE: u32 = 8192;
+/// Upper bound on memory allocated while decoding an embedded preview.
+const MAX_EMBEDDED_ALLOC: u64 = 64 * 1024 * 1024;
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
 
@@ -67,6 +71,9 @@ pub fn thumbnail(path: &Path, size: u32) -> Option<Bgra> {
             continue;
         }
         let Ok((w, h)) = image::ImageReader::with_format(std::io::Cursor::new(&start), image::ImageFormat::Jpeg).into_dimensions() else { continue };
+        if w == 0 || h == 0 || w > MAX_EMBEDDED_SIDE || h > MAX_EMBEDDED_SIDE {
+            continue;
+        }
         let side = w.max(h);
         // a JPEG's preview has to have the picture's own proportions (see `same_shape`)
         if found.main.is_some_and(|main| !same_shape(main, (w, h))) {
@@ -83,7 +90,7 @@ pub fn thumbnail(path: &Path, size: u32) -> Option<Bgra> {
     let orientation = found.orientation;
     // (a broken preview must not take the worker down: a decoder's panic is an answer of "none" here)
     std::panic::catch_unwind(move || {
-        let mut img = image::load_from_memory_with_format(&jpeg, image::ImageFormat::Jpeg).ok()?;
+        let mut img = decode_embedded_jpeg(&jpeg)?;
         if let Some(o) = image::metadata::Orientation::from_exif(orientation) {
             img.apply_orientation(o);
         }
@@ -91,6 +98,16 @@ pub fn thumbnail(path: &Path, size: u32) -> Option<Bgra> {
     })
     .ok()
     .flatten()
+}
+
+fn decode_embedded_jpeg(jpeg: &[u8]) -> Option<image::DynamicImage> {
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(jpeg), image::ImageFormat::Jpeg);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_EMBEDDED_SIDE);
+    limits.max_image_height = Some(MAX_EMBEDDED_SIDE);
+    limits.max_alloc = Some(MAX_EMBEDDED_ALLOC);
+    reader.limits(limits);
+    reader.decode().ok()
 }
 
 /// What a file's head names: where its JPEG previews are (offset in the file, length) and the picture's orientation (1 to 8).
@@ -420,5 +437,23 @@ mod tests {
     fn only_camera_types_are_handled_and_the_switch_turns_it_off() {
         assert!(handles(Path::new("a.JPG")) && handles(Path::new("b.arw")) && handles(Path::new("c.dng")));
         assert!(!handles(Path::new("d.png")) && !handles(Path::new("e.mp4")) && !handles(Path::new("noext")));
+    }
+
+    #[test]
+    fn oversized_embedded_jpeg_header_is_refused() {
+        // Minimal JPEG header (SOI + SOF0) claiming (MAX_EMBEDDED_SIDE + 1) x 800, padded above the 1024-byte floor.
+        let mut big = vec![0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08];
+        big.extend_from_slice(&800u16.to_be_bytes());
+        big.extend_from_slice(&((MAX_EMBEDDED_SIDE + 1) as u16).to_be_bytes());
+        big.extend_from_slice(&[1, 1, 0x11, 0, 0xFF, 0xD9]);
+        big.resize(2048, 0);
+        assert!(decode_embedded_jpeg(&big).is_none());
+
+        let mut file = tiff_naming(1, 512, big.len() as u32);
+        file.resize(512, 0);
+        file.extend_from_slice(&big);
+        let p = temp("oversized.dng", &file);
+        assert!(thumbnail(&p, 256).is_none());
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 }
