@@ -11465,10 +11465,10 @@ impl Render for Workspace {
                 // opaque surface painted by the palette; keep Mica under it so a switch back is instant
                 BackdropPref::Solid => WindowBackgroundAppearance::MicaBackdrop,
                 // The glass is a second DirectComposition target behind the scene, so the scene must become see-through, but only once the
-                // engine has drawn (`check_glass` does that): until then the window has Windows' own blur (for good, Mica, if the engine
-                // gives up). It came up with Mica, a solid look that turned to glass about 70 ms later; a blur turning to the glass is
-                // hardly seen. (The window cannot wait off the screen instead: the engine draws for no window that is cloaked.)
-                BackdropPref::Glass => WindowBackgroundAppearance::Blurred,
+                // engine has drawn (`check_glass` does that): until then, and for good if the engine gives up, the window has Mica.
+                // (Not Windows' own blur in the meantime: a window opening with it showed black until the blur came, worse than Mica.
+                // Nor off the screen: the engine draws for no window that is cloaked.)
+                BackdropPref::Glass => WindowBackgroundAppearance::MicaBackdrop,
             }));
             // (a main window keeps the system's corners whatever the material: Acrylic asks for a popup's small ones, issue 385)
             rf_win::window::set_system_corners(crate::look::window::hwnd_of(window));
