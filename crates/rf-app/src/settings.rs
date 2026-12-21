@@ -1433,6 +1433,10 @@ pub struct Settings {
     /// With `tc_keys`: F5, F6 and F8 (Delete) first show Total Commander's question: the items, and for a copy or a move the target
     /// folder in a box that can be edited. Off: they act at once, as before.
     pub tc_confirm_ops: bool,
+    /// With `tc_keys`: the arrows, Home / End and Page Up / Down without Ctrl take every mark and the selection off as they move the
+    /// cursor, as the list does without Total Commander's keys; Ctrl with them moves the cursor alone, Shift still extends, Insert,
+    /// Space and * still mark. Off: the marks stay while the cursor moves, as in Total Commander.
+    pub tc_arrows_unmark: bool,
     /// Switch to tabs 1–9 with Ctrl+1..9 (like Firefox). On by default.
     pub ctrl_number_tabs: bool,
     /// When `ctrl_number_tabs` is on, Ctrl+9 jumps to the last tab (like Firefox); off: jumps to the 9th tab.
@@ -2468,6 +2472,7 @@ impl Default for Settings {
             backspace_to_parent: false,
             this_pc_opens_home: true,
             tc_keys: false,
+            tc_arrows_unmark: false,
             tc_confirm_ops: false,
             ctrl_number_tabs: true,
             ctrl_9_last_tab: true,
@@ -4985,6 +4990,14 @@ dock_own_notifications = 3
         assert!(!older.tc_confirm_ops);
         let custom = Settings { tc_confirm_ops: true, ..Default::default() };
         assert!(Settings::parse_lenient(&toml::to_string_pretty(&custom).unwrap()).unwrap().tc_confirm_ops);
+    }
+
+    #[test]
+    fn tc_arrows_unmark_default_off_and_round_trip() {
+        assert!(!Settings::default().tc_arrows_unmark);
+        assert!(!Settings::parse_lenient("tc_keys = true\n").unwrap().tc_arrows_unmark);
+        let custom = Settings { tc_arrows_unmark: true, ..Default::default() };
+        assert!(Settings::parse_lenient(&toml::to_string_pretty(&custom).unwrap()).unwrap().tc_arrows_unmark);
     }
 
     #[test]

@@ -1131,6 +1131,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Total Commander tuşları önce sorsun (F5, F6, F8)", "Total Commander keys ask first (F5, F6, F8)"),
     ("F5 kopyalamadan, F6 taşımadan ve F8 silmeden önce öğelerin listesini gösteren bir soru açılır; kopyalama ve taşımada hedef klasör düzenlenebilir. Tamam (Enter) yapar, İptal (Esc) yapmaz. Total Commander tuşları açıkken çalışır.", "Before F5 copies, F6 moves or F8 deletes, a question lists the items; for a copy or a move the target folder can be edited. OK (Enter) does it, Cancel (Esc) does not. Works while the Total Commander keys are on."),
     ("Hedef klasör", "Target folder"),
+    ("Total Commander tuşlarında oklar işaretleri kaldırsın", "Arrow keys take the marks off (Total Commander keys)"),
+    ("Ctrl basılı değilken oklar, Home/End ve Page Up/Down imleci taşırken tüm işaretleri ve seçimi kaldırır. Ctrl ile imleç işaretlere dokunmadan gider, Shift seçimi genişletir; Insert, Boşluk ve * işaretlemeye devam eder. Total Commander tuşları açıkken çalışır.", "Without Ctrl, the arrows, Home/End and Page Up/Down take every mark and the selection off as they move the cursor. With Ctrl the cursor moves and the marks stay, Shift extends the selection; Insert, Space and * still mark. Works while the Total Commander keys are on."),
     ("{items} şuraya kopyalansın:", "Copy {items} to:"),
     ("{items} şuraya taşınsın:", "Move {items} to:"),
     ("Hedef klasörü yazın.", "Type the target folder."),

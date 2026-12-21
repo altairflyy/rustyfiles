@@ -1812,6 +1812,9 @@ pub struct FolderView {
     /// Settings → `tc_keys` is on (set at every paint): with no item marked, the commands act on the item under the cursor, as in
     /// Total Commander, and the arrow keys move the cursor and leave the marks alone.
     pub(crate) tc_on: bool,
+    /// Settings → `tc_arrows_unmark` (set at every paint with `tc_on`): with Total Commander's keys, a move of the cursor without
+    /// Ctrl takes the marks off.
+    tc_unmark: bool,
     pub loading: bool,
     pub error: Option<String>,
     pub load_ms: Option<u128>,
@@ -2326,6 +2329,7 @@ impl FolderView {
             parent_focus: false,
             parent_row_h: px(0.),
             tc_on: false,
+            tc_unmark: false,
             loading: false,
             error: None,
             load_ms: None,
@@ -2771,9 +2775,9 @@ impl FolderView {
     }
 
     /// The keyboard goes onto the ".." row (Up from the first item, a click on the row). It is never selected: the items are let go,
-    /// except the marks of Total Commander's keys (Settings → `tc_keys`), which the arrows never take off.
+    /// except the marks of Total Commander's keys (Settings → `tc_keys`), which the arrows take off only with `tc_arrows_unmark`.
     fn focus_parent_row(&mut self, cx: &mut Context<Self>) {
-        if !self.tc_on {
+        if !self.tc_on || self.tc_unmark {
             self.selected.clear();
         }
         self.cursor = None;
@@ -5708,13 +5712,24 @@ impl FolderView {
     }
 
     /// A move of the keyboard by an arrow, Page or Home / End key. In Total Commander's keys (Settings → `tc_keys`) it moves the
-    /// cursor only and the marks stay (they are what Insert, Space and * made); otherwise the selection follows the keyboard.
-    fn key_move(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.tc_on && self.view_mode != ViewMode::Columns {
-            self.move_focus(delta, cx);
-        } else {
-            self.move_cursor(delta, false, cx);
+    /// cursor only and the marks stay (they are what Insert, Space and * made), unless Settings → `tc_arrows_unmark` takes them off;
+    /// otherwise the selection follows the keyboard. `ctrl`: held with the key, the Explorer walk that leaves the selection alone.
+    fn key_move_with(&mut self, delta: isize, ctrl: bool, cx: &mut Context<Self>) {
+        match move_selection(ctrl, self.tc_on && self.view_mode != ViewMode::Columns, self.tc_unmark) {
+            MoveSelection::Follow => self.move_cursor(delta, false, cx),
+            MoveSelection::Keep => self.move_focus(delta, cx),
+            MoveSelection::Clear => {
+                // (only when the cursor can move: in an empty list or under a rename the marks stay)
+                if !self.visible.is_empty() && self.renaming.is_none() {
+                    self.selected.clear();
+                }
+                self.move_focus(delta, cx);
+            }
         }
+    }
+
+    fn key_move(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.key_move_with(delta, false, cx)
     }
 
     /// Space in Total Commander's keys: the item under the cursor is marked, or unmarked, and the cursor stays (a list just opened:
@@ -7873,7 +7888,7 @@ impl FolderView {
                 _ => None,
             };
             if let Some(delta) = delta {
-                self.move_focus(delta, cx);
+                self.key_move_with(delta, true, cx);
                 cx.stop_propagation();
                 return;
             }
@@ -13314,6 +13329,7 @@ fn open_regular_file_in_background(path: PathBuf, key: SortKey, ascending: bool)
 impl Render for FolderView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.tc_on = cx.global::<crate::settings::Settings>().tc_keys;
+        self.tc_unmark = cx.global::<crate::settings::Settings>().tc_arrows_unmark;
         // (the tiles' height follows the names' lines, which follow the text size: issue 841)
         self.name_line = tile_name_line(f32::from(crate::settings::list_text_px(window)));
         // an unfinished download's progress on its icon moves on: drawn again in a moment while one is shown
@@ -14305,6 +14321,28 @@ fn insert_step(cursor: Option<usize>, len: usize) -> Option<(Option<usize>, usiz
     })
 }
 
+/// What a move of the keyboard cursor (an arrow, Home / End, Page Up / Down) does to the selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MoveSelection {
+    /// The item the cursor lands on is selected alone (the list without Total Commander's keys, and the Columns view).
+    Follow,
+    /// The cursor moves alone and the selection, the marks included, stays (Ctrl held, as in Explorer; Total Commander's keys).
+    Keep,
+    /// Every mark and the selection are taken off, and the cursor moves (Settings → `tc_arrows_unmark`).
+    Clear,
+}
+
+/// [`MoveSelection`] for a move with Ctrl held or not, in a list with Total Commander's keys (`tc_list`, not the Columns view) or
+/// not, and Settings → `tc_arrows_unmark`. Shift's moves extend the selection and Insert marks and steps: neither comes here. Pure.
+fn move_selection(ctrl: bool, tc_list: bool, unmark: bool) -> MoveSelection {
+    match (ctrl, tc_list, unmark) {
+        (true, ..) => MoveSelection::Keep,
+        (false, false, _) => MoveSelection::Follow,
+        (false, true, false) => MoveSelection::Keep,
+        (false, true, true) => MoveSelection::Clear,
+    }
+}
+
 /// The item Space marks in Total Commander's keys: the one under the cursor (a cursor left past the end by a shorter listing is the
 /// last item), the first when nothing is under the keyboard yet; `None` for an empty list. Pure.
 fn space_target(cursor: Option<usize>, len: usize) -> Option<usize> {
@@ -14380,6 +14418,28 @@ mod tc_marks_tests {
         assert!(cursor_outline(true, true, 3, false, false), "several marked: as always");
         assert!(cursor_outline(true, false, 2, true, false), "a walk onto an unmarked item");
         assert!(!cursor_outline(false, true, 3, true, true), "not the cursor's row");
+    }
+}
+
+#[cfg(test)]
+mod move_selection_tests {
+    use super::{MoveSelection, insert_step, move_selection};
+
+    #[test]
+    fn a_plain_move_takes_the_marks_off_only_with_the_setting() {
+        assert_eq!(move_selection(false, false, false), MoveSelection::Follow, "upstream keys: the selection follows the cursor");
+        assert_eq!(move_selection(false, false, true), MoveSelection::Follow, "the setting alone changes nothing without the keys");
+        assert_eq!(move_selection(false, true, false), MoveSelection::Keep, "Total Commander: the marks stay");
+        assert_eq!(move_selection(false, true, true), MoveSelection::Clear, "Total Commander with the setting: the marks go");
+    }
+
+    #[test]
+    fn ctrl_moves_the_cursor_and_keeps_the_marks() {
+        for (tc, unmark) in [(false, false), (true, false), (true, true), (false, true)] {
+            assert_eq!(move_selection(true, tc, unmark), MoveSelection::Keep);
+        }
+        // Insert's own step is no move of this kind: it marks and steps, the other marks stay
+        assert_eq!(insert_step(Some(1), 4), Some((Some(1), 2)));
     }
 }
 
