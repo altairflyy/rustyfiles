@@ -708,7 +708,8 @@ fn docked_right_preview_width(
     } else if force_normal_preview {
         preview_width.min((main_row_width - NARROW_PREVIEW_LIST_MIN_W).max(PREVIEW_MIN))
     } else {
-        preview_width
+        // A width saved in a wider window is clamped to the room this window has (issue 4479). The saved value itself is left alone.
+        preview_width.min((main_row_width - rf_core::previewpane::LIST_MIN_W).max(PREVIEW_MIN))
     }
 }
 
@@ -13292,6 +13293,13 @@ mod responsive_chrome_tests {
         let narrow_row_at_320_vtabs = 320. - VTAB_COLLAPSED_W - 2. * CONTENT_BORDER_W - CONTENT_CARD_RIGHT_MARGIN_W;
         assert!(!normal_narrow_preview_fits(false, false, narrow_row_at_320_vtabs));
         assert_eq!(docked_right_preview_width(false, false, false, false, 300., narrow_row_at_320_vtabs), 0.);
+    }
+
+    #[test]
+    fn a_saved_preview_width_wider_than_the_window_is_clamped_to_the_room() {
+        // issue 4479: the saved width came from a wider window
+        assert_eq!(docked_right_preview_width(true, false, false, false, 1152., 1267.), 887.);
+        assert_eq!(docked_right_preview_width(true, false, false, false, 300., 1000.), 300.);
     }
 
     #[test]
