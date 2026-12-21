@@ -943,7 +943,6 @@ pub(crate) fn entries() -> Vec<Entry> {
             Middle,
             dock,
             L::Bell,
-            // (English until the maintainer gives the Turkish)
             t!("Show the badges apps put on their taskbar buttons"),
             Some(t!("A chat's unread count, for example, shows on its icon in the dock. Needs the tray icons; an app that was already running shows its badge after it is restarted.")),
             Control::Switch(|s| s.dock_app_badges, |s, v| s.dock_app_badges = v),
@@ -954,9 +953,8 @@ pub(crate) fn entries() -> Vec<Entry> {
             Middle,
             dock,
             L::Bell,
-            // (English until the maintainer gives the Turkish)
-            t!("Bounce the icon of an app that asks for attention"),
-            Some(t!("When a window flashes, for a new message for example, its app's icon bounces in the dock until you switch to it, for ten seconds at most. Needs animations.")),
+            t!("Dikkat isteyen uygulamanın simgesi zıplasın"),
+            Some(t!("Bir pencere yanıp söndüğünde (örneğin yeni bir mesajda) uygulamasının simgesi, ona geçene kadar en çok on saniye Dock'ta zıplar. Animasyonlar açık olmalı.")),
             Control::Switch(|s| s.dock_attention_bounce, |s, v| s.dock_attention_bounce = v),
         ),
         e(

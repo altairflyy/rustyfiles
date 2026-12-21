@@ -2825,11 +2825,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Son kullanılıp kapatılan en çok üç uygulama, çalışan uygulamalardan sonra kendi çizgisinin ardında durur; bir tıkla yeniden açılır. Sabitlenmiş ya da çalışan uygulamalar burada tekrarlanmaz. Hangi uygulamaların çalıştığı yalnızca bu bilgisayarda, bu anahtar açıkken tutulur.", "Up to three apps you used last and closed stand after the running apps, behind a line of their own; one click opens them again. Pinned and running apps are not repeated there. Which apps ran is kept on this PC only, and only while this is on."),
     // (issue 705: the Turkish is the maintainer's to give; until then the key is the English)
     ("Show the badges apps put on their taskbar buttons", "Show the badges apps put on their taskbar buttons"),
-    ("Bounce the icon of an app that asks for attention", "Bounce the icon of an app that asks for attention"),
-    (
-        "When a window flashes, for a new message for example, its app's icon bounces in the dock until you switch to it, for ten seconds at most. Needs animations.",
-        "When a window flashes, for a new message for example, its app's icon bounces in the dock until you switch to it, for ten seconds at most. Needs animations.",
-    ),
+    ("Dikkat isteyen uygulamanın simgesi zıplasın", "Bounce the icon of an app that asks for attention"),
+    ("Bir pencere yanıp söndüğünde (örneğin yeni bir mesajda) uygulamasının simgesi, ona geçene kadar en çok on saniye Dock'ta zıplar. Animasyonlar açık olmalı.", "When a window flashes, for a new message for example, its app's icon bounces in the dock until you switch to it, for ten seconds at most. Needs animations."),
     ("rustyfiles bu oturumda Windows kabuğu. Dock açık kalır, çünkü kapatılırsa görev çubuğu kalmaz. Explorer'a dönmek için kabuk modunu kapatıp yeniden oturum açın.", "rustyfiles is the Windows shell in this session. The Dock stays on because turning it off would leave no taskbar. Turn shell mode off and sign in again to use Explorer instead."),
     (
         "A chat's unread count, for example, shows on its icon in the dock. Needs the tray icons; an app that was already running shows its badge after it is restarted.",
