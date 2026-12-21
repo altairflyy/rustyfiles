@@ -482,10 +482,22 @@ fn list_with_ids(dir: &Path, push: &mut impl FnMut(&[u16], u32, u32, u64)) -> Op
         }
         first = false;
         let base = buf.as_ptr() as *const u8;
+        let name_off = std::mem::offset_of!(FILE_ID_EXTD_DIR_INFO, FileName);
         let mut off = 0usize;
         loop {
+            if off.checked_add(std::mem::size_of::<FILE_ID_EXTD_DIR_INFO>()).is_none_or(|e| e > bytes)
+                || !off.is_multiple_of(std::mem::align_of::<FILE_ID_EXTD_DIR_INFO>())
+            {
+                break;
+            }
             let info = unsafe { &*(base.add(off) as *const FILE_ID_EXTD_DIR_INFO) };
-            let name = unsafe { std::slice::from_raw_parts(info.FileName.as_ptr(), info.FileNameLength as usize / 2) };
+            let name_bytes = info.FileNameLength as usize;
+            if !name_bytes.is_multiple_of(2)
+                || off.checked_add(name_off).and_then(|s| s.checked_add(name_bytes)).is_none_or(|end| end > bytes)
+            {
+                break;
+            }
+            let name = unsafe { std::slice::from_raw_parts(info.FileName.as_ptr(), name_bytes / 2) };
             // on NTFS the file id is the file record number in the first 8 bytes, what the
             // change journal names; the last 8 are the sequence, which the journal leaves out
             let id = u64::from_le_bytes(info.FileId.Identifier[0..8].try_into().unwrap());
@@ -493,7 +505,10 @@ fn list_with_ids(dir: &Path, push: &mut impl FnMut(&[u16], u32, u32, u64)) -> Op
             if info.NextEntryOffset == 0 {
                 break;
             }
-            off += info.NextEntryOffset as usize;
+            let Some(next) = off.checked_add(info.NextEntryOffset as usize).filter(|&n| n < bytes) else {
+                break;
+            };
+            off = next;
         }
     }
     unsafe {

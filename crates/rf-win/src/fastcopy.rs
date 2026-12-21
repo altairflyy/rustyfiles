@@ -191,15 +191,31 @@ fn listed_ids(dir: &Path) -> Option<(u32, Option<HashMap<OsString, u128>>)> {
         }
         class = FileIdExtdDirectoryInfo;
         let base = buf.as_ptr().cast::<u8>();
-        let mut off = 0;
+        let buf_bytes = buf.len() * 8;
+        let name_off = std::mem::offset_of!(FILE_ID_EXTD_DIR_INFO, FileName);
+        let mut off = 0usize;
         loop {
+            if off.checked_add(std::mem::size_of::<FILE_ID_EXTD_DIR_INFO>()).is_none_or(|e| e > buf_bytes)
+                || !off.is_multiple_of(std::mem::align_of::<FILE_ID_EXTD_DIR_INFO>())
+            {
+                break;
+            }
             let e = unsafe { &*base.add(off).cast::<FILE_ID_EXTD_DIR_INFO>() };
-            let name = unsafe { std::slice::from_raw_parts(e.FileName.as_ptr(), e.FileNameLength as usize / 2) };
+            let name_bytes = e.FileNameLength as usize;
+            if !name_bytes.is_multiple_of(2)
+                || off.checked_add(name_off).and_then(|s| s.checked_add(name_bytes)).is_none_or(|end| end > buf_bytes)
+            {
+                break;
+            }
+            let name = unsafe { std::slice::from_raw_parts(e.FileName.as_ptr(), name_bytes / 2) };
             ids.insert(OsString::from_wide(name), u128::from_le_bytes(e.FileId.Identifier));
             if e.NextEntryOffset == 0 {
                 break;
             }
-            off += e.NextEntryOffset as usize;
+            let Some(next) = off.checked_add(e.NextEntryOffset as usize).filter(|&n| n < buf_bytes) else {
+                break;
+            };
+            off = next;
         }
     }
 }
