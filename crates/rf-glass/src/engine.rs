@@ -388,9 +388,19 @@ struct DwmFacts {
 /// is made or its glass changes shape), and a command for the window asks again at once (`Engine::command`).
 const DWM_ASK_EVERY: Duration = Duration::from_millis(250);
 
+/// `DWM_CLOAKED_APP`: the window's own app cloaked it.
+const CLOAKED_BY_APP: u32 = 1;
+
+/// Whether a window whose `DWMWA_CLOAKED` is `value` is off the screen for the glass. A window opening with the glass
+/// (`set_opening`) is cloaked by its own app until the glass has drawn: that cloak alone does not count. Pure.
+fn counts_as_cloaked(value: u32, opening: bool) -> bool {
+    if opening { value & !CLOAKED_BY_APP != 0 } else { value != 0 }
+}
+
 unsafe fn ask_dwm(h: HWND, now: Instant) -> DwmFacts {
     let mut cloaked = 0u32;
-    let cloaked = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut c_void, size_of::<u32>() as u32).is_ok() && cloaked != 0;
+    let asked = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut c_void, size_of::<u32>() as u32).is_ok();
+    let cloaked = asked && counts_as_cloaked(cloaked, super::is_opening(h.0 as isize));
     // What the system does with the corners: the attribute does not exist before Windows 11 (the call fails: square corners there).
     let mut pref = DWMWCP_DEFAULT;
     let round = if DwmGetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &mut pref as *mut _ as *mut c_void, size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32).is_err() || pref == DWMWCP_DONOTROUND {
@@ -2201,6 +2211,16 @@ impl Engine {
 mod tests {
     use super::super::LookParams;
     use super::*;
+
+    /// A window opening with the glass is cloaked by its own app until the glass has drawn: only that cloak is let through.
+    #[test]
+    fn only_an_opening_windows_own_cloak_counts_as_shown() {
+        assert!(!counts_as_cloaked(0, false));
+        assert!(counts_as_cloaked(CLOAKED_BY_APP, false), "a window its app hid for another reason stays hidden");
+        assert!(!counts_as_cloaked(CLOAKED_BY_APP, true));
+        assert!(counts_as_cloaked(2, true), "the shell's cloak (another virtual desktop) still counts");
+        assert!(counts_as_cloaked(CLOAKED_BY_APP | 4, true), "cloaked through its owner too");
+    }
 
     #[test]
     fn only_the_users_ordinary_input_desktop_may_be_captured() {

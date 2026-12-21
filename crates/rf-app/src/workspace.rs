@@ -814,6 +814,8 @@ pub struct Workspace {
     /// The engine has drawn this window's glass and the window is see-through now. Until then it keeps its Mica: a transparent window
     /// with nothing behind it shows the desktop through the palette's translucent layers.
     glass_shown: bool,
+    /// The window is cloaked until its glass shows (`GLASS_REVEAL_WAIT`).
+    glass_cloaked: bool,
     /// How the engine last said it keeps the windows out of the capture: the settings page's note depends on it, and the engine can
     /// change it later (a session that fails makes it fall back).
     glass_capture: rf_win::glass::CaptureMode,
@@ -2771,6 +2773,7 @@ impl Workspace {
             glass_dark: None,
             glass_failed: false,
             glass_shown: false,
+            glass_cloaked: false,
             glass_capture: rf_win::glass::CaptureMode::Off,
             glass_gen: 0,
             sidebar_lens: false,
@@ -11244,6 +11247,9 @@ fn expand_env(s: &str) -> String {
     rf_core::addrcmd::root_on_home_drive(&out, &home_drive)
 }
 
+/// The longest a window that opens with the glass waits cloaked for its first glass frame before it comes up with Mica.
+const GLASS_REVEAL_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// How long after the glass is put on a window its first frame is looked for often.
 const GLASS_FIRST_FRAME: std::time::Duration = std::time::Duration::from_millis(300);
 
@@ -11275,7 +11281,11 @@ impl Workspace {
         let started = std::time::Instant::now();
         cx.spawn_in(window, async move |this, cx| {
             loop {
-                let Ok(shown) = this.update_in(cx, |ws, _, _| ws.glass_shown) else { break };
+                let Ok((shown, cloaked)) = this.update_in(cx, |ws, _, _| (ws.glass_shown, ws.glass_cloaked)) else { break };
+                if cloaked && started.elapsed() >= GLASS_REVEAL_WAIT {
+                    // no glass in time: the window comes up with its Mica, as it did before
+                    let _ = this.update_in(cx, |ws, window, _| ws.reveal_after_glass(window));
+                }
                 // (a quick look while the first frame is expected: 50 ms between looks left the window without its glass ~25 ms more,
                 // measured 70 ms against 46 ms from the window's showing to its glass)
                 let ms = if shown { 500 } else if started.elapsed() < GLASS_FIRST_FRAME { 8 } else { 50 };
@@ -11300,7 +11310,10 @@ impl Workspace {
                 false
             }
             // taken off from elsewhere
-            rf_win::glass::GlassState::Off => false,
+            rf_win::glass::GlassState::Off => {
+                self.reveal_after_glass(window);
+                false
+            }
             rf_win::glass::GlassState::Running => {
                 if !self.glass_shown {
                     // the glass is on the window: now the scene may be see-through
@@ -11309,6 +11322,7 @@ impl Workspace {
                     crate::glass::set_shown(self.glass_hwnd, true); // the palette thins its washes over the glass
                     window.set_background_appearance(WindowBackgroundAppearance::Transparent);
                     cx.notify();
+                    self.reveal_after_glass(window);
                 }
                 let mode = rf_win::glass::capture_mode();
                 if mode != self.glass_capture {
@@ -11322,10 +11336,24 @@ impl Workspace {
         }
     }
 
+    /// Puts a window that waited cloaked for its glass on the screen (once).
+    fn reveal_after_glass(&mut self, window: &mut Window) {
+        if std::mem::take(&mut self.glass_cloaked) {
+            let hwnd = crate::look::window::hwnd_of(window);
+            rf_win::glass::set_opening(hwnd, false);
+            rf_win::window::set_cloaked(hwnd, false);
+            crate::start_mark(if self.glass_shown { "revealed with the glass" } else { "revealed without the glass" });
+        }
+    }
+
     /// The glass is not kept: the engine lets go of the window, the settings page gets the reason and the next render puts Mica on. The
     /// saved setting stays; choosing it again (or another one and back) tries again.
     fn give_up_glass(&mut self, why: String, cx: &mut Context<Self>) {
         log::warn!("glass: giving up on this window, Mica is used: {why}");
+        if std::mem::take(&mut self.glass_cloaked) && self.glass_hwnd != 0 {
+            rf_win::glass::set_opening(self.glass_hwnd, false);
+            rf_win::window::set_cloaked(self.glass_hwnd, false);
+        }
         if self.glass_hwnd != 0 {
             rf_win::glass::detach(self.glass_hwnd);
             crate::glass::set_shown(self.glass_hwnd, false);
@@ -11341,6 +11369,7 @@ impl Workspace {
 
     /// Takes the glass off (the backdrop changed). Safe to call without glass.
     fn stop_glass(&mut self, window: &mut Window) {
+        self.reveal_after_glass(window);
         self.glass_gen = self.glass_gen.wrapping_add(1);
         if self.glass_hwnd != 0 {
             rf_win::glass::detach(self.glass_hwnd);
@@ -11359,6 +11388,7 @@ impl Drop for Workspace {
     fn drop(&mut self) {
         // the window closed
         if self.glass_hwnd != 0 {
+            rf_win::glass::set_opening(self.glass_hwnd, false);
             rf_win::glass::detach(self.glass_hwnd);
             crate::glass::set_shown(self.glass_hwnd, false);
             crate::glass::forget_window(self.glass_hwnd); // the engine drops the lenses with the glass
@@ -11451,6 +11481,7 @@ impl Render for Workspace {
         let black = crate::settings::theme_override() == crate::settings::ThemePref::Black;
         let backdrop = if picker_matte || black { BackdropPref::Solid } else { backdrop };
         if self.applied_backdrop != Some(backdrop) {
+            let first_backdrop = self.applied_backdrop.is_none();
             let was_glass = self.applied_backdrop == Some(BackdropPref::Glass);
             self.applied_backdrop = Some(backdrop);
             if was_glass {
@@ -11473,6 +11504,17 @@ impl Render for Workspace {
             // (a main window keeps the system's corners whatever the material: Acrylic asks for a popup's small ones, issue 385)
             rf_win::window::set_system_corners(crate::look::window::hwnd_of(window));
             if backdrop == BackdropPref::Glass {
+                // A window that opens with the glass stays off the screen (cloaked by itself) until the glass has drawn, at most
+                // `GLASS_REVEAL_WAIT`: it came up with its solid fill and turned to glass about 50-70 ms later, seen as a black flash.
+                // The engine is told its own cloak does not hide it (`set_opening`), or it would never draw for it.
+                if first_backdrop {
+                    let hwnd = crate::look::window::hwnd_of(window);
+                    if hwnd != 0 {
+                        rf_win::glass::set_opening(hwnd, true);
+                        rf_win::window::set_cloaked(hwnd, true);
+                        self.glass_cloaked = true;
+                    }
+                }
                 self.start_glass(p.dark, window, cx);
             }
         }
