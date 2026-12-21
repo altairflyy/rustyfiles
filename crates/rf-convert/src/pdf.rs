@@ -1141,7 +1141,19 @@ fn embed_image(pdf: &mut PdfFile, img: &Image) -> anyhow::Result<usize> {
             return pdf.stream(&format!("/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace {cs} /BitsPerComponent 8"), &img.data, Some("DCTDecode"));
         }
     }
-    let rgba = image::load_from_memory(&img.data).context("a picture of the document could not be read")?.to_rgba8();
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    let mut probe = image::ImageReader::new(std::io::Cursor::new(&img.data))
+        .with_guessed_format()
+        .context("a picture of the document could not be read")?;
+    probe.limits(limits.clone());
+    let (w, h) = probe.into_dimensions().context("a picture of the document could not be read")?;
+    anyhow::ensure!(w > 0 && h > 0 && u64::from(w) * u64::from(h) <= crate::doc_read::MAX_PIXELS, "a picture of the document is too large");
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(&img.data))
+        .with_guessed_format()
+        .context("a picture of the document could not be read")?;
+    reader.limits(limits);
+    let rgba = reader.decode().context("a picture of the document could not be read")?.to_rgba8();
     rgba_xobject(pdf, rgba.width(), rgba.height(), rgba.as_raw())
 }
 
@@ -1364,5 +1376,21 @@ mod tests {
         let mut notes = Vec::new();
         document_pdf(&doc, &f, &mut notes).unwrap();
         assert!(notes.iter().any(|n| n.contains("right-to-left")), "{notes:?}");
+    }
+
+    #[test]
+    fn embed_image_refuses_oversized_dimensions() {
+        let mut bmp = [0u8; 54];
+        bmp[0..2].copy_from_slice(b"BM");
+        bmp[2..6].copy_from_slice(&54u32.to_le_bytes());
+        bmp[10..14].copy_from_slice(&54u32.to_le_bytes());
+        bmp[14..18].copy_from_slice(&40u32.to_le_bytes());
+        bmp[18..22].copy_from_slice(&10_000i32.to_le_bytes());
+        bmp[22..26].copy_from_slice(&10_000i32.to_le_bytes());
+        bmp[26..28].copy_from_slice(&1u16.to_le_bytes());
+        bmp[28..30].copy_from_slice(&32u16.to_le_bytes());
+        let mut pdf = PdfFile::default();
+        let img = Image { data: bmp.to_vec(), ext: "png", width: 10_000, height: 10_000, alt: String::new() };
+        assert!(embed_image(&mut pdf, &img).is_err());
     }
 }

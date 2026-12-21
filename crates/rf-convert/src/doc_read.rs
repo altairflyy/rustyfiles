@@ -16,7 +16,7 @@ use crate::text::decode_entities;
 /// The most one entry of a container is read as (a bomb of a file does not fill the memory).
 const MAX_ENTRY: u64 = 256 * 1024 * 1024;
 /// The most pixels a picture inside a document may have to be carried.
-const MAX_PIXELS: u64 = 60_000_000;
+pub(crate) const MAX_PIXELS: u64 = 60_000_000;
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // shared helpers
