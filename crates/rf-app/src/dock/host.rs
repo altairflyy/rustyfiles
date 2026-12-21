@@ -2345,17 +2345,13 @@ fn autohide_step(cx: &mut App) -> bool {
             (d.id, rect, band_thickness_for(unit, side_unit, host.prefs.position == DockEdge::Right, false), covered)
         })
         .collect();
-    // Auto-hide is one setting for every dock: a window covering the dock on
-    // any monitor tucks all of them in the same step, so the secondary dock
-    // does not linger up just because its own screen has no covering window.
-    // (A dock still untucks on its own edge, a kept panel, or when nothing
-    // covers any dock any more — the decision's `!covered` branch.)
-    let any_covered = looks.iter().any(|(_, _, _, covered)| *covered);
+    // Each dock answers for its own monitor: with hiding only for windows a window over one dock
+    // tucks that dock alone and the dock on the next monitor stays up while nothing covers it
+    // (issue 4667). Without that setting every dock already counts as covered above.
     let now = Instant::now();
     let mut changed = Vec::new();
     let Some(h) = host_mut(cx) else { return false };
-    for (id, r, band, _covered) in looks {
-        let covered = any_covered;
+    for (id, r, band, covered) in looks {
         let Some(d) = h.docks.iter_mut().find(|d| d.id == id) else { continue };
         let edge = h.prefs.position;
         let r = layout::edge_axes(r, edge);
