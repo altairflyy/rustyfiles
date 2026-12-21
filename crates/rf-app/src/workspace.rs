@@ -11244,6 +11244,9 @@ fn expand_env(s: &str) -> String {
     rf_core::addrcmd::root_on_home_drive(&out, &home_drive)
 }
 
+/// How long after the glass is put on a window its first frame is looked for often.
+const GLASS_FIRST_FRAME: std::time::Duration = std::time::Duration::from_millis(300);
+
 impl Workspace {
     /// Gives this window the glass (the window is already set transparent). A failure to even start is treated like a failure later:
     /// the window goes to Mica and the settings page says why.
@@ -11269,10 +11272,13 @@ impl Workspace {
         // The engine reports from its own thread, so ask it: every 50 ms until it has drawn (then the window turns see-through), and
         // after that every 500 ms, so a glass that is lost later (a removed graphics device) is noticed within half a second.
         let generation = self.glass_gen;
+        let started = std::time::Instant::now();
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 let Ok(shown) = this.update_in(cx, |ws, _, _| ws.glass_shown) else { break };
-                let ms = if shown { 500 } else { 50 };
+                // (a quick look while the first frame is expected: 50 ms between looks left the window without its glass ~25 ms more,
+                // measured 70 ms against 46 ms from the window's showing to its glass)
+                let ms = if shown { 500 } else if started.elapsed() < GLASS_FIRST_FRAME { 8 } else { 50 };
                 cx.background_executor().timer(std::time::Duration::from_millis(ms)).await;
                 let Ok(go_on) = this.update_in(cx, |ws, window, cx| ws.check_glass(generation, window, cx)) else { break };
                 if !go_on {
@@ -11459,8 +11465,10 @@ impl Render for Workspace {
                 // opaque surface painted by the palette; keep Mica under it so a switch back is instant
                 BackdropPref::Solid => WindowBackgroundAppearance::MicaBackdrop,
                 // The glass is a second DirectComposition target behind the scene, so the scene must become see-through, but only once the
-                // engine has drawn (`check_glass` does that): until then, and for good if the engine gives up, the window has Mica.
-                BackdropPref::Glass => WindowBackgroundAppearance::MicaBackdrop,
+                // engine has drawn (`check_glass` does that): until then the window has Windows' own blur (for good, Mica, if the engine
+                // gives up). It came up with Mica, a solid look that turned to glass about 70 ms later; a blur turning to the glass is
+                // hardly seen. (The window cannot wait off the screen instead: the engine draws for no window that is cloaked.)
+                BackdropPref::Glass => WindowBackgroundAppearance::Blurred,
             }));
             // (a main window keeps the system's corners whatever the material: Acrylic asks for a popup's small ones, issue 385)
             rf_win::window::set_system_corners(crate::look::window::hwnd_of(window));
