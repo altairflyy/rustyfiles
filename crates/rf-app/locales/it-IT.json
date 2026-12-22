@@ -3481,5 +3481,7 @@
  "6be92ca8": "Quando una finestra lampeggia (ad esempio per un nuovo messaggio), l'icona della sua app rimbalza nel Dock fino a quando non la apri, per al massimo dieci secondi. Richiede le animazioni attive.",
  "7f2df6be": "Rimozione sicura",
  "fb18a18f": "Isola centrale bassa quanto le isole laterali",
- "30775cda": "L'isola centrale viene sempre disegnata bassa quanto l'isola sinistra e destra e non si ingrandisce al passaggio del puntatore; anche lo spazio riservato dal Dock diventa più sottile. L'impostazione di ingrandimento delle icone non cambia."
+ "30775cda": "L'isola centrale viene sempre disegnata bassa quanto l'isola sinistra e destra e non si ingrandisce al passaggio del puntatore; anche lo spazio riservato dal Dock diventa più sottile. L'impostazione di ingrandimento delle icone non cambia.",
+ "0ad1c352": "Lascia Alt+` agli altri programmi",
+ "1ecef20b": "Quando è attivo, Alt+` (il tasto sopra Tab) non apre il selettore con le sole finestre dell'app in primo piano: il tasto viene inviato al programma attivo e alle altre scorciatoie. Alt+Tab resta invariato."
 }
