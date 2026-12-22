@@ -32,6 +32,8 @@ use crate::theme::{self, Palette};
 mod auto_cols;
 /// The text of the heatmap's age column.
 mod file_age;
+/// The folded groups of the folders left lately, for Back and Up.
+mod fold_memory;
 /// Columns for any Windows property (the "Diğer sütunlar…" columns).
 pub(crate) mod prop_cols;
 /// The Photos layout: justified rows of pictures under month headers.
@@ -1941,6 +1943,10 @@ pub struct FolderView {
     /// puts that row exactly there again (`place_row`), whatever moved in between: sorted by size, the folder sizes measured again
     /// after the return reorder the rows, and the pixel place alone then showed other folders (a user on Discord, 2026-12-05).
     row_memory: Vec<(PathBuf, String, Pixels)>,
+    /// And the groups folded in them (issue 4828). `fold_back` carries what Back or Up returns to past `load`, whose layout step
+    /// opens every group.
+    fold_memory: fold_memory::FoldMemory,
+    fold_back: Option<(PathBuf, GroupBy, HashSet<String>)>,
     /// The row of `row_memory` the folder being returned to puts back in its place, once it is listed (see `apply_reselect`).
     place_row: Option<(String, Pixels)>,
     /// The row Back put back in its place (`place_row`): later size re-sorts keep it there while it is on the screen, selected or
@@ -2388,6 +2394,8 @@ impl FolderView {
             place_back: None,
             col_no_autoselect: None,
             scroll_memory: Vec::new(),
+            fold_memory: Default::default(),
+            fold_back: None,
             row_memory: Vec::new(),
             place_row: None,
             back_row: None,
@@ -2664,6 +2672,7 @@ impl FolderView {
     fn remember_scroll(&mut self) {
         const KEPT: usize = 64;
         let Some(path) = self.location().path().map(Path::to_path_buf) else { return };
+        self.fold_memory.keep(&path, self.group, &self.collapsed);
         let y = self.scroll.0.borrow().base_handle.offset().y;
         self.scroll_memory.retain(|(p, _)| *p != path);
         self.scroll_memory.push((path.clone(), y));
@@ -2699,6 +2708,7 @@ impl FolderView {
         if self.view_mode == ViewMode::Columns {
             return;
         }
+        self.fold_back = to.path().and_then(|p| self.fold_memory.of(p).map(|(group, folded)| (p.to_path_buf(), group, folded)));
         let remembered = to.path().and_then(|p| self.scroll_memory.iter().rev().find(|(q, _)| q == p)).map(|(_, y)| *y);
         self.place_row = to.path().and_then(|p| self.row_memory.iter().rev().find(|(q, ..)| q == p)).map(|(_, name, at)| (name.clone(), *at));
         if self.reselect.is_some() {
@@ -3461,6 +3471,14 @@ impl FolderView {
             self.places.update(cx, |p, cx| p.ensure_recent(cx));
         }
         self.apply_folder_layout(cx);
+        // Back or Up: the groups that were folded there are folded again, under the same grouping only (issue 4828); the rows
+        // take them as they are built
+        if let Some((path, group, folded)) = self.fold_back.take()
+            && self.location().path() == Some(path.as_path())
+            && self.group == group
+        {
+            self.collapsed = folded;
+        }
         self.images.update(cx, |c, _| c.cancel_pending());
         self.git = None;
         self.git_commits = None;
