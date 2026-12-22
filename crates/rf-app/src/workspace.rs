@@ -8291,7 +8291,8 @@ impl Workspace {
                     .child(crate::rtl::display_text(&label))
                     .when_some(target.path().map(Path::to_path_buf), |d, dir| {
                         let (cue_dir, accent) = (dir.clone(), p.accent);
-                        d.drag_over::<ExternalPaths>(move |s, _, _, cx| s.bg(crate::spring_load::cue(&cue_dir, drop_bg, accent, cx)))
+                        let slot = crate::spring_load::Slot::Crumb(cx.entity().entity_id(), i);
+                        d.drag_over::<ExternalPaths>(move |s, _, _, cx| s.bg(crate::spring_load::cue(slot, &cue_dir, drop_bg, accent, cx)))
                             .on_drag_move::<ExternalPaths>(crate::folder_view::drop_effect_over(dir.clone()))
                             // files held over a folder of the path open it, as a click does (#1728); the one shown is open already
                             .when(target != *loc, |d| {
@@ -8301,7 +8302,7 @@ impl Workspace {
                                     let open = move |window: &mut Window, cx: &mut App| {
                                         let _ = ws.update(cx, |ws, cx| ws.go_by_crumb(to.clone(), window, cx));
                                     };
-                                    crate::spring_load::hover(&spring_dir, ev, ev.bounds.contains(&ev.event.position), window, cx, &open);
+                                    crate::spring_load::hover(slot, &spring_dir, ev, ev.bounds.contains(&ev.event.position), window, cx, &open);
                                 })
                             })
                             .on_drop(move |paths: &ExternalPaths, _, cx| drop_files(paths, dir.clone(), cx))
@@ -8819,9 +8820,10 @@ impl Workspace {
                 let row = dir.clone();
                 let cue_dir = dir.clone();
                 let spring_dir = dir.clone();
+                let slot = crate::spring_load::Slot::Sidebar(cx.entity().entity_id(), kb_ix);
                 let is_open = self.active_tab().read(cx).location().path().is_some_and(|cur| crate::spring_load::same_path(cur, &dir));
                 // (at a pin's edge the row is not the drop's target: no highlight, the line says where the pin goes)
-                d.drag_over::<ExternalPaths>(move |s, _, _, cx| if insert_here.is_some() { s } else { s.bg(crate::spring_load::cue(&cue_dir, drop_bg, drop_border, cx)).border_1().border_color(drop_border) })
+                d.drag_over::<ExternalPaths>(move |s, _, _, cx| if insert_here.is_some() { s } else { s.bg(crate::spring_load::cue(slot, &cue_dir, drop_bg, drop_border, cx)).border_1().border_color(drop_border) })
                     .on_drag_move::<ExternalPaths>(crate::folder_view::drop_effect_over(dir.clone()))
                     // files held over a place (a pinned folder, a drive, a folder of the list of places) open it in the tab in front
                     .on_drag_move::<ExternalPaths>({
@@ -8834,7 +8836,7 @@ impl Workspace {
                                 }
                             };
                             let inside = ev.bounds.contains(&ev.event.position) && !is_open && insert_here.is_none();
-                            crate::spring_load::hover(&spring_dir, ev, inside, window, cx, &open);
+                            crate::spring_load::hover(slot, &spring_dir, ev, inside, window, cx, &open);
                         }
                     })
                     .when(pin_row, |d| {

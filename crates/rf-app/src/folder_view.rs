@@ -15002,10 +15002,15 @@ fn file_drop_target(row: Stateful<Div>, target: PathBuf, is_dir: bool, p: &Palet
     }
     let (color, border) = (p.selection, p.accent);
     let hover_target = target.clone();
+    let slot = spring.as_ref().map(|v| crate::spring_load::Slot::List(v.entity_id()));
     row.drag_over::<ExternalPaths>(move |s, paths, _, cx| {
         if valid_item_drop(paths.paths(), &hover_target, is_dir) {
-            s.bg(crate::spring_load::cue(&hover_target, color, border, cx)).border_1().border_color(border)
-        } else if is_dir && let Some(bg) = crate::spring_load::active_cue(&hover_target, border, cx) {
+            let bg = match slot {
+                Some(slot) => crate::spring_load::cue(slot, &hover_target, color, border, cx),
+                None => color,
+            };
+            s.bg(bg).border_1().border_color(border)
+        } else if is_dir && let Some(slot) = slot && let Some(bg) = crate::spring_load::active_cue(slot, &hover_target, border, cx) {
             s.bg(bg).border_1().border_color(border)
         } else {
             s
@@ -15022,7 +15027,7 @@ fn file_drop_target(row: Stateful<Div>, target: PathBuf, is_dir: bool, p: &Palet
                         let _ = view.update(cx, |v, cx| v.navigate(Location::Path(dir.clone()), cx));
                     }
                 };
-                crate::spring_load::hover(&target, ev, inside, window, cx, &open);
+                crate::spring_load::hover(crate::spring_load::Slot::List(view.entity_id()), &target, ev, inside, window, cx, &open);
             }
             if !inside {
                 return;
