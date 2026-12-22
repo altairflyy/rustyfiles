@@ -451,9 +451,11 @@ impl FolderView {
     /// The cells of one row: the text of each value that has arrived, nothing for the others.
     pub(super) fn props_cells(&self, ctx: &PropRowCtx, ei: u32, p: &Palette, cx: &Context<Self>) -> Vec<AnyElement> {
         let e = &self.entries[ei as usize];
-        // a folder has a value only in the Comment column from its note (issue 2038)
+        // a folder has a value only in the Comment column from its note (issue 2038) and a
+        // folder link in the Link target column (issue 4784)
         let folder_note = ctx.cols.iter().any(|(name, _)| &**name == wp::COMMENT);
-        let path = ((!e.is_dir() || folder_note) && !e.is_cloud_placeholder()).then(|| self.path_of(ei)).flatten();
+        let folder_link = e.link && ctx.cols.iter().any(|(name, _)| &**name == wp::LINK_TARGET);
+        let path = ((!e.is_dir() || folder_note || folder_link) && !e.is_cloud_placeholder()).then(|| self.path_of(ei)).flatten();
         let guard = path.as_ref().map(|_| cache().lock());
         ctx.cols
             .iter()
@@ -511,6 +513,7 @@ impl FolderView {
             // true: nothing to read for this row (a folder, an online-only file, its values are in, or it
             // ran out of time a moment ago)
             let comment_wanted = names.iter().any(|n| &**n == wp::COMMENT);
+            let link_wanted = names.iter().any(|n| &**n == wp::LINK_TARGET);
             let done = |vi: usize| -> bool {
                 let Some(&ei) = self.visible.get(vi) else { return true };
                 let e = &self.entries[ei as usize];
