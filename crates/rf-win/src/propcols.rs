@@ -925,11 +925,11 @@ mod tests {
     fn a_link_target_fills_only_its_own_cell() {
         let wanted = names(&[LINK_TARGET, "System.Size"]);
         let cells = with_link_target(vec![PropCell::empty(), cell("x")], &wanted, Some(Path::new(r"C:\real")));
-        assert_eq!(cells[0].text, r"C:\real");
+        assert_eq!(&*cells[0].text, r"C:\real");
         assert_eq!(cells[0].value, PropValue::text(r"C:\real"));
-        assert_eq!(cells[1].text, "x", "the other cells keep the value the store gave");
+        assert_eq!(&*cells[1].text, "x", "the other cells keep the value the store gave");
         let cells = with_link_target(vec![cell("shortcut target"), cell("x")], &wanted, None);
-        assert_eq!(cells[0].text, "shortcut target", "no reparse target leaves the store value alone");
+        assert_eq!(&*cells[0].text, "shortcut target", "no reparse target leaves the store value alone");
     }
 
     /// The Link target column of a junction reads its stored target and keeps answering once
