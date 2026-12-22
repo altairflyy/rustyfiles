@@ -374,30 +374,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 
-    #[test]
-    fn embedded_jpeg_uses_its_own_profile_and_the_containers_orientation() {
-        use image::{ImageDecoder, ImageEncoder};
-        let png = include_bytes!("../tests/data/linear16.png");
-        let mut decoder = image::codecs::png::PngDecoder::new(std::io::Cursor::new(png)).unwrap();
-        let linear = decoder.icc_profile().unwrap().unwrap();
-        let img = image::RgbImage::from_pixel(400, 200, image::Rgb([128, 128, 128]));
-        for (profile, expected) in [(linear, 188u8), (vec![0; 128], 128)] {
-            let mut preview = Vec::new();
-            let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut preview);
-            encoder.set_icc_profile(profile).unwrap();
-            encoder.encode_image(&img).unwrap();
-            let mut file = tiff_naming(6, 512, preview.len() as u32);
-            file.resize(512, 0);
-            file.extend_from_slice(&preview);
-            let p = temp("profile.nef", &file);
-            let b = thumbnail(&p, 200).unwrap();
-            assert_eq!((b.width, b.height), (100, 200));
-            assert!(b.data[..3].iter().all(|v| v.abs_diff(expected) <= 2), "{:?}", &b.data[..4]);
-            assert_eq!(b.data[3], 255);
-            let _ = std::fs::remove_dir_all(p.parent().unwrap());
-        }
-    }
-
     /// A preview that is too small for the size asked for, or too small to be trusted at all, is not used; neither is one whose
     /// place lies outside the file.
     #[test]
@@ -506,5 +482,31 @@ mod tests {
         let p = temp("oversized.dng", &file);
         assert!(thumbnail(&p, 256).is_none());
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[test]
+    fn embedded_jpeg_uses_its_own_profile_and_the_containers_orientation() {
+        use image::{ImageDecoder, ImageEncoder};
+        let png = include_bytes!("../tests/data/linear16.png");
+        let mut decoder = image::codecs::png::PngDecoder::new(std::io::Cursor::new(png)).unwrap();
+        let linear = decoder.icc_profile().unwrap().unwrap();
+        let img = image::RgbImage::from_pixel(400, 200, image::Rgb([128, 64, 32]));
+        let mut broken = vec![0; 128];
+        broken[16..20].copy_from_slice(b"RGB ");
+        for (profile, expected) in [(linear, [99, 137, 188]), (broken, [32, 64, 128])] {
+            let mut preview = Vec::new();
+            let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut preview, 100);
+            encoder.set_icc_profile(profile).unwrap();
+            encoder.encode_image(&img).unwrap();
+            let mut file = tiff_naming(6, 512, preview.len() as u32);
+            file.resize(512, 0);
+            file.extend_from_slice(&preview);
+            let p = temp("profile.nef", &file);
+            let b = thumbnail(&p, 200).unwrap();
+            assert_eq!((b.width, b.height), (100, 200));
+            assert!(b.data[..3].iter().zip(expected).all(|(v, e)| v.abs_diff(e) <= 5), "{:?}", &b.data[..4]);
+            assert_eq!(b.data[3], 255);
+            let _ = std::fs::remove_dir_all(p.parent().unwrap());
+        }
     }
 }

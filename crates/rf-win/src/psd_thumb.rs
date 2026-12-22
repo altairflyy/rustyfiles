@@ -431,7 +431,18 @@ mod tests {
                         }
                     }
                 }
-                let px = decode(&v).unwrap().get_pixel(2, 1).0;
+                if depth == 16 {
+                    // Same high byte, distinct low bytes. Truncating before a linear-to-sRGB
+                    // transform would incorrectly produce black for both samples.
+                    let first = v.len() - 36;
+                    v[first..first + 4].copy_from_slice(&[0, 0, 0, 255]);
+                }
+                let img = decode(&v).unwrap();
+                if depth == 16 && !untagged {
+                    assert!(img.get_pixel(0, 0)[0] <= 2);
+                    assert!(img.get_pixel(1, 0)[0].abs_diff(13) <= 2);
+                }
+                let px = img.get_pixel(2, 1).0;
                 if untagged {
                     assert_eq!(px, [128, 64, 32, 255]);
                 } else {
