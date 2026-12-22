@@ -69,6 +69,11 @@ pub struct Preview {
     host: Option<(PathBuf, [i32; 4])>,
     /// Pane hidden or covered by a dialog/flyout: the host window must not show.
     occluded: bool,
+    /// Hosting window minimized, hidden, or cloaked (e.g. another virtual desktop): kept
+    /// separately from `occluded` so per-frame occlusion updates never undo it (issue 4315).
+    window_hidden: bool,
+    /// Observes window visibility transitions (minimize/hide/restore) even while GPUI pauses frames.
+    _visibility_sub: Option<Subscription>,
     /// Quick Look (Space): one big visual and a one-line summary instead of the pane layout.
     large: bool,
     /// Quick Look: size of the visual box (measured while painting).
@@ -341,6 +346,8 @@ impl Preview {
             scroll: ScrollHandle::new(),
             host: None,
             occluded: false,
+            window_hidden: false,
+            _visibility_sub: None,
             large: false,
             ql_box: Default::default(),
             extra: None,
@@ -412,13 +419,13 @@ impl Preview {
         let cat = self.effective_category(&path, &e);
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let real = self.real_of(&path);
-        let handler = !self.occluded && real.is_some() && self.wants_handler(&path, &e, cx);
+        let handler = !self.is_hidden() && real.is_some() && self.wants_handler(&path, &e, cx);
         let text = self.text.as_ref().filter(|(tp, _)| *tp == path).map(|(_, t)| t.clone());
         // audio / video: our player, as in the pane
         let playable = !handler && self.playable(&path, &e);
         let video = matches!(cat, Category::Video);
         self.maybe_autoplay(&path, cat, playable, real.as_ref(), window, cx);
-        let video_on = playable && video && !self.occluded && self.player.as_ref().is_some_and(|pl| pl.path == path && pl.started);
+        let video_on = playable && video && !self.is_hidden() && self.player.as_ref().is_some_and(|pl| pl.path == path && pl.started);
         let visual: AnyElement = if video_on {
             let me = cx.entity().downgrade();
             let hp = path.clone();
@@ -544,6 +551,11 @@ impl Preview {
             .into_any_element()
     }
 
+    /// Whether the hosted preview / video window must stay hidden (pane covered or window minimized/hidden).
+    pub(super) fn is_hidden(&self) -> bool {
+        host_hidden(self.occluded, self.window_hidden)
+    }
+
     /// The workspace reports each frame whether the pane is shown and uncovered.
     pub fn set_occluded(&mut self, occluded: bool) {
         if occluded && !self.occluded {
@@ -557,10 +569,37 @@ impl Preview {
         self.occluded = occluded;
     }
 
+    /// Reacts to the hosting window being minimized, hidden or restored (issue 4315).
+    /// GPUI pauses frames while a window is minimized, so `Workspace::render` cannot hide the
+    /// native preview host; `observe_window_visibility` still runs on minimize and restore.
+    fn set_window_visible(&mut self, visible: bool, owner: Option<isize>, cx: &mut Context<Self>) {
+        let hidden = !visible;
+        if self.window_hidden == hidden {
+            return;
+        }
+        self.window_hidden = hidden;
+        if hidden {
+            let had_host = self.host.take().is_some();
+            self._autoplay_task = None;
+            if self.player.as_ref().is_some_and(|pl| pl.rect.is_some()) {
+                self.stop_player_for(owner);
+            }
+            if let Some(owner) = owner {
+                rf_win::preview_host::hide_for_owner(owner);
+            } else if had_host {
+                rf_win::preview_host::detach_for_hide();
+                rf_win::sta::run_preview(|_| rf_win::preview_host::hide());
+            }
+        } else {
+            self.invalidate_host();
+            cx.notify();
+        }
+    }
+
     fn maybe_autoplay(&mut self, path: &Path, cat: Category, playable: bool, real: Option<&PathBuf>, window: &Window, cx: &mut Context<Self>) {
         if !playable
             || !matches!(cat, Category::Video)
-            || self.occluded
+            || self.is_hidden()
             || self.player.is_some()
             || self._autoplay_task.is_some()
             || real.is_none()
@@ -574,7 +613,7 @@ impl Preview {
             cx.background_executor().timer(std::time::Duration::from_millis(80)).await;
             let _ = this.update(cx, |pv, cx| {
                 pv._autoplay_task = None;
-                if pv.occluded || pv.player.is_some() {
+                if pv.is_hidden() || pv.player.is_some() {
                     return;
                 }
                 if pv.target.as_ref().is_some_and(|(p, _)| *p == target_path) && pv.real_of(&target_path).is_some() {
@@ -610,6 +649,12 @@ impl Preview {
 
     /// Stops our player (and hides its video).
     fn stop_player(&mut self) {
+        self.stop_player_for(None);
+    }
+
+    /// Like [`stop_player`], scoping the host hide to `owner` when given so another window's
+    /// preview is not disturbed.
+    fn stop_player_for(&mut self, owner: Option<isize>) {
         let Some(pl) = self.player.take() else { return };
         if !pl.started {
             return;
@@ -622,8 +667,12 @@ impl Preview {
                 None => {}
             }
         }
-        rf_win::preview_host::detach_for_hide();
-        rf_win::sta::run_preview(|_| rf_win::preview_host::hide());
+        if let Some(owner) = owner {
+            rf_win::preview_host::hide_for_owner(owner);
+        } else {
+            rf_win::preview_host::detach_for_hide();
+            rf_win::sta::run_preview(|_| rf_win::preview_host::hide());
+        }
     }
 
     /// The file on disk for the target `path`: itself, or for an item inside an archive its extracted copy (None until it is there).
@@ -677,7 +726,7 @@ impl Preview {
         }
         // (where Windows has a preview handler for the type, the pane now shows that instead of our player)
         if let Some((video, owner)) = play {
-            if self.occluded || !self.wants_handler(&path, &e, cx) {
+            if self.is_hidden() || !self.wants_handler(&path, &e, cx) {
                 self.player_start(video, owner, cx);
             }
         }
@@ -788,7 +837,7 @@ impl Preview {
 
     /// Keeps the video window over `bounds`; the first call starts playback.
     fn place_video(&mut self, path: PathBuf, bounds: Bounds<Pixels>, window: &Window) {
-        if self.occluded {
+        if self.is_hidden() || !window.is_visible() {
             return;
         }
         let bounds = visible_part(bounds, window);
@@ -965,7 +1014,7 @@ impl Preview {
 
     /// Shows / moves the hosted preview over `bounds` (window coordinates).
     fn place_host(&mut self, path: PathBuf, bounds: Bounds<Pixels>, window: &Window) {
-        if self.occluded {
+        if self.is_hidden() || !window.is_visible() {
             return;
         }
         let bounds = visible_part(bounds, window);
@@ -1498,6 +1547,16 @@ const PAIR_BAR_H: f32 = 36.;
 
 impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self._visibility_sub.is_none() {
+            self.window_hidden = !window.is_visible();
+            self._visibility_sub = Some(cx.observe_window_visibility(window, |pv, visibility, window, cx| {
+                pv.set_window_visible(visibility.is_visible(), Self::owner(window), cx);
+            }));
+        } else if window.is_visible() {
+            self.window_hidden = false;
+        } else {
+            self.set_window_visible(false, Self::owner(window), cx);
+        }
         tips_frame(window, cx);
         // two files selected: a bar over the pane offers their diff (issue 1915); Quick Look's pane is never given a pair
         let Some(pair) = self.pair.clone() else { return self.render_pane(window, cx) };
@@ -1608,11 +1667,11 @@ impl Preview {
         let cat = self.effective_category(&path, &e);
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let real = self.real_of(&path);
-        let handler = !self.occluded && real.is_some() && self.wants_handler(&path, &e, cx);
+        let handler = !self.is_hidden() && real.is_some() && self.wants_handler(&path, &e, cx);
         let playable = !handler && self.playable(&path, &e);
         let video = matches!(cat, Category::Video);
         self.maybe_autoplay(&path, cat, playable, real.as_ref(), window, cx);
-        let video_on = playable && video && !self.occluded && self.player.as_ref().is_some_and(|pl| pl.path == path && pl.started);
+        let video_on = playable && video && !self.is_hidden() && self.player.as_ref().is_some_and(|pl| pl.path == path && pl.started);
         // Without the file details under it the picture takes the pane's whole height, as Explorer's preview pane does (asked on the
         // rustyfiles Discord: "full half of the screen view would make it work like Windows"); a text or an archive's list below
         // keeps the fixed sizes.
@@ -2261,6 +2320,20 @@ mod tests {
         assert_eq!(target_decision(&same, &other), TargetDecision::New);
         assert_eq!(target_decision(&None, &None), TargetDecision::Same);
     }
+
+    #[test]
+    fn host_stays_hidden_while_window_is_minimized_even_when_pane_is_uncovered() {
+        assert!(!super::host_hidden(false, false));
+        assert!(super::host_hidden(true, false));
+        assert!(super::host_hidden(false, true));
+        assert!(super::host_hidden(true, true));
+    }
+}
+
+/// Whether the native preview host must stay hidden: either the pane is covered/closed or the
+/// hosting window itself is minimized/hidden (issue 4315).
+fn host_hidden(occluded: bool, window_hidden: bool) -> bool {
+    occluded || window_hidden
 }
 
 /// The part of a box that is shown: what the panes around it clip away is left out. A preview handler or the video draws in a

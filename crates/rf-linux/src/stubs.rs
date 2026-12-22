@@ -931,6 +931,7 @@ pub mod preview_host {
     pub fn hide() {}
     pub fn release_paths(_paths: &[std::path::PathBuf], _limit: std::time::Duration) -> bool { true }
     pub fn detach_for_hide() {}
+    pub fn hide_for_owner(_hwnd: isize) {}
     pub fn detach_from(_hwnd: isize) {}
     pub fn set_media_events(_cb: impl Fn(MediaEvent) + Send + 'static) {}
     pub fn media_play(_hwnd: isize, _path: &Path, _rect: Option<[i32; 4]>) {}
