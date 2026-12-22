@@ -1348,8 +1348,7 @@ pub fn toggle(cx: &mut App) {
         ..Default::default()
     };
     match cx.open_window_sync(opts, move |window, cx| {
-        let hwnd = crate::look::window::hwnd_of(window);
-        rf_win::window::set_dark_mode(hwnd, Palette::for_window(window).dark);
+        let hwnd = theme::style_popup(window, cx, Palette::for_window(window).dark, false);
         if opaque {
             rf_win::window::set_rounded_no_border(hwnd);
             if black {
