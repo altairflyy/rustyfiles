@@ -8740,6 +8740,12 @@ impl FolderView {
         if s != serial || r.open.is_some() || !cx.has_active_drag() || r.seen.is_none_or(|t| t.elapsed() > cr::QUIET) {
             return;
         }
+        // Issue 4576: do not pop up the convert ring over a folder or program drop target where a
+        // drop or spring-open is intended; clear `rest` so moving slightly onto empty space can arm again.
+        if r.target_blocks_open(Instant::now()) {
+            r.rest = None;
+            return;
+        }
         let Some((paths, true)) = r.paths.clone() else { return };
         let mut targets = cr::targets_of(crate::ctx_menu::convert_rows(&paths).unwrap_or_default());
         targets.truncate(cr::MAX_TARGETS);
@@ -15025,6 +15031,14 @@ fn file_drop_target(row: Stateful<Div>, target: PathBuf, is_dir: bool, p: &Palet
                 show_drop_effect(ev.drag(cx).paths(), &target);
             } else {
                 gpui_platform_windows::dnd_hint::set(gpui_platform_windows::dnd_hint::COPY);
+            }
+            if let Some(view) = &spring {
+                let paths = ev.drag(cx).paths();
+                if valid_item_drop(paths, &target, is_dir)
+                    || (is_dir && crate::spring_load::can_open(paths, &target))
+                {
+                    let _ = view.update(cx, |v, _| v.ring.note_target(Instant::now()));
+                }
             }
         }
     })
