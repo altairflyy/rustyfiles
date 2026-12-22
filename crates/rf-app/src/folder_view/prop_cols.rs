@@ -517,8 +517,11 @@ impl FolderView {
             let done = |vi: usize| -> bool {
                 let Some(&ei) = self.visible.get(vi) else { return true };
                 let e = &self.entries[ei as usize];
-                // a folder is read only for its note and only when Explorer would honour it (issue 2038)
-                if e.is_cloud_placeholder() || (e.is_dir() && (!comment_wanted || e.attrs & (rf_core::attrs::READONLY | rf_core::attrs::SYSTEM) == 0)) {
+                // a folder is read only for its note and only when Explorer would honour it
+                // (issue 2038), and a folder link for its target (issue 4784)
+                let folder_read = (comment_wanted && e.attrs & (rf_core::attrs::READONLY | rf_core::attrs::SYSTEM) != 0)
+                    || (link_wanted && e.link);
+                if e.is_cloud_placeholder() || (e.is_dir() && !folder_read) {
                     return true;
                 }
                 match self.path_of(ei) {
@@ -1112,7 +1115,9 @@ fn gather(
     for (ci, chunk) in entries.chunks(2048).enumerate() {
         let guard = cache.lock();
         for (k, e) in chunk.iter().enumerate() {
-            if e.is_cloud_placeholder() || (e.is_dir() && (&**name != wp::COMMENT || e.attrs & (rf_core::attrs::READONLY | rf_core::attrs::SYSTEM) == 0)) {
+            let folder_read = (&**name == wp::COMMENT && e.attrs & (rf_core::attrs::READONLY | rf_core::attrs::SYSTEM) != 0)
+                || (&**name == wp::LINK_TARGET && e.link);
+            if e.is_cloud_placeholder() || (e.is_dir() && !folder_read) {
                 cells.push(PropCell::empty());
                 continue;
             }
