@@ -433,9 +433,10 @@ impl PropSource for SystemSource {
                 }
                 // the stored target of an NTFS link, read without following it: a broken link
                 // still answers, and a shortcut is not a reparse point so it is left to the
-                // property system (issue 4784)
+                // property system (issue 4784). The ".." of a relative target are worked out by name
+                // alone, without asking the disk, so the column shows and sorts by the path it means
                 let target = if attributes & attrs::REPARSE_POINT != 0 && names.iter().any(|n| &**n == LINK_TARGET) {
-                    crate::listing::link_target(path)
+                    crate::listing::link_target(path).map(|t| std::path::absolute(&t).unwrap_or(t))
                 } else {
                     None
                 };
@@ -964,6 +965,28 @@ mod tests {
             assert!(cells[1].value.is_empty(), "a folder link has no size value");
         }
         assert_eq!(plain, Err(ReadFail::Unavailable), "a plain folder still has no link target");
+    }
+
+    /// A relative target that goes up is shown as the path it means, as Windows shows it, with no ".." left in it: the column sorts
+    /// by this text (issue 4784). A symbolic link needs developer mode or administrator rights to make.
+    #[test]
+    fn a_relative_link_target_is_shown_without_dots() {
+        let dir = std::env::temp_dir().join(format!("rf-link-dots-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("links")).unwrap();
+        let (folder, file) = (dir.join("links").join("folder"), dir.join("links").join("file.txt"));
+        // (neither target is there: the text comes from the link alone)
+        let made = std::os::windows::fs::symlink_dir(r"..\real", &folder).is_ok() && std::os::windows::fs::symlink_file(r"..\real.txt", &file).is_ok();
+        let src = SystemSource::new(Duration::from_secs(20));
+        let read = made.then(|| [&folder, &file].map(|link| src.read(link, &names(&[LINK_TARGET]))));
+        let _ = std::fs::remove_dir(&folder);
+        let _ = std::fs::remove_dir_all(&dir);
+        let Some([folder, file]) = read else {
+            eprintln!("symbolic links cannot be made here: skipped");
+            return;
+        };
+        assert_eq!(&*folder.expect("the folder link answers")[0].text, dir.join("real").to_string_lossy());
+        assert_eq!(&*file.expect("the file link answers")[0].text, dir.join("real.txt").to_string_lossy());
     }
 
     #[test]
