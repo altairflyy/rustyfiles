@@ -1039,6 +1039,12 @@ pub struct Workspace {
 pub struct OpenWorkspaces(Vec<(AnyWindowHandle, WeakEntity<Workspace>)>);
 impl Global for OpenWorkspaces {}
 
+/// Window IDs of Open / Save picker workspaces, tracked outside `Workspace` so `browser_windows` can
+/// run during `Workspace::render` without calling `ws.read(cx)` on the currently leased entity.
+#[derive(Default)]
+struct PickerWindows(std::collections::HashSet<gpui::WindowId>);
+impl Global for PickerWindows {}
+
 #[derive(Clone)]
 struct MainPlacement {
     bounds: [f32; 5],
@@ -1386,13 +1392,14 @@ pub fn main_windows(cx: &App) -> Vec<AnyWindowHandle> {
 /// The browser windows that draw a transfer strip or card. A picker window draws neither.
 pub(crate) fn browser_windows(cx: &App) -> Vec<AnyWindowHandle> {
     let open = cx.windows();
+    let pickers = cx.try_global::<PickerWindows>();
     cx.try_global::<OpenWorkspaces>()
         .map(|g| {
             open.into_iter()
                 .filter(|w| {
-                    g.0.iter().any(|(h, ws)| {
-                        ws.upgrade().is_some_and(|ws| ws.read(cx).picker.is_none()) && w.window_id() == h.window_id()
-                    })
+                    let id = w.window_id();
+                    !pickers.is_some_and(|p| p.0.contains(&id))
+                        && g.0.iter().any(|(h, ws)| ws.upgrade().is_some() && id == h.window_id())
                 })
                 .collect()
         })
@@ -1926,10 +1933,13 @@ pub(crate) fn show_in_quick_look(path: PathBuf, size: u64) {
 /// Whether any non-picker main browser window is currently open.
 pub(crate) fn has_browser_window(cx: &App) -> bool {
     let open = cx.windows();
+    let pickers = cx.try_global::<PickerWindows>();
     cx.try_global::<OpenWorkspaces>().is_some_and(|g| {
         g.0.iter().any(|(h, ws)| {
-            ws.upgrade().is_some_and(|w| w.read(cx).picker.is_none())
-                && open.iter().any(|w| w.window_id() == h.window_id())
+            let id = h.window_id();
+            !pickers.is_some_and(|p| p.0.contains(&id))
+                && ws.upgrade().is_some()
+                && open.iter().any(|w| w.window_id() == id)
         })
     })
 }
@@ -2784,6 +2794,9 @@ impl Workspace {
                 timed_close_step("saving the session and the settings", || ws.update(cx, |w, cx| w.save_session(window, cx)));
             }
             timed_close_step("releasing the preview host", || Self::release_preview_host(window));
+            if cx.has_global::<PickerWindows>() {
+                cx.global_mut::<PickerWindows>().0.remove(&window.window_handle().window_id());
+            }
             true
         });
         let prefs = cx.global::<crate::settings::Settings>().clone();
@@ -2990,7 +3003,9 @@ impl Workspace {
         // the keyboard starts in the file name box so a full path can be pasted at once (issue 1785)
         session.name.update(cx, |st, cx| st.focus(window, cx));
         self.picker = Some(session);
-        cx.default_global::<MainPlacements>().0.remove(&window.window_handle().window_id());
+        let wid = window.window_handle().window_id();
+        cx.default_global::<PickerWindows>().0.insert(wid);
+        cx.default_global::<MainPlacements>().0.remove(&wid);
         // the dialog's size is kept once the user resized it, a moment after the last change (issue 89)
         cx.observe_window_bounds(window, |this: &mut Self, window, cx| {
             let s = window.bounds().size;
