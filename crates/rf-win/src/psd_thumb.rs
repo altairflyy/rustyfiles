@@ -239,7 +239,8 @@ fn merged(f: &mut File, start: u64, hd: &Header, size: u32, profile: Option<&[u8
     let mut row = vec![0u8; row_bytes];
     for p in 0..planes {
         for oy in 0..oh {
-            let y = oy * step;
+            // Centre each sample without reading additional rows from large PSBs.
+            let y = (2 * oy + 1) * h / (2 * oh);
             let (at, len) = rows(p, y);
             f.seek(SeekFrom::Start(at)).ok()?;
             if compression == 0 {
@@ -254,13 +255,11 @@ fn merged(f: &mut File, start: u64, hd: &Header, size: u32, profile: Option<&[u8
             }
             for ox in 0..ow {
                 let i = (oy * ow + ox) * planes + p;
-                let x = ox * step * bytes;
+                let value = row_sample(&row, bytes, ox, ow);
                 if wide {
-                    // Keep both bytes through the colour transform. PSD is big-endian, WIC little-endian.
-                    out[i * 2] = row[x + 1];
-                    out[i * 2 + 1] = row[x];
+                    out[i * 2..i * 2 + 2].copy_from_slice(&value.to_le_bytes());
                 } else {
-                    out[i] = row[x];
+                    out[i] = (value >> (8 * (bytes - 1))) as u8;
                 }
             }
         }
@@ -293,6 +292,25 @@ fn merged(f: &mut File, start: u64, hd: &Header, size: u32, profile: Option<&[u8
     Some(img)
 }
 
+// Use the full horizontal footprint of each sample. Picking just its left edge
+// aliases thin lines and biases the colours before the profile transform.
+fn row_sample(row: &[u8], bytes: usize, x: usize, width: usize) -> u16 {
+    let source = row.len() / bytes;
+    if source == width {
+        return if bytes == 1 { row[x] as u16 } else { be16(&row[2 * x..]) };
+    }
+    let edge = |i| (i * source + width / 2) / width;
+    let (start, end) = (edge(x), edge(x + 1));
+    let span = &row[start * bytes..end * bytes];
+    let sum: u64 = if bytes == 1 {
+        span.iter().map(|&v| v as u64).sum()
+    } else {
+        span.chunks_exact(2).map(|v| be16(v) as u64).sum()
+    };
+    let count = (end - start) as u64;
+    ((sum + count / 2) / count) as u16
+}
+
 /// PackBits: a header byte n, then n+1 literal bytes (n ≥ 0) or one byte repeated 1−n times (n < 0; −128 is a no-op).
 fn unpack_bits(src: &[u8], dst: &mut [u8]) -> Option<()> {
     let (mut i, mut o) = (0usize, 0usize);
@@ -321,6 +339,15 @@ fn unpack_bits(src: &[u8], dst: &mut [u8]) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sampled_rows_keep_low_bytes_and_cover_the_last_column() {
+        let row = [0, 30, 60, 100, 255];
+        assert_eq!(row_sample(&row, 1, 0, 2), 30);
+        assert_eq!(row_sample(&row, 1, 1, 2), 178);
+        assert_eq!(row_sample(&[0, 255, 1, 1], 2, 0, 1), 256);
+        assert_eq!(row_sample(&vec![255; 600_000], 2, 0, 1), 65535);
+    }
 
     #[test]
     fn packbits() {
