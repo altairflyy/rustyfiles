@@ -4396,12 +4396,15 @@ impl Workspace {
         }
         let target = self.active_tab().read(cx).preview_target().map(|(p, e)| (p, e.size));
         match (open, target) {
-            (true, _) => return self.close_direct_look(cx),
-            (false, Some((path, size))) => {
+            (true, None) => return self.close_direct_look(cx),
+            (_, Some((path, size))) => {
                 *LOOK_FOLLOWED.lock().unwrap() = Some(path.clone());
-                // an item inside an archive is extracted first
+                // an item inside an archive is extracted first; DirectLook decides whether to
+                // close a visible preview or raise one buried behind this window / minimized (issue 4764)
                 crate::archive_view::look_send(path, size, false);
-                crate::folder_view::QUICK_LOOK_OPEN.store(true, Ordering::Relaxed);
+                if !open {
+                    crate::folder_view::QUICK_LOOK_OPEN.store(true, Ordering::Relaxed);
+                }
             }
             (false, None) => {}
         }
