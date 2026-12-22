@@ -90,9 +90,23 @@ pub fn thumbnail(path: &Path, size: u32) -> Option<Bgra> {
     let orientation = found.orientation;
     // (a broken preview must not take the worker down: a decoder's panic is an answer of "none" here)
     std::panic::catch_unwind(move || {
-        let mut img = decode_embedded_jpeg(&jpeg)?;
+        let (mut img, profile) = decode_embedded_jpeg_with_profile(&jpeg)?;
         if let Some(o) = image::metadata::Orientation::from_exif(orientation) {
             img.apply_orientation(o);
+        }
+        // A camera's JPEG can have a different profile from its container. Transform only the fitted preview.
+        if let Some(profile) = profile.filter(|p| p.get(16..20) == Some(b"RGB ")) {
+            if img.width().max(img.height()) > size {
+                img = img.resize(size, size, image::imageops::FilterType::Triangle);
+            }
+            if let Some(rgb) = img.as_rgb8() {
+                let (w, h) = rgb.dimensions();
+                if let Some(rgba) = crate::pane_picture::profile_to_srgb(&profile, w, h, rgb.as_raw(), 8)
+                    .and_then(|pixels| image::RgbaImage::from_raw(w, h, pixels))
+                {
+                    return Some(crate::look::decode::bgra_within(rgba, size));
+                }
+            }
         }
         Some(crate::look::decode::bgra_within(img.into_rgba8(), size))
     })
@@ -100,14 +114,27 @@ pub fn thumbnail(path: &Path, size: u32) -> Option<Bgra> {
     .flatten()
 }
 
-fn decode_embedded_jpeg(jpeg: &[u8]) -> Option<image::DynamicImage> {
-    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(jpeg), image::ImageFormat::Jpeg);
+fn decode_embedded_jpeg_with_profile(jpeg: &[u8]) -> Option<(image::DynamicImage, Option<Vec<u8>>)> {
+    use image::ImageDecoder;
+    let mut decoder = image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(jpeg)).ok()?;
+    let (w, h) = decoder.dimensions();
+    if w == 0 || h == 0 || w > MAX_EMBEDDED_SIDE || h > MAX_EMBEDDED_SIDE {
+        return None;
+    }
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_EMBEDDED_SIDE);
     limits.max_image_height = Some(MAX_EMBEDDED_SIDE);
     limits.max_alloc = Some(MAX_EMBEDDED_ALLOC);
-    reader.limits(limits);
-    reader.decode().ok()
+    limits.reserve(decoder.total_bytes()).ok()?;
+    decoder.set_limits(limits).ok()?;
+    let profile = decoder.icc_profile().ok().flatten();
+    let img = image::DynamicImage::from_decoder(decoder).ok()?;
+    Some((img, profile))
+}
+
+#[cfg(test)]
+fn decode_embedded_jpeg(jpeg: &[u8]) -> Option<image::DynamicImage> {
+    decode_embedded_jpeg_with_profile(jpeg).map(|(img, _)| img)
 }
 
 /// What a file's head names: where its JPEG previews are (offset in the file, length) and the picture's orientation (1 to 8).
@@ -345,6 +372,30 @@ mod tests {
         assert!(top.0 > 180 && top.1 < 80, "red (the preview's left half) is at the top: {top:?}");
         assert!(bottom.1 > 180 && bottom.0 < 80, "green is at the bottom: {bottom:?}");
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[test]
+    fn embedded_jpeg_uses_its_own_profile_and_the_containers_orientation() {
+        use image::{ImageDecoder, ImageEncoder};
+        let png = include_bytes!("../tests/data/linear16.png");
+        let mut decoder = image::codecs::png::PngDecoder::new(std::io::Cursor::new(png)).unwrap();
+        let linear = decoder.icc_profile().unwrap().unwrap();
+        let img = image::RgbImage::from_pixel(400, 200, image::Rgb([128, 128, 128]));
+        for (profile, expected) in [(linear, 188u8), (vec![0; 128], 128)] {
+            let mut preview = Vec::new();
+            let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut preview);
+            encoder.set_icc_profile(profile).unwrap();
+            encoder.encode_image(&img).unwrap();
+            let mut file = tiff_naming(6, 512, preview.len() as u32);
+            file.resize(512, 0);
+            file.extend_from_slice(&preview);
+            let p = temp("profile.nef", &file);
+            let b = thumbnail(&p, 200).unwrap();
+            assert_eq!((b.width, b.height), (100, 200));
+            assert!(b.data[..3].iter().all(|v| v.abs_diff(expected) <= 2), "{:?}", &b.data[..4]);
+            assert_eq!(b.data[3], 255);
+            let _ = std::fs::remove_dir_all(p.parent().unwrap());
+        }
     }
 
     /// A preview that is too small for the size asked for, or too small to be trusted at all, is not used; neither is one whose

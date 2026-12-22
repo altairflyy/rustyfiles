@@ -111,13 +111,51 @@ fn color_managed(factory: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, pa
             profile.InitializeFromMemory(&webp_profile(path)?).ok()?;
             Some(profile)
         })?;
+        transform_to_srgb(factory, &profile, src, width, height)
+    }
+}
+
+// The camera and Photoshop readers have already unpacked their pixels. Keep the source
+// precision until WIC has applied the document profile, then return straight RGBA.
+pub(crate) fn profile_to_srgb(bytes: &[u8], width: u32, height: u32, rgb: &[u8], bits: u16) -> Option<Vec<u8>> {
+    use windows::Win32::Graphics::Imaging::{GUID_WICPixelFormat24bppRGB, GUID_WICPixelFormat48bppRGB};
+    let format = match bits {
+        8 => GUID_WICPixelFormat24bppRGB,
+        16 => GUID_WICPixelFormat48bppRGB,
+        _ => return None,
+    };
+    let stride = width.checked_mul(3 * u32::from(bits / 8))?;
+    if !(128..=4 << 20).contains(&bytes.len()) || &bytes[16..20] != b"RGB "
+        || rgb.is_empty() || stride.checked_mul(height)? as usize != rgb.len()
+    {
+        return None;
+    }
+    ensure_com();
+    unsafe {
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let profile = factory.CreateColorContext().ok()?;
+        profile.InitializeFromMemory(bytes).ok()?;
+        let bitmap = factory.CreateBitmapFromMemory(width, height, &format, stride, rgb).ok()?;
+        let mut data = transform_to_srgb(&factory, &profile, &bitmap.cast().ok()?, width, height)?.data;
+        for pixel in data.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+        Some(data)
+    }
+}
+
+fn transform_to_srgb(factory: &IWICImagingFactory, profile: &IWICColorContext,
+    src: &IWICBitmapSource, width: u32, height: u32) -> Option<Bgra> {
+    unsafe {
         let srgb = factory.CreateColorContext().ok()?;
         srgb.InitializeFromExifColorSpace(1).ok()?;
         // WIC's scaler can return premultiplied float pixels for a 16-bit PNG. The
         // colour transform needs straight channels and does not accept that float layout.
-        use windows::Win32::Graphics::Imaging::{GUID_WICPixelFormat128bppPRGBAFloat, GUID_WICPixelFormat64bppRGBA};
+        use windows::Win32::Graphics::Imaging::{GUID_WICPixelFormat128bppPRGBAFloat, GUID_WICPixelFormat48bppRGB, GUID_WICPixelFormat64bppRGBA};
         let straight;
-        let src = if src.GetPixelFormat().ok()? == GUID_WICPixelFormat128bppPRGBAFloat {
+        // WIC also supports 48bpp BGR but not 48bpp RGB as a transform input.
+        let format = src.GetPixelFormat().ok()?;
+        let src = if format == GUID_WICPixelFormat128bppPRGBAFloat || format == GUID_WICPixelFormat48bppRGB {
             let converter = factory.CreateFormatConverter().ok()?;
             converter.Initialize(src, &GUID_WICPixelFormat64bppRGBA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
             straight = converter.cast::<IWICBitmapSource>().ok()?;
@@ -126,9 +164,9 @@ fn color_managed(factory: &IWICImagingFactory, frame: &IWICBitmapFrameDecode, pa
             src
         };
         let transform = factory.CreateColorTransformer().ok()?;
-        transform.Initialize(src, &profile, &srgb, &GUID_WICPixelFormat32bppBGRA).ok()?;
-        let stride = width * 4;
-        let mut data = vec![0; stride as usize * height as usize];
+        transform.Initialize(src, profile, &srgb, &GUID_WICPixelFormat32bppBGRA).ok()?;
+        let stride = width.checked_mul(4)?;
+        let mut data = vec![0; stride.checked_mul(height)? as usize];
         transform.CopyPixels(std::ptr::null(), stride, &mut data).ok()?;
         Some(Bgra { width, height, data })
     }

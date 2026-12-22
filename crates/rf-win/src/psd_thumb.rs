@@ -108,7 +108,7 @@ fn read(file: File, size: u32) -> Option<RgbaImage> {
     r.seek_relative(i64::try_from(len).ok()?).ok()?;
     if res.merged != Some(false) {
         let start = r.stream_position().ok()?;
-        if let Some(img) = merged(r.get_mut(), start, &hd, size) {
+        if let Some(img) = merged(r.get_mut(), start, &hd, size, res.profile.as_deref()) {
             return Some(img);
         }
     }
@@ -120,10 +120,12 @@ struct Resources {
     /// Resource 1057's hasRealMergedData; `None` when the file has no version info.
     merged: Option<bool>,
     thumbnail: Option<RgbaImage>,
+    profile: Option<Vec<u8>>,
 }
 
 fn resources(mut b: &[u8]) -> Resources {
     let mut out = Resources::default();
+    let mut untagged = false;
     while b.len() >= 12 && &b[0..4] == b"8BIM" {
         let id = be16(&b[4..6]);
         // Pascal string name, padded to an even length (length byte included)
@@ -137,6 +139,8 @@ fn resources(mut b: &[u8]) -> Resources {
         let Some(end) = at.checked_add(size) else { break };
         let Some(data) = b.get(at..end) else { break };
         match id {
+            1039 if (128..=4 << 20).contains(&size) && &data[16..20] == b"RGB " => out.profile = Some(data.to_vec()),
+            1041 => untagged = data.first() == Some(&1),
             1057 if data.len() >= 5 => out.merged = Some(data[4] != 0),
             1036 | 1033 => {
                 if let Some(img) = thumbnail_resource(data, id == 1033) {
@@ -147,6 +151,10 @@ fn resources(mut b: &[u8]) -> Resources {
         }
         let Some(next) = size.checked_add(1).map(|n| n & !1).and_then(|n| at.checked_add(n)) else { break };
         b = b.get(next..).unwrap_or(&[]);
+    }
+    // Photoshop's "don't tag" flag overrides the profile regardless of resource order.
+    if untagged {
+        out.profile = None;
     }
     out
 }
@@ -174,7 +182,7 @@ fn thumbnail_resource(d: &[u8], bgr: bool) -> Option<RgbaImage> {
 }
 
 /// The merged image, sampled down to about twice `size` (then resized smoothly to `size` by the caller).
-fn merged(f: &mut File, start: u64, hd: &Header, size: u32) -> Option<RgbaImage> {
+fn merged(f: &mut File, start: u64, hd: &Header, size: u32, profile: Option<&[u8]>) -> Option<RgbaImage> {
     let bytes = match hd.depth {
         8 => 1usize,
         16 => 2,
@@ -224,7 +232,9 @@ fn merged(f: &mut File, start: u64, hd: &Header, size: u32) -> Option<RgbaImage>
         _ => return None,
     };
 
-    let mut out = vec![0u8; ow * oh * planes];
+    let profile = profile.filter(|_| planes == 3);
+    let wide = profile.is_some() && bytes == 2;
+    let mut out = vec![0u8; ow * oh * planes * if wide { 2 } else { 1 }];
     let mut packed = Vec::new();
     let mut row = vec![0u8; row_bytes];
     for p in 0..planes {
@@ -243,12 +253,31 @@ fn merged(f: &mut File, start: u64, hd: &Header, size: u32) -> Option<RgbaImage>
                 unpack_bits(&packed, &mut row)?;
             }
             for ox in 0..ow {
-                // high byte of a 16-bit sample (big-endian)
-                out[(oy * ow + ox) * planes + p] = row[ox * step * bytes];
+                let i = (oy * ow + ox) * planes + p;
+                let x = ox * step * bytes;
+                if wide {
+                    // Keep both bytes through the colour transform. PSD is big-endian, WIC little-endian.
+                    out[i * 2] = row[x + 1];
+                    out[i * 2 + 1] = row[x];
+                } else {
+                    out[i] = row[x];
+                }
             }
         }
     }
 
+    if let Some(icc) = profile {
+        if let Some(rgba) = crate::pane_picture::profile_to_srgb(icc, ow as u32, oh as u32, &out, hd.depth) {
+            return RgbaImage::from_raw(ow as u32, oh as u32, rgba);
+        }
+        // A damaged profile should still show the original high-byte preview.
+        if wide {
+            for i in 0..out.len() / 2 {
+                out[i] = out[2 * i + 1];
+            }
+            out.truncate(out.len() / 2);
+        }
+    }
     let mut img = RgbaImage::new(ow as u32, oh as u32);
     for (px, s) in img.pixels_mut().zip(out.chunks_exact(planes)) {
         px.0 = match planes {
@@ -369,6 +398,46 @@ mod tests {
             v.extend_from_slice(&1u16.to_be_bytes()); // RLE
             v.extend_from_slice(&[0; 16]);
             assert!(decode(&v).is_none());
+        }
+    }
+
+    #[test]
+    fn merged_rgb_uses_the_profile_unless_marked_untagged() {
+        let png = png::Decoder::new(std::io::Cursor::new(include_bytes!("../tests/data/linear16.png"))).read_info().unwrap();
+        let icc = png.info().icc_profile.as_deref().unwrap();
+        for (version, depth) in [(1u16, 8u16), (2, 16)] {
+            for untagged in [false, true] {
+                let mut res = b"8BIM\x04\x11\0\0\0\0\0\x01".to_vec();
+                res.extend([untagged as u8, 0]);
+                res.extend_from_slice(b"8BIM\x04\x0f\0\0");
+                res.extend_from_slice(&(icc.len() as u32).to_be_bytes());
+                res.extend_from_slice(icc);
+                if icc.len() % 2 != 0 {
+                    res.push(0);
+                }
+                let mut v = tiny_psd(None);
+                v.truncate(30);
+                v[4..6].copy_from_slice(&version.to_be_bytes());
+                v[22..24].copy_from_slice(&depth.to_be_bytes());
+                v.extend_from_slice(&(res.len() as u32).to_be_bytes());
+                v.extend(res);
+                v.extend(vec![0; if version == 2 { 8 } else { 4 }]); // layers
+                v.extend([0, 0]); // uncompressed planes
+                for sample in [128, 64, 32] {
+                    for _ in 0..6 {
+                        v.push(sample);
+                        if depth == 16 {
+                            v.push(0);
+                        }
+                    }
+                }
+                let px = decode(&v).unwrap().get_pixel(2, 1).0;
+                if untagged {
+                    assert_eq!(px, [128, 64, 32, 255]);
+                } else {
+                    assert!(px[0].abs_diff(188) <= 2 && px[1].abs_diff(137) <= 2 && px[2].abs_diff(99) <= 2, "{px:?}");
+                }
+            }
         }
     }
 
