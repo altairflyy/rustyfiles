@@ -1663,10 +1663,20 @@ fn on_system_event(ev: SystemEvent, cx: &mut App) {
             publish_env(scale, cx);
         }
         SystemEvent::Fullscreen(on) => {
+            // Windows says a full-screen program is in front again while a panel or a menu of the dock is open over it (the click
+            // that opened the tray handed the game the foreground back): the dock stays for a moment, and the look at the moment's end
+            // ([`end_peek`]) keeps it as long as something of it is open, then hides it (issue 4790)
+            let hold = on && ours_open(cx);
             if let Some(host) = host_mut(cx)
                 && let Some(d) = host.dock_mut(MonId::HOME)
             {
+                if hold {
+                    d.peek_until = Some(Instant::now() + PEEK_FOR);
+                }
                 d.fullscreen = hidden_for_fullscreen(on, d.peek_until, Instant::now());
+            }
+            if hold {
+                look_at_peek_end(MonId::HOME, cx);
             }
             apply_visibility(MonId::HOME, cx);
             look_for_fullscreen(cx);
@@ -2502,6 +2512,13 @@ fn slide_ends_hidden(sliding: bool, tucked: bool) -> bool {
     sliding && tucked
 }
 
+/// Something of the dock is open: a panel (Start, the tray, the control centre, the calendar...), an app's or an island's menu, a
+/// window preview. Over a full-screen program that keeps the dock up ([`end_peek`], the `Fullscreen` event): the panels were missing
+/// here, and opening the tray or Start over a borderless game took the dock and the panel down at once (issue 4790).
+fn ours_open(cx: &App) -> bool {
+    super::panel::is_open(cx) || super::app_menu::is_open(cx) || super::island_menu::is_open(cx) || super::sys_menu::is_open(cx) || super::hover_preview::is_shown(cx)
+}
+
 fn hidden_for_fullscreen(told: bool, peek_until: Option<Instant>, now: Instant) -> bool {
     told && !peek_until.is_some_and(|until| now < until)
 }
@@ -2557,8 +2574,7 @@ fn end_peek(id: MonId, cx: &mut App) {
     // under the pointer, before its windows could be seen (the user, 2026-12-20: "in a game I press Win, point at the dock to see an
     // app's windows; I click the dock and it closes by itself half a second later").
     let islands = d.geo.as_ref().map(|g| g.islands);
-    let ours_open = super::app_menu::is_open(cx) || super::island_menu::is_open(cx) || super::sys_menu::is_open(cx) || super::hover_preview::is_shown(cx);
-    if keep_peek(cursor_px(), islands.as_ref(), ours_open) {
+    if keep_peek(cursor_px(), islands.as_ref(), ours_open(cx)) {
         let Some(host) = host_mut(cx) else { return };
         let Some(d) = host.dock_mut(id) else { return };
         d.peek_until = Some(now + PEEK_FOR);
