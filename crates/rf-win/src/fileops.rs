@@ -128,6 +128,9 @@ fn transfer_through_engine(kind: Transfer, sources: &[PathBuf], dest_dir: &Path,
             let op = new_op(flags | extra)?;
             let dest = item(&dest_dir)?;
             for s in &sources {
+                if stopped_while_preparing(&tracker, &life) {
+                    return Ok(false);
+                }
                 let it = item(s)?;
                 life.beat();
                 unsafe {
@@ -145,6 +148,18 @@ fn transfer_through_engine(kind: Transfer, sources: &[PathBuf], dest_dir: &Path,
         Transfer::Move if tracker.in_use.is_some() => quietly(sources.to_vec(), Held::Move, 0, tracker, run),
         _ => run(sources, 0, tracker),
     }
+}
+
+/// The card's Pause and Stop while the items are still being looked up, before the engine runs and its sink can hear them
+/// ([`Sink::check`]). A phone's items are found one by one, so a few thousand take minutes, and Stop did nothing for all of
+/// that time (issue 903). `true`: stopped, and nothing has been done to any item.
+fn stopped_while_preparing(tracker: &Tracker, life: &Life) -> bool {
+    while tracker.paused.load(Ordering::Relaxed) && !tracker.cancel.load(Ordering::Relaxed) {
+        // (the wait for the engine's start must not take a paused job for a stuck one)
+        life.beat();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    tracker.cancel.load(Ordering::Relaxed)
 }
 
 /// The user said "No" (or closed the window, or pressed Esc) to a question of the engine's own (issue 2832: a file too large for
@@ -389,6 +404,9 @@ fn delete_through_engine(paths: &[PathBuf], permanent: bool, flags: u32, tracker
         engine(op_kind, move |life| {
             let op = new_op(flags)?;
             for p in &paths {
+                if stopped_while_preparing(&tracker, &life) {
+                    return Ok(false);
+                }
                 unsafe { op.DeleteItem(&item(p)?, None)? };
                 life.beat();
             }
@@ -1010,6 +1028,16 @@ pub(crate) mod probe {
 mod tests {
     use super::*;
     use windows_core::HRESULT;
+
+    /// Issue 903: Stop pressed while the items are still being looked up ends the job there. The paths do not exist, so looking
+    /// one up would be an error.
+    #[test]
+    fn stop_ends_a_job_that_is_still_looking_up_its_items() {
+        let gone = std::env::temp_dir().join(format!("rf-stop-903-{}", std::process::id())).join("gone.jpg");
+        let stopped = || Arc::new(Tracker::new(Box::new(|_, _, _| {}), Arc::new(std::sync::atomic::AtomicBool::new(true))));
+        assert!(!delete_tracked(std::slice::from_ref(&gone), true, stopped()).unwrap());
+        assert!(!transfer_tracked(Transfer::Copy, &[gone], &std::env::temp_dir(), stopped()).unwrap());
+    }
 
     /// Issue 3283: a folder into itself or below itself is told by its name in every spelling Windows reads the same.
     #[test]
