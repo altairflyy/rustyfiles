@@ -647,6 +647,19 @@ impl Preview {
         }
     }
 
+    /// Like [`hide_host`], scoping the host hide to `owner` when given so another window's
+    /// preview is not disturbed.
+    fn hide_host_for(&mut self, owner: Option<isize>) {
+        if self.host.take().is_some() {
+            if let Some(owner) = owner {
+                rf_win::preview_host::hide_for_owner(owner);
+            } else {
+                rf_win::preview_host::detach_for_hide();
+                rf_win::sta::run_preview(|_| rf_win::preview_host::hide());
+            }
+        }
+    }
+
     /// Stops our player (and hides its video).
     fn stop_player(&mut self) {
         self.stop_player_for(None);
@@ -760,6 +773,14 @@ impl Preview {
         ]
     }
 
+    /// Physical screen rect for the visible portion of `bounds`, or `None` when scrolled or
+    /// clipped completely out of view (including sub-pixel slivers that round to zero).
+    fn visible_screen_rect(bounds: Bounds<Pixels>, window: &Window) -> Option<[i32; 4]> {
+        let shown = visible_part(bounds, window)?;
+        let r = Self::screen_rect(shown, window);
+        (r[2] > r[0] && r[3] > r[1]).then_some(r)
+    }
+
     /// Play / pause pressed.
     fn player_toggle(&mut self, video: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some((path, _)) = self.target.clone() else { return };
@@ -840,8 +861,12 @@ impl Preview {
         if self.is_hidden() || !window.is_visible() {
             return;
         }
-        let bounds = visible_part(bounds, window);
-        let r = Self::screen_rect(bounds, window);
+        let Some(r) = Self::visible_screen_rect(bounds, window) else {
+            if self.player.as_ref().is_some_and(|p| p.path == path && p.started && p.rect.is_some()) {
+                self.stop_player_for(Self::owner(window));
+            }
+            return;
+        };
         let Some(owner) = Self::owner(window) else { return };
         let Some(media) = self.real_of(&path) else { return };
         let Some(pl) = self.player.as_mut().filter(|p| p.path == path && p.started) else { return };
@@ -1017,27 +1042,16 @@ impl Preview {
         if self.is_hidden() || !window.is_visible() {
             return;
         }
-        let bounds = visible_part(bounds, window);
-        let scale = window.scale_factor();
-        let origin = window.bounds().origin;
-        let r = [
-            ((f32::from(origin.x) + f32::from(bounds.origin.x)) * scale).round() as i32,
-            ((f32::from(origin.y) + f32::from(bounds.origin.y)) * scale).round() as i32,
-            ((f32::from(origin.x) + f32::from(bounds.origin.x + bounds.size.width)) * scale).round() as i32,
-            ((f32::from(origin.y) + f32::from(bounds.origin.y + bounds.size.height)) * scale).round() as i32,
-        ];
+        let Some(r) = Self::visible_screen_rect(bounds, window) else {
+            self.hide_host_for(Self::owner(window));
+            return;
+        };
         if self.host.as_ref().is_some_and(|(p, rr)| *p == path && *rr == r) {
             return;
         }
+        let Some(owner) = Self::owner(window) else { return };
         let same_file = self.host.as_ref().is_some_and(|(p, _)| *p == path);
         self.host = Some((path.clone(), r));
-        let owner = {
-            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
-                Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
-                _ => return,
-            }
-        };
         let dark = Palette::for_window(window).dark;
         #[cfg(windows)]
         let rect = windows::Win32::Foundation::RECT { left: r[0], top: r[1], right: r[2], bottom: r[3] };
@@ -1107,6 +1121,9 @@ impl Preview {
         // A video poster must not stand in for a document while its handler is being looked up.
         if !hold_between_same_kind(&self.target, &target) {
             self.last_thumb = None;
+        }
+        if should_reset_scroll(&self.target, &target) {
+            self.scroll.set_offset(point(px(0.), px(0.)));
         }
         self.target = target;
         self.changed_at = std::time::Instant::now();
@@ -2328,6 +2345,55 @@ mod tests {
         assert!(super::host_hidden(false, true));
         assert!(super::host_hidden(true, true));
     }
+
+    #[test]
+    fn clipped_bounds_hides_scrolled_off_previews_and_clips_partial_overflow() {
+        use gpui_kit::{Bounds, point, px, size};
+        let pane = Bounds::new(point(px(688.), px(142.)), size(px(243.), px(474.)));
+
+        // Fully inside the preview pane
+        let inside = Bounds::new(point(px(700.), px(154.)), size(px(219.), px(420.)));
+        assert_eq!(super::clipped_bounds(inside, pane), Some(inside));
+
+        // Scrolled partly above the pane top (issue 4758): clipped to pane top
+        let scrolled_up = Bounds::new(point(px(700.), px(20.)), size(px(219.), px(420.)));
+        assert_eq!(
+            super::clipped_bounds(scrolled_up, pane),
+            Some(Bounds::new(point(px(700.), px(142.)), size(px(219.), px(298.)))),
+        );
+
+        // Extending past the pane bottom (issue 4536): clipped to pane bottom
+        let past_bottom = Bounds::new(point(px(700.), px(500.)), size(px(219.), px(232.)));
+        assert_eq!(
+            super::clipped_bounds(past_bottom, pane),
+            Some(Bounds::new(point(px(700.), px(500.)), size(px(219.), px(116.)))),
+        );
+
+        // Scrolled completely above the pane top: hidden instead of placed off-pane
+        let above_pane = Bounds::new(point(px(700.), px(-300.)), size(px(219.), px(420.)));
+        assert_eq!(super::clipped_bounds(above_pane, pane), None);
+
+        // Touching the edge with zero overlap or completely below the pane: hidden
+        let touching_top = Bounds::new(point(px(700.), px(-278.)), size(px(219.), px(420.)));
+        assert_eq!(super::clipped_bounds(touching_top, pane), None);
+        let below_pane = Bounds::new(point(px(700.), px(620.)), size(px(219.), px(232.)));
+        assert_eq!(super::clipped_bounds(below_pane, pane), None);
+        let empty = Bounds::new(point(px(700.), px(200.)), size(px(0.), px(100.)));
+        assert_eq!(super::clipped_bounds(empty, pane), None);
+    }
+
+    #[test]
+    fn switching_to_another_file_resets_preview_scroll_while_refreshing_the_same_path_keeps_it() {
+        use std::path::PathBuf;
+        let a = Some((PathBuf::from(r"C:\docs\a.pdf"), Entry::new("a.pdf", EntryKind::File, 100, 1, 0, 0)));
+        let a_grown = Some((PathBuf::from(r"C:\docs\a.pdf"), Entry::new("a.pdf", EntryKind::File, 200, 2, 0, 0)));
+        let b = Some((PathBuf::from(r"C:\docs\b.pdf"), Entry::new("b.pdf", EntryKind::File, 100, 1, 0, 0)));
+        assert!(super::should_reset_scroll(&a, &b));
+        assert!(super::should_reset_scroll(&a, &None));
+        assert!(super::should_reset_scroll(&None, &b));
+        assert!(!super::should_reset_scroll(&a, &a_grown));
+        assert!(!super::should_reset_scroll(&None, &None));
+    }
 }
 
 /// Whether the native preview host must stay hidden: either the pane is covered/closed or the
@@ -2336,11 +2402,23 @@ fn host_hidden(occluded: bool, window_hidden: bool) -> bool {
     occluded || window_hidden
 }
 
+/// Whether switching the pane from `shown` to `next` should scroll back to the top.
+/// Selecting a different item starts at the top of its preview instead of inheriting a
+/// previous item's scroll position (issue 4758); refreshing the same path keeps it.
+fn should_reset_scroll(shown: &Option<(PathBuf, Entry)>, next: &Option<(PathBuf, Entry)>) -> bool {
+    shown.as_ref().map(|(p, _)| p) != next.as_ref().map(|(p, _)| p)
+}
+
+/// The part of `bounds` that lies inside `mask`, or `None` when clipped completely away.
+fn clipped_bounds(bounds: Bounds<Pixels>, mask: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+    let shown = bounds.intersect(&mask);
+    (shown.size.width > px(0.) && shown.size.height > px(0.)).then_some(shown)
+}
+
 /// The part of a box that is shown: what the panes around it clip away is left out. A preview handler or the video draws in a
-/// window of its own, which no clipping of ours reaches, so it is placed over this part only. WHY (issue 4536): in a short
-/// Open / Save window the preview's box (at least 232 px high) ran past the bottom of its pane, and the Word or PDF preview
-/// covered the Open and Cancel buttons.
-fn visible_part(bounds: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {
-    let shown = bounds.intersect(&window.content_mask().bounds);
-    if shown.size.width <= px(0.) || shown.size.height <= px(0.) { Bounds { origin: bounds.origin, size: Size::default() } } else { shown }
+/// window of its own, which no clipping of ours reaches, so it is placed over this part only, and hidden when scrolled or
+/// clipped completely out of view. WHY (issues 4536, 4758): in a short window or a scrolled preview pane the host window
+/// otherwise ran past its pane's edges or stayed visible off-pane at 1x1.
+fn visible_part(bounds: Bounds<Pixels>, window: &Window) -> Option<Bounds<Pixels>> {
+    clipped_bounds(bounds, window.content_mask().bounds)
 }
