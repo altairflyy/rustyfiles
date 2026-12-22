@@ -269,7 +269,7 @@ accent = \"#4CC3FF\"
 
     #[test]
     fn address_bar_bg_parses_and_falls_back_to_content_bg() {
-        let Theme { dark, .. } = parse("[dark]\ncontent_bg = \"#140C1BB3\"\naddress_bar_bg = \"#0C0910\"\n").unwrap();
+        let (dark, _) = parse_colors("[dark]\ncontent_bg = \"#140C1BB3\"\naddress_bar_bg = \"#0C0910\"\n").unwrap();
         assert!(dark.iter().any(|(k, _)| k == "address_bar_bg"));
         let mut p = Palette::dark();
         assert_eq!(p.address_bar_fill(), p.content_bg);
