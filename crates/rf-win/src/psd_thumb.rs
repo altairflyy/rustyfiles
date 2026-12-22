@@ -237,25 +237,38 @@ fn merged(f: &mut File, start: u64, hd: &Header, size: u32, profile: Option<&[u8
     let mut out = vec![0u8; ow * oh * planes * if wide { 2 } else { 1 }];
     let mut packed = Vec::new();
     let mut row = vec![0u8; row_bytes];
+    // For small pane previews take two rows per band when the extra decoded
+    // input fits in 32 MiB. Keep sparse reads for very large documents and tiles.
+    let samples = if wide && size >= 320 && h >= 2 * oh && row_bytes * oh * planes <= 32 << 20 { 2 } else { 1 };
+    let mut first = vec![0u16; ow];
     for p in 0..planes {
         for oy in 0..oh {
-            // Centre each sample without reading additional rows from large PSBs.
-            let y = (2 * oy + 1) * h / (2 * oh);
-            let (at, len) = rows(p, y);
-            f.seek(SeekFrom::Start(at)).ok()?;
-            if compression == 0 {
-                f.read_exact(&mut row).ok()?;
-            } else {
-                if len as u64 > left {
-                    return None;
+            for r in 0..samples {
+                let y = (2 * (oy * samples + r) + 1) * h / (2 * oh * samples);
+                let (at, len) = rows(p, y);
+                f.seek(SeekFrom::Start(at)).ok()?;
+                if compression == 0 {
+                    f.read_exact(&mut row).ok()?;
+                } else {
+                    if len as u64 > left {
+                        return None;
+                    }
+                    packed.resize(len, 0);
+                    f.read_exact(&mut packed).ok()?;
+                    unpack_bits(&packed, &mut row)?;
                 }
-                packed.resize(len, 0);
-                f.read_exact(&mut packed).ok()?;
-                unpack_bits(&packed, &mut row)?;
+                if samples == 2 && r == 0 {
+                    for (x, v) in first.iter_mut().enumerate() {
+                        *v = row_sample(&row, bytes, x, ow);
+                    }
+                }
             }
             for ox in 0..ow {
                 let i = (oy * ow + ox) * planes + p;
-                let value = row_sample(&row, bytes, ox, ow);
+                let mut value = row_sample(&row, bytes, ox, ow);
+                if samples == 2 {
+                    value = (u32::from(first[ox]) + u32::from(value)).div_ceil(2) as u16;
+                }
                 if wide {
                     out[i * 2..i * 2 + 2].copy_from_slice(&value.to_le_bytes());
                 } else {

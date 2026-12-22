@@ -130,7 +130,16 @@ pub(crate) fn profile_to_srgb(bytes: &[u8], width: u32, height: u32, rgb: &[u8],
         let profile = factory.CreateColorContext().ok()?;
         profile.InitializeFromMemory(bytes).ok()?;
         let bitmap = factory.CreateBitmapFromMemory(width, height, &format, stride, rgb).ok()?;
-        let mut data = transform_to_srgb(&factory, &profile, &bitmap.cast().ok()?, width, height)?.data;
+        let src = bitmap.cast().ok()?;
+        let wide = || -> Option<Bgra> {
+            use windows::Win32::Graphics::Imaging::GUID_WICPixelFormat64bppRGBA;
+            let converted = srgb_source(&factory, &profile, &src, &GUID_WICPixelFormat64bppRGBA)?;
+            let conv = factory.CreateFormatConverter().ok()?;
+            conv.Initialize(&converted, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+            copy_bgra(&conv.cast().ok()?, width, height)
+        };
+        let mut data = (if bits == 16 { wide() } else { None })
+            .or_else(|| transform_to_srgb(&factory, &profile, &src, width, height))?.data;
         for pixel in data.chunks_exact_mut(4) {
             pixel.swap(0, 2);
         }
@@ -140,11 +149,11 @@ pub(crate) fn profile_to_srgb(bytes: &[u8], width: u32, height: u32, rgb: &[u8],
 
 fn transform_to_srgb(factory: &IWICImagingFactory, profile: &IWICColorContext,
     src: &IWICBitmapSource, width: u32, height: u32) -> Option<Bgra> {
-    let source = srgb_source(factory, profile, src)?;
+    let source = srgb_source(factory, profile, src, &GUID_WICPixelFormat32bppBGRA)?;
     copy_bgra(&source, width, height)
 }
 
-fn srgb_source(factory: &IWICImagingFactory, profile: &IWICColorContext, src: &IWICBitmapSource) -> Option<IWICBitmapSource> {
+fn srgb_source(factory: &IWICImagingFactory, profile: &IWICColorContext, src: &IWICBitmapSource, output: &windows::core::GUID) -> Option<IWICBitmapSource> {
     unsafe {
         let srgb = factory.CreateColorContext().ok()?;
         srgb.InitializeFromExifColorSpace(1).ok()?;
@@ -163,7 +172,7 @@ fn srgb_source(factory: &IWICImagingFactory, profile: &IWICColorContext, src: &I
             src
         };
         let transform = factory.CreateColorTransformer().ok()?;
-        transform.Initialize(src, profile, &srgb, &GUID_WICPixelFormat32bppBGRA).ok()?;
+        transform.Initialize(src, profile, &srgb, output).ok()?;
         transform.cast().ok()
     }
 }
@@ -189,12 +198,16 @@ fn photo_preview(factory: &IWICImagingFactory, profile: &IWICColorContext, sourc
         if w.max(h) > 4096 {
             src = scale(&src, fitted(w, h, 4096))?;
         }
-        src = srgb_source(factory, profile, &src)?;
+        src = srgb_source(factory, profile, &src, &GUID_WICPixelFormat32bppBGRA)?;
         src = convert(&src, &GUID_WICPixelFormat128bppPRGBAFloat)?;
         src = scale(&src, fitted(w, h, 2048))?;
         src = convert(&src, &GUID_WICPixelFormat32bppBGRA)?;
         if tw.max(th) < 2048 {
-            src = scale(&src, (tw, th))?;
+            // Fant averages the last fractional pixel footprints unevenly on
+            // fine textures. Use the high quality cubic filter for the pane fit.
+            let fit = factory.CreateBitmapScaler().ok()?;
+            fit.Initialize(&src, tw, th, windows::Win32::Graphics::Imaging::WICBitmapInterpolationModeHighQualityCubic).ok()?;
+            src = fit.cast().ok()?;
         }
         if orientation != 1 {
             let rotator = factory.CreateBitmapFlipRotator().ok()?;
