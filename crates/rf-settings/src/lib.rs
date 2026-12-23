@@ -2266,6 +2266,10 @@ pub struct Settings {
     /// A request, taken once: the next time rustyfiles' own desktop starts, it takes the icon positions of Windows' desktop again (as the
     /// first start does) and clears this. Off by itself afterwards.
     pub desktop_copy_windows: bool,
+    /// Allows dragging Public Desktop items (`C:\Users\Public\Desktop`) out of the desktop via OLE drag & drop to external applications,
+    /// just like personal desktop items (enabled by default). Windows' native permissions still govern file operations performed by the
+    /// drop target; virtual system icons stay layout-only and other Public Desktop protections remain unchanged.
+    pub desktop_allow_public_drag: bool,
 
     // ---- Ferry (sending files to rustyfiles on the network's other devices; Settings -> "Ferry"; crates/rf-nearby and ferry.rs)
     /// Ferry runs in the main process (off by default: it listens on a network port, and Windows' firewall may ask about that).
@@ -2789,6 +2793,7 @@ impl Default for Settings {
             live_wallpaper_offered: false,
             live_wallpaper_notice_due: false,
             desktop_copy_windows: false,
+            desktop_allow_public_drag: true,
             ferry_enabled: false,
             ferry_visibility: FerryVisibility::Trusted,
             ferry_name: String::new(),

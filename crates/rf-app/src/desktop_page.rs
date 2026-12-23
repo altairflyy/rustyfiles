@@ -170,6 +170,16 @@ pub(crate) fn entries() -> Vec<Entry> {
             Control::Switch(|s| s.desktop_copy_windows, |s, v| s.desktop_copy_windows = v),
         ),
         e(
+            "desktop-allow-public-drag",
+            "desktop_allow_public_drag",
+            General,
+            L::ArrowUpRight,
+            t!("Ortak masaüstünden sürüklemeye izin ver"),
+            t!("Ortak masaüstündeki öğelerin kişisel masaüstü öğeleri gibi OLE sürükle-bırak ile dış uygulamalara sürüklenmesine izin verir. Windows izinleri, sistem simgeleri ve diğer ortak masaüstü korumaları değişmez."),
+            None,
+            Control::Switch(|s| s.desktop_allow_public_drag, |s, v| s.desktop_allow_public_drag = v),
+        ),
+        e(
             "desktop-icon-this-pc",
             "desktop_icon_this_pc",
             Icons,
@@ -320,7 +330,7 @@ mod tests {
         let g = grouped(&entries());
         assert_eq!(g.iter().map(|(s, _)| *s).collect::<Vec<_>>(), Section::ALL.to_vec());
         let fields = |sec: Section| g.iter().find(|(s, _)| *s == sec).map(|(_, v)| v.iter().map(|e| e.field).collect::<Vec<_>>()).unwrap();
-        assert_eq!(fields(Section::General), ["shell_desktop_cover", "desktop_show_icons", "desktop_corner_radius", "desktop_live_wallpaper", "desktop_copy_windows"]);
+        assert_eq!(fields(Section::General), ["shell_desktop_cover", "desktop_show_icons", "desktop_corner_radius", "desktop_live_wallpaper", "desktop_copy_windows", "desktop_allow_public_drag"]);
         assert_eq!(
             fields(Section::Icons),
             ["desktop_icon_this_pc", "desktop_icon_user_files", "desktop_icon_network", "desktop_icon_recycle_bin", "desktop_icon_control_panel"]
@@ -379,7 +389,13 @@ mod tests {
             match e.control {
                 Control::Choice(get, _) => assert_eq!(get(&d), IconChoice::Follow, "{}", e.field),
                 Control::Radius(get, _) => assert_eq!(get(&d), 0, "{}: square corners until asked", e.field),
-                Control::Switch(get, _) => assert!(!get(&d), "{}: our desktop comes with the dock until somebody says otherwise", e.field),
+                Control::Switch(get, _) => {
+                    if e.field == "desktop_allow_public_drag" {
+                        assert!(get(&d), "{}: Public Desktop OLE drag is enabled by default", e.field);
+                    } else {
+                        assert!(!get(&d), "{}: our desktop comes with the dock until somebody says otherwise", e.field);
+                    }
+                }
             }
         }
         assert!(crate::shell::desktop::choices::from_settings(&d).is_default());
@@ -402,9 +418,9 @@ mod tests {
 
     #[test]
     fn the_desktop_comes_with_the_dock_unless_windows_own_is_kept_and_every_other_choice_is_a_dropdown() {
-        // three switches: "use Windows' own desktop", live wallpaper support, and the one-time request to copy Windows' layout. Everything else here is the desktop's own choices, saved before the desktop runs
+        // four switches: "use Windows' own desktop", live wallpaper support, the one-time request to copy Windows' layout, and allowing Public Desktop OLE drag. Everything else here is the desktop's own choices, saved before the desktop runs
         let switches: Vec<Entry> = entries().into_iter().filter(|e| matches!(e.control, Control::Switch(..))).collect();
-        assert_eq!(switches.iter().map(|e| e.field).collect::<Vec<_>>(), ["shell_desktop_cover", "desktop_live_wallpaper", "desktop_copy_windows"]);
+        assert_eq!(switches.iter().map(|e| e.field).collect::<Vec<_>>(), ["shell_desktop_cover", "desktop_live_wallpaper", "desktop_copy_windows", "desktop_allow_public_drag"]);
         assert_eq!(entries()[0].field, "shell_desktop_cover", "first on the page: it decides whether the rest does anything");
         // the desktop runs with the dock and stops with it
         let on = Settings { dock_enabled: true, ..Default::default() };
@@ -464,6 +480,21 @@ mod tests {
             assert!(line.contains("Dock'la birlikte gelir") && line.contains("Dock sayfasındaki Dock anahtarı"), "{line}");
             assert!(!line.contains("sayfanın başındaki"), "the Dock switch is not at the top of THIS page: {line}");
         });
+    }
+
+    #[test]
+    fn public_drag_setting_is_enabled_by_default_and_round_trips() {
+        assert!(Settings::default().desktop_allow_public_drag);
+        let missing = Settings::parse_lenient_pub("theme = \"dark\"\n").unwrap();
+        assert!(missing.desktop_allow_public_drag, "existing settings files inherit enabled default");
+        let disabled = Settings::parse_lenient_pub("desktop_allow_public_drag = false\n").unwrap();
+        assert!(!disabled.desktop_allow_public_drag);
+        let text = toml::to_string_pretty(&disabled).unwrap();
+        let back = Settings::parse_lenient_pub(&text).unwrap();
+        assert!(!back.desktop_allow_public_drag);
+        let invalid = Settings::parse_lenient_pub("desktop_allow_public_drag = \"maybe\"\nshow_hidden = true\n").unwrap();
+        assert!(invalid.desktop_allow_public_drag);
+        assert!(invalid.show_hidden);
     }
 
     #[test]

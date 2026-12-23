@@ -57,6 +57,12 @@ impl DesktopView {
         paths.iter().any(|p| policy::is_under(p, &public))
     }
 
+    /// Whether dragging `paths` out of the desktop via OLE is blocked by the Public Desktop guard.
+    /// Keeps `under_public` itself unchanged so delete, rename, properties and Public Desktop folder-write protections remain intact.
+    pub(super) fn blocks_public_drag_out(&self, paths: &[PathBuf], allow_public_drag: bool) -> bool {
+        public_drag_out_blocked(self.under_public(paths), allow_public_drag)
+    }
+
     /// Where `sources` would go when dropped on the folder item `target`, and what the rules say about it: read-only, the Public
     /// Desktop, copy or move (`policy::into_folder`). One answer for the pointer while dragging and for the drop itself.
     pub(super) fn drop_target_folder(&self, target: &ItemId, sources: &[PathBuf], ctrl: bool, shift: bool) -> Option<(PathBuf, Result<Transfer, Refusal>)> {
@@ -873,13 +879,65 @@ fn give_to_program(program: PathBuf, files: Vec<PathBuf>, rules: FolderRules, cx
     .detach();
 }
 
+/// Pure decision for [`DesktopView::blocks_public_drag_out`]: only blocks Public Desktop paths when the setting is off.
+pub(super) fn public_drag_out_blocked(under_public: bool, allow_public_drag: bool) -> bool {
+    under_public && !allow_public_drag
+}
+
 #[cfg(test)]
 mod tests {
     use rf_core::desktop::geom::{Rect, Size};
     use rf_core::desktop::grid::Grid;
-    use rf_core::desktop::items::ItemId;
+    use rf_core::desktop::items::{ItemId, Origin};
     use rf_core::desktop::layout::{Listing, MonitorSpec};
     use rf_core::desktop::store::Store;
+    use rf_win::fileops::Transfer;
+
+    use super::super::policy::{self, Refusal};
+    use super::public_drag_out_blocked;
+
+    #[test]
+    fn public_drag_out_guard_respects_setting_without_relaxing_other_public_protections() {
+        assert!(!public_drag_out_blocked(true, true), "enabled by default: Public Desktop items may start OLE drag");
+        assert!(public_drag_out_blocked(true, false), "disabled: Public Desktop items remain blocked from OLE drag out");
+        assert!(!public_drag_out_blocked(false, false), "personal desktop items are never blocked by the public guard");
+        assert!(!public_drag_out_blocked(false, true));
+
+        // Other Public Desktop protections stay unchanged.
+        assert_eq!(policy::change_items(false, &[Origin::Public]), Err(Refusal::NotYours));
+        assert_eq!(policy::delete_items(false, false, &[Origin::Public]), Ok(true));
+        assert_eq!(policy::into_folder(false, false, true, Transfer::Copy), Err(Refusal::NotYours));
+        assert_eq!(policy::into_folder(false, true, false, Transfer::Move), Ok(Transfer::Copy));
+    }
+
+    #[test]
+    fn moving_public_item_from_primary_to_secondary_monitor_removes_it_from_primary_view() {
+        let specs = vec![
+            MonitorSpec { device: "PRIMARY".into(), size: Size::new(2560, 1440), scale_percent: 100, work: Rect::new(0, 0, 2560, 1400), primary: true, rect: Rect::new(0, 0, 2560, 1440) },
+            MonitorSpec { device: "SECONDARY".into(), size: Size::new(1920, 1080), scale_percent: 100, work: Rect::new(0, 0, 1920, 1040), primary: false, rect: Rect::new(2560, 0, 4480, 1080) },
+        ];
+        let mut store = Store::default();
+        store.set_auto_arrange(false);
+        let id = ItemId::public("Steam.lnk");
+        let shown = vec![id.clone()];
+        let listing = Listing { shown: &shown, kept: &[], complete: true };
+
+        let mut primary_resolved = store.resolve(&specs, listing, 100);
+        let mut secondary_resolved = store.resolve(&specs, listing, 100);
+        assert_eq!(primary_resolved.placed[&id].monitor, 0);
+        assert_eq!(secondary_resolved.placed[&id].monitor, 0);
+
+        let p = secondary_resolved.placed[&id];
+        let src_grid = Grid::new(specs[p.monitor].work, store.metrics_at(specs[p.monitor].scale_percent));
+        let r = src_grid.cell_rect(p.cell).offset(p.dx, p.dy);
+        secondary_resolved.placed.remove(&id);
+        store.drop_item(&specs, &mut secondary_resolved, &id, 1, r.left, r.top);
+        assert_eq!(secondary_resolved.placed[&id].monitor, 1);
+
+        primary_resolved = store.resolve(&specs, listing, 101);
+        assert_eq!(primary_resolved.placed[&id].monitor, 1);
+        assert_eq!(secondary_resolved.placed[&id].monitor, 1);
+    }
 
     #[test]
     fn moving_item_from_primary_to_secondary_monitor_removes_it_from_primary_view() {

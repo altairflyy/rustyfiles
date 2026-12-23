@@ -386,9 +386,10 @@ impl DesktopView {
                 self.begin_drag(window, cx);
             }
         }
-        // a drag of icons that can only be moved on the layout (system icons, the Public Desktop's) never turns into the system's file
-        // drag: it stays here, and where the button comes up decides the monitor (see `finish_drag`)
-        let layout_only = self.drag.as_ref().is_some_and(|d| self.layout_only(&d.ids));
+        let allow_public_drag = cx.global::<crate::settings::Settings>().desktop_allow_public_drag;
+        // a drag of icons that can only be moved on the layout (system icons, and Public Desktop icons while public drag is off)
+        // never turns into the system's file drag: it stays here, and where the button comes up decides the monitor (see `finish_drag`)
+        let layout_only = self.drag.as_ref().is_some_and(|d| self.layout_only(&d.ids, allow_public_drag));
         let Some(d) = &mut self.drag else { return };
         let vp = window.viewport_size();
         let outside = ev.position.x < px(0.) || ev.position.y < px(0.) || ev.position.x > vp.width || ev.position.y > vp.height;
@@ -440,8 +441,9 @@ impl DesktopView {
         if paths.is_empty() {
             return;
         }
-        // a drag out can MOVE files, and nothing is moved out of the Public Desktop from here
-        if self.under_public(&paths) {
+        // when Public Desktop drag-out is disabled in Settings, keep blocking Public Desktop items from leaving as an OLE file drag
+        let allow_public_drag = cx.global::<crate::settings::Settings>().desktop_allow_public_drag;
+        if self.blocks_public_drag_out(&paths, allow_public_drag) {
             self.refuse(Refusal::NotYours, cx);
             return;
         }
@@ -498,14 +500,13 @@ impl DesktopView {
         })
     }
 
-    /// Whether these icons can only be moved on the layout, never handed to another program: a system icon has no file, and nothing is
-    /// moved or copied out of the Public Desktop from here. Only in cover mode with more than one monitor, where the other monitors are
-    /// other windows of this very desktop and a drag that leaves the window is a move to that monitor.
-    fn layout_only(&self, ids: &[ItemId]) -> bool {
-        if self.cover.is_none() || self.backend.as_ref().is_none_or(|b| b.specs.len() < 2) {
-            return false;
-        }
-        ids.iter().any(|i| self.item(i).is_some_and(|it| it.is_virtual() || it.origin == Origin::Public))
+    /// Whether these icons can only be moved on the layout, never handed to another program: a system icon has no file, and Public
+    /// Desktop icons stay layout-only while `allow_public_drag` is off. Only in cover mode with more than one monitor, where the other
+    /// monitors are other windows of this very desktop and a drag that leaves the window is a move to that monitor.
+    fn layout_only(&self, ids: &[ItemId], allow_public_drag: bool) -> bool {
+        let monitor_count = self.backend.as_ref().map_or(0, |b| b.specs.len());
+        let origins: Vec<Origin> = ids.iter().filter_map(|i| self.item(i).map(|it| it.origin)).collect();
+        is_layout_only_drag(self.cover.is_some(), monitor_count, &origins, allow_public_drag)
     }
 
     /// The icons of `d` put down on monitor `to`: only the layout changes.
@@ -530,9 +531,10 @@ impl DesktopView {
 
     fn finish_drag(&mut self, d: Drag, window: &mut Window, cx: &mut Context<Self>) {
         let inside = self.map.contains(d.cur);
+        let allow_public_drag = cx.global::<crate::settings::Settings>().desktop_allow_public_drag;
         // let go on another monitor: the icons that cannot leave as files are moved there
         if !inside
-            && self.layout_only(&d.ids)
+            && self.layout_only(&d.ids, allow_public_drag)
             && let Some((to, _)) = self.backend.as_ref().and_then(|b| rf_core::desktop::arrival::monitor_under(&b.specs, b.canvas, d.cur))
         {
             return self.move_icons_across(&d, to, cx);
@@ -718,6 +720,49 @@ pub(super) fn shutdown_route(explorer_running: bool) -> ShutdownRoute {
 /// Whether this key press is plain Alt+F4 (Alt alone: Ctrl+Alt+F4 or Shift+Alt+F4 are other chords, and Win is never part of it).
 pub(super) fn alt_f4(key: &str, alt: bool, control: bool, shift: bool, platform: bool) -> bool {
     key == "f4" && alt && !control && !shift && !platform
+}
+
+/// Pure decision for [`DesktopView::layout_only`]: in multi-monitor cover mode, system icons are always layout-only, whereas Public
+/// Desktop items are layout-only only while `allow_public_drag` is off.
+pub(super) fn is_layout_only_drag(cover: bool, monitor_count: usize, origins: &[Origin], allow_public_drag: bool) -> bool {
+    if !cover || monitor_count < 2 {
+        return false;
+    }
+    origins.iter().any(|o| matches!(o, Origin::Virtual(_)) || (!allow_public_drag && *o == Origin::Public))
+}
+
+#[cfg(test)]
+mod public_drag_tests {
+    use rf_core::desktop::items::Origin;
+    use rf_core::desktop::virtuals::VirtualKind;
+
+    use super::is_layout_only_drag;
+
+    #[test]
+    fn public_desktop_items_can_start_ole_drag_when_enabled_including_multimonitor() {
+        assert!(!is_layout_only_drag(true, 2, &[Origin::Public], true));
+        assert!(!is_layout_only_drag(true, 2, &[Origin::User, Origin::Public], true));
+        assert!(!is_layout_only_drag(true, 1, &[Origin::Public], true));
+        assert!(!is_layout_only_drag(false, 2, &[Origin::Public], true));
+    }
+
+    #[test]
+    fn public_desktop_items_stay_layout_only_on_multimonitor_when_disabled() {
+        assert!(is_layout_only_drag(true, 2, &[Origin::Public], false));
+        assert!(is_layout_only_drag(true, 2, &[Origin::User, Origin::Public], false));
+        assert!(!is_layout_only_drag(true, 2, &[Origin::User], false));
+        assert!(!is_layout_only_drag(true, 1, &[Origin::Public], false));
+    }
+
+    #[test]
+    fn virtual_icons_always_stay_layout_only_on_multimonitor_regardless_of_setting() {
+        let this_pc = Origin::Virtual(VirtualKind::ThisPc);
+        let bin = Origin::Virtual(VirtualKind::RecycleBin);
+        assert!(is_layout_only_drag(true, 2, &[this_pc], true));
+        assert!(is_layout_only_drag(true, 2, &[this_pc], false));
+        assert!(is_layout_only_drag(true, 2, &[Origin::Public, bin], true));
+        assert!(is_layout_only_drag(true, 2, &[Origin::User, this_pc], true));
+    }
 }
 
 #[cfg(test)]

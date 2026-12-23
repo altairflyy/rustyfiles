@@ -3483,5 +3483,7 @@
  "fb18a18f": "Isola centrale bassa quanto le isole laterali",
  "30775cda": "L'isola centrale viene sempre disegnata bassa quanto l'isola sinistra e destra e non si ingrandisce al passaggio del puntatore; anche lo spazio riservato dal Dock diventa più sottile. L'impostazione di ingrandimento delle icone non cambia.",
  "0ad1c352": "Lascia Alt+` agli altri programmi",
- "1ecef20b": "Quando è attivo, Alt+` (il tasto sopra Tab) non apre il selettore con le sole finestre dell'app in primo piano: il tasto viene inviato al programma attivo e alle altre scorciatoie. Alt+Tab resta invariato."
+ "1ecef20b": "Quando è attivo, Alt+` (il tasto sopra Tab) non apre il selettore con le sole finestre dell'app in primo piano: il tasto viene inviato al programma attivo e alle altre scorciatoie. Alt+Tab resta invariato.",
+ "d3a0bdf0": "Consenti trascinamento dal desktop pubblico",
+ "b2bdb3cf": "Consente il trascinamento OLE degli elementi del desktop pubblico verso applicazioni esterne come per il desktop personale. I permessi di Windows, le icone di sistema e le altre protezioni del desktop pubblico restano invariati."
 }
